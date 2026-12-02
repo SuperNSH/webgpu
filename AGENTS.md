@@ -8,7 +8,7 @@ log are in [docs/PLAN.md](docs/PLAN.md); the area owners are in its "Ownership" 
 ## Toolchain
 
 - NSH is the **release 0.7.1**, its CLI kept inside the checkout at `./.nsh-cli/bin/nsh` (ignored by git):
-  `cargo install --locked nsh-cli --version 0.7.1 --root .nsh-cli`, as `.github/workflows/ci.yml` does. Do not use
+  `cargo install --locked nsh-cli --version 0.8.0 --root .nsh-cli`, as `.github/workflows/ci.yml` does. Do not use
   another `nsh` on `PATH`, and do not run `nsh update`.
 - Export `NSH_HOME="$PWD/.nsh-home"` before every `nsh` command so installs and build caches stay in the checkout
   (the `justfile` does).
