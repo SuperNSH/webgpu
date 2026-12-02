@@ -8,7 +8,7 @@ Part of the SuperNSH capability set. Guides in [docs/guide/](docs/guide/README.m
 
 ## Status
 
-**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.7.1 or a later 0.7.
+**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.8.0 or a later 0.8.
 
 | Platform | GPU it ran on | What was checked | Evidence |
 |---|---|---|---|
@@ -36,7 +36,7 @@ You need Rust and NSH 0.7:
 
 ```sh
 curl -fsSL https://nsh.dev/install.sh | sh
-nsh --version   # nsh 0.7.1 or a later 0.7
+nsh --version   # nsh 0.8.0 or a later 0.8
 ```
 
 Add the package, in the app's directory, from GitHub or from a clone:
@@ -150,7 +150,7 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 - **rust-linux**: the same on Ubuntu 24.04 with GTK 4 and Mesa's software Vulkan (lavapipe) and GL (llvmpipe).
 - **rust-windows**: Clippy and the tests, DX12 on WARP.
 - **cross**: Clippy for `wasm32-unknown-unknown`, `aarch64-linux-android` (with the runner's NDK) and `aarch64-apple-ios-sim`.
-- **typescript**, on macOS with the NSH 0.7.1 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/headless`.
+- **typescript**, on macOS with the NSH 0.8.0 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/headless`.
 
 `.github/workflows/onscreen.yml` runs `<Canvas>` in a window on macOS, Linux and Windows (see Status).
 

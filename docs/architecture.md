@@ -10,7 +10,7 @@ verified" for where it runs.
 ```text
 Cargo.toml                         the nshm's crate `nsh-webgpu` (keywords = ["nshm"], MIT) and its workspace
                                    (members = ["."]; examples/ and docs/upstream/ excluded); nsh crates from Git
-                                   0.7.1, wgpu 29
+                                   0.8.0, wgpu 29
 nsh.json                           { "exports": { "nsh-webgpu": "tsx/index.tsx" } }
 src/lib.rs                         #[native_module("nsh-webgpu/native")]: the module list
 src/registry.rs                    the handle registry
@@ -206,7 +206,7 @@ else GL (emulators), unless `WGPU_BACKEND` is set (`android_backends`, tested on
 ## Blockers and limits in NSH
 
 - **The app's NSH and this crate's have to be compatible versions.** The CLI builds the app against crates.io's
-  `nsh-core` at its own version; nsh-webgpu depends on `0.7.1` or a later 0.7, so a 0.7 CLI
+  `nsh-core` at its own version; nsh-webgpu depends on `0.8.0` or a later 0.8, so an 0.8 CLI
   shares one `nsh-core` with it and the app needs no crate of its own (run with the 0.7.0 and the 0.7.1 CLI). Two versions are E0308 (`expected Registry, found ...Registry`).
 - `nsh add --path` reads the version with a line parser (`nshm/manifest.rs` `package_version`): `version.workspace =
   true` is "Cargo.toml has no [package] version", so the crate states its version.
