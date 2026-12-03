@@ -12,7 +12,6 @@ from pathlib import Path
 
 from PIL import Image
 
-# What it shows is downloaded: no page of ours is blank when that fails.
 SKIPPED = {"ComputeToys"}
 
 

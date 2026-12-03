@@ -1,20 +1,7 @@
-//! Descriptors from TSX.
-//!
-//! A descriptor crosses as a plain object (`JsonValue`): TSX's `wire()`
-//! (`tsx/internal/wire.ts`) replaces each GPU object in it with its id, so
-//! `{ module: shaderModule }` arrives as `{ "module": 7 }`. Each kind's file
-//! declares the serde shape of its descriptor with the spec's member names
-//! and defaults, and wgpu's own enums deserialize the spec's strings
-//! (`"triangle-list"`, `"rgba8unorm"`: wgpu's `serde` feature). A shape that
-//! does not convert is a `TypeError`, as WebIDL conversion is.
-//!
-//! This file has the dictionaries several kinds share.
-
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{error::NativeError, registry::Id};
 
-/// `value` as a `T`, or a `TypeError` naming `what` and the member.
 pub(crate) fn parse<T: DeserializeOwned>(
     what: &str,
     value: nsh_core::JsonValue,
@@ -25,7 +12,6 @@ pub(crate) fn parse<T: DeserializeOwned>(
 fn serde_path_to_string<T: DeserializeOwned>(
     value: nsh_core::JsonValue,
 ) -> Result<T, serde_json::Error> {
-    // `undefined` arrives as null: a missing optional dictionary.
     let value = if value.is_null() {
         nsh_core::JsonValue::Object(Default::default())
     } else {
@@ -34,9 +20,6 @@ fn serde_path_to_string<T: DeserializeOwned>(
     serde_json::from_value(value)
 }
 
-/// A `GPUIntegerCoordinate` (`[EnforceRange] unsigned long`): a fraction is
-/// truncated (a canvas of 411.43 points at 2.625 pixels each is 1079.99…
-/// wide), what is not a finite number of that range is a `TypeError`.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Coordinate(u32);
 
@@ -53,20 +36,14 @@ impl<'de> Deserialize<'de> for Coordinate {
     }
 }
 
-/// `GPUExtent3D`: `[width, height?, depthOrArrayLayers?]` or the dictionary.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Extent3d {
-    /// The sequence form.
     Seq(Vec<Coordinate>),
-    /// The dictionary form.
     Dict {
-        /// Width.
         width: Coordinate,
-        /// Height (1).
         #[serde(default = "one")]
         height: Coordinate,
-        /// Depth or layers (1).
         #[serde(default = "one", rename = "depthOrArrayLayers")]
         depth_or_array_layers: Coordinate,
     },
@@ -77,7 +54,6 @@ fn one() -> Coordinate {
 }
 
 impl Extent3d {
-    /// As wgpu's, or a `TypeError` for a sequence of 0 or more than 3.
     pub(crate) fn to_wgpu(&self) -> Result<wgpu::Extent3d, NativeError> {
         match self {
             Extent3d::Seq(v) if (1..=3).contains(&v.len()) => Ok(wgpu::Extent3d {
@@ -102,21 +78,15 @@ impl Extent3d {
     }
 }
 
-/// `GPUOrigin3D`: `[x?, y?, z?]` or the dictionary (each 0 by default).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Origin3d {
-    /// The sequence form.
     Seq(Vec<Coordinate>),
-    /// The dictionary form.
     Dict {
-        /// x.
         #[serde(default)]
         x: Coordinate,
-        /// y.
         #[serde(default)]
         y: Coordinate,
-        /// z.
         #[serde(default)]
         z: Coordinate,
     },
@@ -129,7 +99,6 @@ impl Default for Origin3d {
 }
 
 impl Origin3d {
-    /// As wgpu's, or a `TypeError` for a sequence of more than 3.
     pub(crate) fn to_wgpu(&self) -> Result<wgpu::Origin3d, NativeError> {
         match self {
             Origin3d::Seq(v) if v.len() <= 3 => Ok(wgpu::Origin3d {
@@ -150,27 +119,14 @@ impl Origin3d {
     }
 }
 
-/// `GPUColor`: `[r, g, b, a]` or `{ r, g, b, a }`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Color {
-    /// The sequence form (exactly 4).
     Seq(Vec<f64>),
-    /// The dictionary form.
-    Dict {
-        /// Red.
-        r: f64,
-        /// Green.
-        g: f64,
-        /// Blue.
-        b: f64,
-        /// Alpha.
-        a: f64,
-    },
+    Dict { r: f64, g: f64, b: f64, a: f64 },
 }
 
 impl Color {
-    /// As wgpu's, or a `TypeError` for a sequence other than 4 long.
     pub(crate) fn to_wgpu(&self) -> Result<wgpu::Color, NativeError> {
         match self {
             Color::Seq(v) if v.len() == 4 => Ok(wgpu::Color {
@@ -193,22 +149,16 @@ impl Color {
     }
 }
 
-/// `GPUTexelCopyBufferLayout` (and the buffer part of
-/// `GPUTexelCopyBufferInfo`, whose `buffer` the caller reads).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TexelCopyBufferLayout {
-    /// Offset into the buffer or data.
     #[serde(default)]
     pub(crate) offset: u64,
-    /// Bytes per row.
     pub(crate) bytes_per_row: Option<u32>,
-    /// Rows per image.
     pub(crate) rows_per_image: Option<u32>,
 }
 
 impl TexelCopyBufferLayout {
-    /// As wgpu's.
     pub(crate) fn to_wgpu(&self) -> wgpu::TexelCopyBufferLayout {
         wgpu::TexelCopyBufferLayout {
             offset: self.offset,
@@ -218,30 +168,22 @@ impl TexelCopyBufferLayout {
     }
 }
 
-/// `GPUTexelCopyBufferInfo`: a buffer id and its layout.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TexelCopyBufferInfo {
-    /// The buffer's id.
     pub(crate) buffer: Id,
-    /// The layout.
     #[serde(flatten)]
     pub(crate) layout: TexelCopyBufferLayout,
 }
 
-/// `GPUTexelCopyTextureInfo`: a texture id, mip level, origin and aspect.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TexelCopyTextureInfo {
-    /// The texture's id.
     pub(crate) texture: Id,
-    /// Mip level (0).
     #[serde(default)]
     pub(crate) mip_level: u32,
-    /// Origin (0, 0, 0).
     #[serde(default)]
     pub(crate) origin: Origin3d,
-    /// Aspect (`"all"`).
     #[serde(default)]
     pub(crate) aspect: wgpu::TextureAspect,
 }
@@ -252,7 +194,6 @@ mod tests {
 
     use super::{Extent3d, Origin3d, parse};
 
-    /// WebIDL's `[EnforceRange]`: a fraction is truncated.
     #[test]
     fn coordinates_are_truncated() {
         let extent = |v| parse::<Extent3d>("GPUExtent3D", v).and_then(|e| e.to_wgpu());

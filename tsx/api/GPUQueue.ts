@@ -1,6 +1,3 @@
-// GPUQueue (`device.queue`): submit, writeBuffer, writeTexture,
-// onSubmittedWorkDone, copyExternalImageToTexture (src/api/queue.rs).
-
 import { ImageBitmap } from "../imageBitmap";
 import { call, callAsync, unsupported, unsupportedError, Wgpu, WgpuImageBitmap, WgpuQueue } from "../internal/native";
 import { HANDLE, handleOf, internal } from "../internal/object";
@@ -20,13 +17,6 @@ function u64(value: unknown, name: string): number {
   return enforceRange(value, name, U64_MAX);
 }
 
-/**
- * `data` as bytes: its `dataOffset` and `size` counted in its elements
- * (bytes of an ArrayBuffer or DataView, elements of a typed array). A
- * TypeError for anything but a real ArrayBuffer or view (a look-alike
- * object never reaches native code), an OperationError for a range outside
- * the data.
- */
 export function bytesOf(
   data: GPUAllowSharedBufferSource,
   dataOffset: number | undefined,
@@ -57,10 +47,8 @@ export function bytesOf(
   return new Uint8Array(buffer as ArrayBuffer, base + offset * elementSize, count * elementSize);
 }
 
-/** A device's queue: where work is submitted. */
 export class GPUQueue implements SpecGPUQueue {
   declare readonly __brand: "GPUQueue";
-  /** The label, `""` by default. */
   label: string;
   readonly #device: GPUDevice;
 
@@ -70,14 +58,12 @@ export class GPUQueue implements SpecGPUQueue {
     this.label = label ?? "";
   }
 
-  /** Runs `commandBuffers`, in order. A command buffer runs once. */
   submit(commandBuffers: Iterable<GPUCommandBuffer>): undefined {
     const ids = Array.from(commandBuffers, (cb) => handleOf(cb, "GPUCommandBuffer"));
     call(() => WgpuQueue.submit(this.#device[HANDLE], ids));
     return undefined;
   }
 
-  /** Settles once the work submitted so far is done. */
   async onSubmittedWorkDone(): Promise<undefined> {
     const ticket = call(() => WgpuQueue.onSubmittedWorkDone(this.#device[HANDLE]));
     await callAsync(() => Wgpu.wait(ticket));
@@ -85,11 +71,6 @@ export class GPUQueue implements SpecGPUQueue {
     return undefined;
   }
 
-  /**
-   * Writes `data` into `buffer` at `bufferOffset`: from `dataOffset`,
-   * `size` elements (bytes of an ArrayBuffer, elements of a typed array).
-   * The size in bytes must be a multiple of 4 (an OperationError).
-   */
   writeBuffer(
     buffer: GPUBuffer,
     bufferOffset: number,
@@ -107,7 +88,6 @@ export class GPUQueue implements SpecGPUQueue {
     return undefined;
   }
 
-  /** Writes `data` into a texture; `dataLayout.offset` counts bytes from the view's start. */
   writeTexture(
     destination: GPUTexelCopyTextureInfo,
     data: GPUAllowSharedBufferSource,
@@ -115,7 +95,6 @@ export class GPUQueue implements SpecGPUQueue {
     size: GPUExtent3DStrict,
   ): undefined {
     const bytes = bytesOf(data, undefined, undefined, "writeTexture");
-    // Whole bytes from here on: a typed array's elements are not the unit.
     const view = new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
     call(() =>
       WgpuQueue.writeTexture(this.#device[HANDLE], wire(destination), view, wire(dataLayout), wire(size)),
@@ -123,11 +102,6 @@ export class GPUQueue implements SpecGPUQueue {
     return undefined;
   }
 
-  /**
-   * react-native-webgpu's view-to-texture extension: rejects with
-   * ERR_WEBGPU_UNSUPPORTED, NSH has no hook that draws a view subtree into
-   * pixels (docs/parity.md).
-   */
   drawElementImageToTexture(
     _source: GPUDrawElementImageSource,
     _destination: GPUDrawElementImageDestination,
@@ -137,13 +111,6 @@ export class GPUQueue implements SpecGPUQueue {
     );
   }
 
-  /**
-   * Copies an image into a texture: an ImageBitmap (createImageBitmap) or
-   * an ImageData (`{ data, width, height }`). A region outside the image
-   * is an OperationError; a closed ImageBitmap an InvalidStateError.
-   * react-native-webgpu's NativeBuffer source and the DOM's video and
-   * canvas sources are ERR_WEBGPU_UNSUPPORTED (docs/parity.md).
-   */
   copyExternalImageToTexture(
     source: GPUCopyExternalImageSourceInfo | GPUCopyExternalNativeFrameSourceInfo,
     destination: GPUCopyExternalImageDestInfo,

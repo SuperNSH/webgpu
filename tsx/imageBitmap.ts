@@ -1,16 +1,6 @@
-// createImageBitmap and ImageBitmap, as react-native-webgpu extends them:
-// encoded image bytes (an ArrayBuffer or a view, the view's range only)
-// are decoded natively (src/api/image_bitmap.rs: PNG, JPEG, WebP), and the
-// pixels stay native, for copyExternalImageToTexture. Also an ImageData
-// (`{ data, width, height }`, straight RGBA8), another ImageBitmap, or a
-// Blob-like object with `arrayBuffer()`. Both overloads: (image, options)
-// and (image, sx, sy, sw, sh, options). install.ts makes createImageBitmap
-// the global when the runtime has none.
-
 import { callAsync, call, WgpuImageBitmap } from "./internal/native";
 import { INTERNAL, internal, track } from "./internal/object";
 
-/** What the native side reports of a new bitmap. */
 interface Made {
   id: number;
   width: number;
@@ -18,7 +8,6 @@ interface Made {
   premultiplied: boolean;
 }
 
-/** Decoded pixels, ready for `queue.copyExternalImageToTexture`. */
 export class ImageBitmap {
   #id: number | null;
   #width: number;
@@ -34,17 +23,14 @@ export class ImageBitmap {
     track(this, made.id);
   }
 
-  /** Width in pixels; 0 once closed. */
   get width(): number {
     return this.#width;
   }
 
-  /** Height in pixels; 0 once closed. */
   get height(): number {
     return this.#height;
   }
 
-  /** Releases the pixels: the dimensions become 0. Closing twice does nothing. */
   close(): void {
     if (this.#id === null) return;
     WgpuImageBitmap.close(this.#id);
@@ -53,12 +39,10 @@ export class ImageBitmap {
     this.#height = 0;
   }
 
-  /** The native pixels' id, `null` once closed (nsh-webgpu's own use). */
   static handleOf(bitmap: ImageBitmap): number | null {
     return bitmap.#id;
   }
 
-  /** Whether the pixels are premultiplied by alpha (nsh-webgpu's own use). */
   static premultipliedOf(bitmap: ImageBitmap): boolean {
     return bitmap.#premultiplied;
   }
@@ -68,7 +52,6 @@ export class ImageBitmap {
   }
 }
 
-/** An ImageData-like object: straight RGBA8 `data`, `width` x `height`. */
 interface ImageDataLike {
   data: Uint8ClampedArray | Uint8Array;
   width: number;
@@ -81,14 +64,12 @@ function isImageData(value: unknown): value is ImageDataLike {
   return ArrayBuffer.isView(v.data) && typeof v.width === "number" && typeof v.height === "number";
 }
 
-/** The bytes of a real ArrayBuffer or view (its range only); a TypeError for anything else. */
 function bufferSource(value: unknown): Uint8Array | null {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer as ArrayBuffer, value.byteOffset, value.byteLength);
   return null;
 }
 
-/** Straight copies of premultiplied RGBA8 `data`, react-native-webgpu's rounding. */
 function unpremultiply(data: Uint8Array): Uint8Array {
   const out = new Uint8Array(data);
   for (let i = 0; i + 3 < out.length; i += 4) {
@@ -100,7 +81,6 @@ function unpremultiply(data: Uint8Array): Uint8Array {
   return out;
 }
 
-/** Makes an ImageBitmap of `image` with `options` (and crop rectangle `crop`). */
 async function make(image: unknown, options: ImageBitmapOptions | undefined, crop: number[] | undefined): Promise<ImageBitmap> {
   const nativeOptions = { ...(options ?? {}), ...(crop ? { crop } : {}) };
   if (image instanceof ImageBitmap) {
@@ -129,12 +109,6 @@ async function make(image: unknown, options: ImageBitmapOptions | undefined, cro
   return new ImageBitmap(INTERNAL, made);
 }
 
-/**
- * Decodes `image` into an ImageBitmap: `(image, options?)` or
- * `(image, sx, sy, sw, sh, options?)`. Rejects with a TypeError for a
- * source it cannot read and an InvalidStateError for bytes it cannot
- * decode.
- */
 export function createImageBitmap(
   image: ArrayBuffer | ArrayBufferView | ImageBitmapSource,
   options?: ImageBitmapOptions,
@@ -171,5 +145,4 @@ export function createImageBitmap(
   })();
 }
 
-/** The sources createImageBitmap reads (beyond the bytes overload). */
 export type ImageBitmapSource = ImageBitmap | ImageDataLike | { arrayBuffer(): Promise<ArrayBuffer> };

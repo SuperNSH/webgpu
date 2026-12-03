@@ -1,14 +1,3 @@
-//! `GPUQueue` (`device.queue`): `submit`, `writeBuffer`, `writeTexture`,
-//! `onSubmittedWorkDone`, `copyExternalImageToTexture`.
-//!
-//! `copyExternalImageToTexture` takes an `ImageBitmap` (`image_bitmap.rs`;
-//! TSX makes one of an `ImageData` first) and writes it with
-//! `write_texture`, as react-native-webgpu does on the CPU: the source
-//! region (`origin`, `flipY`) is staged, converted between straight and
-//! premultiplied alpha with react-native-webgpu's integer rounding, to
-//! Display P3 when the destination asks for it, and encoded in the
-//! destination's format (the spec's list: `r8unorm` ... `rgba32float`).
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -27,7 +16,6 @@ use crate::{
     pending, registry,
 };
 
-/// `GPUCopyExternalImageSourceInfo` with the bitmap as an id.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceInfo {
@@ -38,7 +26,6 @@ struct SourceInfo {
     flip_y: bool,
 }
 
-/// `GPUCopyExternalImageDestInfo`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DestInfo {
@@ -50,7 +37,6 @@ struct DestInfo {
     premultiplied_alpha: bool,
 }
 
-/// sRGB's transfer function, decoding.
 fn srgb_to_linear(v: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92
@@ -59,7 +45,6 @@ fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
-/// sRGB's transfer function, encoding (Display P3 shares it).
 fn linear_to_srgb(v: f32) -> f32 {
     if v <= 0.003_130_8 {
         v * 12.92
@@ -68,8 +53,6 @@ fn linear_to_srgb(v: f32) -> f32 {
     }
 }
 
-/// Straight sRGB RGBA8 pixels in Display P3 (same transfer function,
-/// linear sRGB to linear P3 primaries).
 fn srgb_to_display_p3(data: &mut [u8]) {
     const M: [[f32; 3]; 3] = [
         [0.822_462_1, 0.177_538, 0.0],
@@ -85,7 +68,6 @@ fn srgb_to_display_p3(data: &mut [u8]) {
     }
 }
 
-/// An `f32` as IEEE half-precision bits (round to nearest even).
 fn f16_bits(v: f32) -> u16 {
     let bits = v.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
@@ -108,8 +90,6 @@ fn f16_bits(v: f32) -> u16 {
     half + u16::from(round)
 }
 
-/// RGBA8 `rgba` (as the destination wants them: alpha and color space
-/// done) in `format`'s texels; `None` for a format the spec does not allow.
 fn encode(rgba: &[u8], format: wgpu::TextureFormat) -> Option<(Vec<u8>, u32)> {
     use wgpu::TextureFormat as F;
     let unit = |v: u8| f32::from(v) / 255.0;
@@ -171,22 +151,17 @@ fn encode(rgba: &[u8], format: wgpu::TextureFormat) -> Option<(Vec<u8>, u32)> {
     Some((bytes, size))
 }
 
-/// The native half of `GPUQueue`. A queue is named by its device's id.
 #[module]
 pub struct WgpuQueue;
 
 #[module]
 impl WgpuQueue {
-    /// `queue.submit(commandBuffers)`. A command buffer submitted before,
-    /// invalid, or of another device makes the whole submit a validation
-    /// error, and nothing runs.
     pub fn submit(device: u32, command_buffers: Vec<u32>) -> Result<(), String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let mut buffers = Vec::with_capacity(command_buffers.len());
             let mut invalid = None;
             for id in &command_buffers {
-                // Taken either way: a submitted command buffer is spent.
                 let taken = registry::with_mut::<CommandBufferEntry, _>(*id, |cb| {
                     (cb.device, cb.buffer.take())
                 })
@@ -214,9 +189,6 @@ impl WgpuQueue {
         })
     }
 
-    /// `queue.writeBuffer(buffer, bufferOffset, data)` with the bytes TSX
-    /// cut from `data` (its `dataOffset` and `size`, in elements, checked
-    /// there: an `OperationError`). The buffer range is validated here.
     pub fn write_buffer(
         device: u32,
         buffer: u32,
@@ -228,7 +200,6 @@ impl WgpuQueue {
             let offset = enforce_u64("bufferOffset", buffer_offset)?;
             let target = registry::get::<BufferEntry>(buffer)?;
             let size = data.0.len() as u64;
-            // wgpu panics on these; the spec makes them validation errors.
             if !offset.is_multiple_of(4)
                 || !size.is_multiple_of(4)
                 || offset
@@ -259,12 +230,9 @@ impl WgpuQueue {
         })
     }
 
-    /// `queue.onSubmittedWorkDone()`: a ticket to `Wgpu.wait` on.
     pub fn on_submitted_work_done(device: u32) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            // Covers the writes not submitted yet (`writeBuffer`), which wgpu
-            // holds until a submit.
             entry.queue.submit([]);
             let (ticket, slot) = pending::start(&entry.device);
             entry
@@ -274,8 +242,6 @@ impl WgpuQueue {
         })
     }
 
-    /// `queue.writeTexture(destination, data, dataLayout, size)`: `data` is
-    /// the whole view (`dataLayout.offset` counts in bytes from its start).
     pub fn write_texture(
         device: u32,
         destination: JsonValue,
@@ -315,11 +281,6 @@ impl WgpuQueue {
         })
     }
 
-    /// `queue.copyExternalImageToTexture(source, destination, copySize)`
-    /// with `source.source` an `ImageBitmap`'s id (`source.bitmap`). A
-    /// region outside the bitmap is an `OperationError`; a destination
-    /// without `RENDER_ATTACHMENT | COPY_DST`, multisampled, or of a format
-    /// the spec does not list is a validation error.
     pub fn copy_external_image_to_texture(
         device: u32,
         source: JsonValue,
@@ -378,7 +339,6 @@ impl WgpuQueue {
                 );
                 return Ok(());
             }
-            // Stage the region, flipped if asked.
             let (w, h) = (size.width as usize, size.height as usize);
             let src_row = bitmap.width as usize * 4;
             let mut staged = vec![0u8; w * h * 4];
@@ -442,7 +402,6 @@ mod tests {
         assert_eq!(f16_bits(1.0), 0x3c00);
         assert_eq!(f16_bits(0.5), 0x3800);
         assert_eq!(f16_bits(-2.0), 0xc000);
-        // 1/255 is subnormal-free in half; check it decodes back closely.
         let h = f16_bits(1.0 / 255.0);
         let exp = ((h >> 10) & 0x1f) as i32;
         let mant = f32::from(h & 0x3ff);
@@ -455,7 +414,6 @@ mod tests {
         let mut px = [255, 255, 255, 255, 0, 0, 0, 255, 255, 0, 0, 255];
         srgb_to_display_p3(&mut px);
         assert_eq!(&px[..8], &[255, 255, 255, 255, 0, 0, 0, 255]);
-        // sRGB red is inside P3: less saturated there.
         assert!(px[8] < 255 && px[9] > 0, "{px:?}");
     }
 }

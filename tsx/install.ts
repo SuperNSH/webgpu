@@ -1,10 +1,3 @@
-// installWebGPU(): `navigator.gpu`, the GPU* classes and the flag constants
-// as globals, as react-native-webgpu's native module installs them. The
-// package's entry calls it when it is imported; call it again in a
-// runtime that started without them. On the web the browser's own WebGPU
-// stays (the reference's web entry installs no `gpu`); only its
-// createImageBitmap learns to read encoded bytes, as the types say it does.
-
 import { platform } from "nsh";
 
 import { GPUBufferUsage, GPUColorWrite, GPUMapMode, GPUShaderStage, GPUTextureUsage } from "./api/constants";
@@ -45,7 +38,6 @@ import {
   GPUValidationError,
 } from "./api/errors";
 
-/** The globals WebGPU defines, by name. */
 const GLOBALS: Record<string, unknown> = {
   GPU,
   GPUAdapter,
@@ -90,7 +82,6 @@ const GLOBALS: Record<string, unknown> = {
   GPUColorWrite,
 };
 
-/** The web: the browser's createImageBitmap takes a Blob, and no bytes. */
 const installWebImageBitmap = (global: Record<PropertyKey, unknown>): void => {
   const BYTES = Symbol.for("nsh-webgpu.createImageBitmap.bytes");
   const browser = global.createImageBitmap as ((...args: unknown[]) => Promise<unknown>) | undefined;
@@ -103,11 +94,6 @@ const installWebImageBitmap = (global: Record<PropertyKey, unknown>): void => {
   Object.defineProperty(global, "createImageBitmap", { value, writable: true, configurable: true, enumerable: true });
 };
 
-/**
- * Puts `navigator.gpu`, the GPU* classes and the flag constants on
- * `globalThis`. On the web the browser's are kept, and createImageBitmap
- * reads encoded bytes (an ArrayBuffer or a view) too.
- */
 export const installWebGPU = (): void => {
   if (platform.os === "web") {
     installWebImageBitmap(globalThis as unknown as Record<PropertyKey, unknown>);
@@ -117,7 +103,6 @@ export const installWebGPU = (): void => {
   for (const [name, value] of Object.entries(GLOBALS)) {
     Object.defineProperty(global, name, { value, writable: true, configurable: true, enumerable: false });
   }
-  // react-native-webgpu's: the runtime's own when it has one.
   if (typeof global.createImageBitmap !== "function") {
     Object.defineProperty(global, "createImageBitmap", {
       value: createImageBitmap,

@@ -1,8 +1,3 @@
-//! `GPUQueue`: `ArrayBuffer.spec.ts`, `ArrayBufferBounds.spec.ts` (the
-//! byte cases; element units and look-alike objects are TSX's, in
-//! `examples/headless/commands.test.tsx`), `Texture.spec.ts`'s
-//! `writeTexture` cases, `onSubmittedWorkDone`.
-
 use nsh_webgpu::{
     api::{
         buffer::WgpuBuffer, command_encoder::WgpuCommandEncoder, device::WgpuDevice,
@@ -16,7 +11,6 @@ use crate::common::*;
 
 #[test]
 fn array_buffer_round_trips_through_write_copy_and_map() {
-    // ArrayBuffer.spec.ts (2) and (3): with and without onSubmittedWorkDone.
     for wait_done in [true, false] {
         let device = device();
         let data = f32s(&[1.0, 2.0, 3.0, 4.0]);
@@ -64,9 +58,6 @@ fn write_buffer_checks_its_range_on_the_device() {
 
 #[test]
 fn write_texture_respects_the_layout_offset() {
-    // Texture.spec.ts "writeTexture respects TypedArray byteOffset (#328)":
-    // TSX hands over the view's bytes; here the layer starts at offset 256
-    // of the data instead.
     let device = device();
     let mut data = Vec::new();
     for _ in 0..64 {
@@ -104,7 +95,6 @@ fn write_texture_respects_the_layout_offset() {
         &read_texture(device, texture, 64, 1, 4)[..4],
         &[0, 255, 0, 255]
     );
-    // writeTexture needs no 256-byte rows (unlike buffer copies).
     WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
     WgpuQueue::write_texture(
         device,
@@ -119,7 +109,6 @@ fn write_texture_respects_the_layout_offset() {
         &read_texture(device, texture, 64, 1, 4)[4..12],
         &[9, 9, 9, 9, 8, 8, 8, 8]
     );
-    // Too little data is a validation error, not a panic.
     WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
     WgpuQueue::write_texture(
         device,

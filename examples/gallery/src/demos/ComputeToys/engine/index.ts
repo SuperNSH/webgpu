@@ -1,8 +1,3 @@
-/**
- * WGPU Compute Toy Library
- * TypeScript port of the Rust compute-toys project
- */
-
 import { Mutex } from "./mutex";
 import type { CanvasRef, RNCanvasContext } from "nsh-webgpu";
 
@@ -13,13 +8,9 @@ import type { SourceMap } from "./preprocessor";
 import { Preprocessor } from "./preprocessor";
 import { countNewlines } from "./utils";
 
-// Regular expression for parsing compute shader entry points
 const RE_ENTRY_POINT =
   /@compute[^@]*?@workgroup_size\((.*?)\)[^@]*?fn\s+(\w+)/g;
 
-/**
- * Information about a compute pipeline
- */
 interface ComputePipeline {
   name: string;
   workgroupSize: [number, number, number];
@@ -29,9 +20,6 @@ interface ComputePipeline {
   pipeline: GPUComputePipeline;
 }
 
-/**
- * Core renderer class for compute toy
- */
 export class ComputeEngine {
   private static instance: ComputeEngine | null = null;
 
@@ -51,29 +39,16 @@ export class ComputeEngine {
   private onErrorCb?: (summary: string, row: number, col: number) => void;
   private passF32 = false;
   private screenBlitter: Blitter | null = null;
-  // private querySet?: GPUQuerySet;
-  //private lastStats: number = performance.now();
-  // private source: SourceMap;
 
   private compileMutex = new Mutex();
 
-  // static readonly STATS_PERIOD = 100;
-  // static readonly ASSERTS_SIZE = 40; // NUM_ASSERT_COUNTERS * 4
-
   private static shaderError = false;
 
-  /**
-   * Create a new renderer instance
-   */
   private constructor(device: GPUDevice) {
     this.device = device;
   }
 
-  /**
-   * Factory method to create a new renderer
-   */
   public static async create(): Promise<void> {
-    // Initialize WebGPU adapter and device
     const adapter = await navigator.gpu.requestAdapter({
       powerPreference: "high-performance",
     });
@@ -81,7 +56,6 @@ export class ComputeEngine {
       throw new Error("No appropriate GPUAdapter found");
     }
 
-    // Log adapter capabilities
     const features = [...adapter.features] as GPUFeatureName[];
     console.log("Adapter features:", features);
     console.log("Adapter limits:", adapter.limits);
@@ -99,9 +73,6 @@ export class ComputeEngine {
     console.log("WebGPU engine created");
   }
 
-  /**
-   * Get the current renderer instance
-   */
   public static getInstance(): ComputeEngine {
     if (!ComputeEngine.instance) {
       throw new Error("WebGPU engine not initialised");
@@ -125,13 +96,9 @@ export class ComputeEngine {
     });
   }
 
-  /**
-   * Get the prelude code that's added to all shaders
-   */
   public getPrelude(): string {
     let prelude = "";
 
-    // Add type aliases
     for (const [alias, type] of [
       ["int", "i32"],
       ["uint", "u32"],
@@ -140,7 +107,6 @@ export class ComputeEngine {
       prelude += `alias ${alias} = ${type};\n`;
     }
 
-    // Vector type aliases
     for (const [alias, type] of [
       ["int", "i32"],
       ["uint", "u32"],
@@ -152,21 +118,18 @@ export class ComputeEngine {
       }
     }
 
-    // Matrix type aliases
     for (let n = 2; n < 5; n++) {
       for (let m = 2; m < 5; m++) {
         prelude += `alias float${n}x${m} = mat${n}x${m}<f32>;\n`;
       }
     }
 
-    // Add struct definitions
     prelude += `
 struct Time { frame: uint, elapsed: float, delta: float }
 struct Mouse { pos: uint2, click: int }
 struct DispatchInfo { id: uint }
 `;
 
-    // Add custom uniforms struct
     const [customNames] = this.bindings!.custom.host;
     prelude += "struct Custom {\n";
     for (const name of customNames) {
@@ -174,17 +137,8 @@ struct DispatchInfo { id: uint }
     }
     prelude += "};\n";
 
-    // Add user data struct
-    // prelude += 'struct Data {\n';
-    // for (const [key, value] of this.bindings.userData.host) {
-    //     prelude += `    ${key}: array<u32,${value.length}>,\n`;
-    // }
-    // prelude += '};\n';
-
-    // Add bindings
     prelude += this.bindings!.toWGSL();
 
-    // Add utility functions
     prelude += `
 fn keyDown(keycode: uint) -> bool {
     return ((_keyboard[keycode / 128u][(keycode % 128u) / 32u] >> (keycode % 32u)) & 1u) == 1u;
@@ -192,7 +146,6 @@ fn keyDown(keycode: uint) -> bool {
 
 fn assert(index: int, success: bool) {
     if (!success) {
-        // atomicAdd(&_assert_counts[index], 1u);
     }
 }
 
@@ -205,12 +158,10 @@ fn passLoad(pass_index: int, coord: int2, lod: int) -> float4 {
 }
 `;
 
-    // Add pass sampling function
     prelude += `
 fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> float4 {`;
 
     if (this.passF32) {
-      // Manual bilinear filtering for f32 textures
       prelude += `
     let res = float2(textureDimensions(pass_in));
     let st = uv * res - 0.5;
@@ -222,7 +173,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     let d = textureSampleLevel(pass_in, nearest, fract((iuv + float2(1.5,1.5)) / res), pass_index, lod);
     return mix(mix(a, b, fuv.x), mix(c, d, fuv.x), fuv.y);`;
     } else {
-      // Hardware filtering for f16 textures
       prelude += `
     return textureSampleLevel(pass_in, bilinear, fract(uv), pass_index, lod);`;
     }
@@ -231,9 +181,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     return prelude;
   }
 
-  /**
-   * Preprocess shader source code
-   */
   async preprocess(shader: string): Promise<SourceMap | undefined> {
     const defines = new Map<string, string>([
       ["SCREEN_WIDTH", this.screenWidth.toString()],
@@ -243,9 +190,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     return new Preprocessor(defines).preprocess(shader);
   }
 
-  /**
-   * Compile preprocessed shader code
-   */
   async compile(source: SourceMap): Promise<void> {
     const release = await this.compileMutex.acquire();
     const start = performance.now();
@@ -253,7 +197,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     const preludeLines = countNewlines(prelude);
     const wgsl = prelude + source.source;
 
-    // Parse entry points
     const entryPoints: Array<[string, [number, number, number]]> = [];
     const entryPointCode = Preprocessor.stripComments(wgsl);
     let match;
@@ -264,11 +207,9 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       entryPoints.push([name, [sizes[0] || 1, sizes[1] || 1, sizes[2] || 1]]);
     }
 
-    // Notify success callback
     const entryPointNames = entryPoints.map(([name]) => name);
     this.onSuccessCb?.(entryPointNames);
 
-    // Create shader module
     const shaderModule = this.device.createShaderModule({
       label: "Compute shader",
       code: wgsl,
@@ -292,7 +233,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       }
     }
 
-    // Create compute pipelines
     if (this.lastComputePipelines) {
       this.computePipelines = this.lastComputePipelines;
     }
@@ -314,19 +254,12 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       }),
     }));
 
-    // Update bindings
-    // this.bindings.userData.host = source.userData;
-
     console.log(
       `Shader compiled in ${(performance.now() - start).toFixed(2)}ms`,
     );
-    // this.source = source;
     release();
   }
 
-  /**
-   * Main render function
-   */
   async render(): Promise<void> {
     if (this.compileMutex.isLocked()) {
       return;
@@ -336,10 +269,8 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
 
       const encoder = this.device.createCommandEncoder();
 
-      // Update bindings
       this.bindings!.stage(this.device.queue);
 
-      // Handle shader errors
       if (ComputeEngine.shaderError) {
         ComputeEngine.shaderError = false;
         if (this.lastComputePipelines) {
@@ -347,7 +278,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
         }
       }
 
-      // Dispatch compute passes
       let dispatchCounter = 0;
       for (const pipeline of this.computePipelines) {
         if (pipeline.dispatchOnce) {
@@ -366,7 +296,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
             1,
           ];
 
-          // Update dispatch info
           this.device.queue.writeBuffer(
             this.bindings!.dispatchInfo.device,
             dispatchCounter * 256,
@@ -378,7 +307,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
           pass.dispatchWorkgroups(...workgroupCount);
           pass.end();
 
-          // Copy write texture to read texture
           encoder.copyTextureToTexture(
             { texture: this.bindings!.texWrite.texture() },
             { texture: this.bindings!.texRead.texture() },
@@ -393,23 +321,17 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
         }
       }
 
-      // Blit to screen
       this.screenBlitter!.blit(encoder, textureView);
 
-      // Submit command buffer
       this.device.queue.submit([encoder.finish()]);
       this.surface!.present();
 
-      // Update frame counter
       this.bindings!.time.host.frame += 1;
     } catch (error) {
       console.error(error);
     }
   }
 
-  /**
-   * Set success callback for shader compilation
-   */
   onSuccess(callback: (entryPoints: string[]) => void): void {
     this.onSuccessCb = callback;
   }
@@ -418,9 +340,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     this.onErrorCb = callback;
   }
 
-  /**
-   * Update time information
-   */
   setTimeElapsed(time: number): void {
     this.bindings!.time.host.elapsed = time;
   }
@@ -429,9 +348,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     this.bindings!.time.host.delta = delta;
   }
 
-  /**
-   * Update mouse state
-   */
   setMousePos(x: number, y: number): void {
     const mouse = this.bindings!.mouse.host;
     if (mouse.click === 1) {
@@ -449,45 +365,25 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     this.bindings!.mouse.host = mouse;
   }
 
-  /**
-   * Update keyboard state
-   */
   setKeydown(keycode: number, keydown: boolean): void {
     this.bindings!.keys.host.set(keycode, keydown);
   }
 
-  /**
-   * Set custom float parameters
-   */
   setCustomFloats(names: string[], values: Float32Array): void {
     this.bindings!.custom.host = [names, new Float32Array(values)];
   }
 
-  /**
-   * Set pass texture format
-   */
   setPassF32(passF32: boolean): void {
     this.passF32 = passF32;
-    // this.reset();
   }
 
-  /**
-   * Handle window resize
-   */
   resize(width: number, height: number, scale: number): void {
     this.screenWidth = Math.floor(width * scale);
     this.screenHeight = Math.floor(height * scale);
 
-    // this.surface.configure(this.surfaceConfig);
-
-    // this.reset();
   }
 
-  /**
-   * Reset renderer state
-   */
   reset(): void {
-    // Create new bindings with current settings
     const newBindings = new Bindings(
       this.device,
       this.screenWidth,
@@ -496,17 +392,12 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     );
 
     if (this.bindings) {
-      // Copy over dynamic state
       newBindings.custom = this.bindings.custom;
-      // newBindings.userData = this.bindings.userData;
       newBindings.channels = this.bindings.channels;
     }
 
-    // Clean up old bindings
-    // this.bindings.destroy();
     this.bindings = newBindings;
 
-    // Recreate pipeline and binding group layouts
     const layout = this.bindings.createBindGroupLayout(this.device);
     this.computePipelineLayout = this.bindings.createPipelineLayout(
       this.device,
@@ -515,7 +406,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     this.computeBindGroup = this.bindings.createBindGroup(this.device, layout);
     this.computeBindGroupLayout = layout;
 
-    // Recreate screen blitter
     const presentationFormat = navigator.gpu.getPreferredCanvasFormat();
     this.screenBlitter = new Blitter(
       this.device,
@@ -526,19 +416,14 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     );
   }
 
-  /**
-   * Load texture into channel
-   */
   async loadChannel(index: number, data: Uint8Array): Promise<void> {
     const start = performance.now();
 
-    // Create ImageBitmap from data
     const imageBitmap = await createImageBitmap(new Blob([data]), {
       premultiplyAlpha: "none",
       colorSpaceConversion: "none",
     });
 
-    // Create texture
     let texture = this.device.createTexture({
       size: {
         width: imageBitmap.width,
@@ -552,7 +437,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
         GPUTextureUsage.RENDER_ATTACHMENT,
     });
 
-    // Copy image data to texture
     this.device.queue.copyExternalImageToTexture(
       { source: imageBitmap },
       { texture },
@@ -563,7 +447,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       },
     );
 
-    // Generate mipmap chain
     const blitter = new Blitter(
       this.device,
       texture.createView(),
@@ -580,10 +463,8 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
         Math.floor(Math.log2(Math.max(imageBitmap.width, imageBitmap.height))),
     );
 
-    // Update channel texture
     this.bindings!.channels[index].setTexture(texture);
 
-    // Recreate bind group since we changed a texture
     this.computeBindGroup = this.bindings!.createBindGroup(
       this.device,
       this.computeBindGroupLayout!,
@@ -594,16 +475,11 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
     );
   }
 
-  /**
-   * Load HDR texture into channel
-   */
   async loadChannelHDR(index: number, data: Uint8Array): Promise<void> {
     const start = performance.now();
 
-    // Load HDR data
     const { rgbe, width, height } = loadHDR(data);
 
-    // Create RGBE texture
     const rgbeTexture = this.device.createTexture({
       size: {
         width,
@@ -617,7 +493,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
 
-    // Copy RGBE data to texture
     this.device.queue.writeTexture(
       { texture: rgbeTexture },
       rgbe,
@@ -633,7 +508,6 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       },
     );
 
-    // Convert RGBE to float texture and generate mipmap chain
     const blitter = new Blitter(
       this.device,
       rgbeTexture.createView(),
@@ -649,10 +523,8 @@ fn passSampleLevelBilinearRepeat(pass_index: int, uv: float2, lod: float) -> flo
       1 + Math.floor(Math.log2(Math.max(width, height))),
     );
 
-    // Update channel texture
     this.bindings!.channels[index].setTexture(texture);
 
-    // Recreate bind group since we changed a texture
     this.computeBindGroup = this.bindings!.createBindGroup(
       this.device,
       this.computeBindGroupLayout!,

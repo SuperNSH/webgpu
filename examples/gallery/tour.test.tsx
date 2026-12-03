@@ -1,19 +1,6 @@
-// The on-screen tour for the evidence (not a check): with
-// `nsh test --target <platform> tour.test.tsx` it opens every Home entry in
-// the platform's host on the real clock and waits for the demo to draw.
-// - macos, linux, windows: it saves a picture of the window of each page to
-//   `tour/<entry>.png` (make the `tour` directory first).
-// - ios, android: it logs `TOUR <entry>` and holds the page for a while; a
-//   script outside watches the log and takes the device's screenshot at each
-//   line (docs/evidence/gallery/). On a phone `open` refuses a viewport
-//   width (ERR_NSH_TEST_UNSUPPORTED).
-// Headless there is no picture to take and the test returns at once, so plain
-// `nsh test` does not tour.
-
 import { expect, open, test } from "nsh/test";
 import { decodePng } from "./src/harness/png";
 
-/** Every demo of the Home list, then the Diagnostics list's ported screens. */
 const DEMOS = [
   "HelloTriangle",
   "HelloTriangleMSAA",
@@ -69,7 +56,6 @@ test(
       if (desktop) await app.screenshot(`tour/${name}.png`);
       else await app.wait(HOLD_MS);
     };
-    // A demo that draws slowly (a software GPU) takes a while to let go of the page.
     const home = async () => {
       await app.back();
       await app.waitUntil(() => app.texts().includes("WebGPU Gallery"), { timeout: 60_000 });
@@ -92,16 +78,13 @@ test(
           { timeout: 30_000 },
         );
       } catch {
-        // Shot as it is (a download that did not come, say).
       }
       await app.wait(1000);
       if (screen === "OcclusionQuery") {
-        // Its camera looks past every cube now and then: the labels say which it sees.
         await app.waitUntil(() => app.texts().some((t) => /^(🟥|🟨|🟩|🟧|🟦|🟪)+$/u.test(t)), { timeout: 30_000 });
       }
       await shoot(screen);
       if (desktop && screen === "SixteenBitTextures") {
-        // The same colors in an 8-bit and a 16-bit float canvas: the window shows them alike.
         const picture = decodePng(await app.screenshot());
         const at = (x: number) => {
           const i = (Math.round(picture.height * 0.4) * picture.width + Math.round(picture.width * x)) * 4;
@@ -131,9 +114,6 @@ test(
       await app.wait(3000);
       await shoot(`diag-${screen}`);
       if (desktop && screen === "SurfaceChurn") {
-        // A canvas shows nothing from its remount (every 400ms) to its first
-        // frame: a single picture may fall there. Most do not, and the last
-        // one kept is of a canvas that draws.
         let drawn = 0;
         let last = false;
         const shots = 20;
@@ -141,7 +121,6 @@ test(
           await app.wait(90);
           const picture = decodePng(await app.screenshot(`tour/diag-${screen}.png`));
           const at = (Math.round(picture.height * 0.6) * picture.width + Math.round(picture.width * 0.5)) * 4;
-          // The page is white (or black, in the dark); the canvas is a hue.
           const [r, g, b] = picture.rgba.slice(at, at + 3);
           last = Math.max(r, g, b) - Math.min(r, g, b) > 60;
           if (last && i < shots) drawn++;
@@ -150,14 +129,12 @@ test(
         expect(last).toBe(true);
         expect(drawn).toBeGreaterThan(shots / 2);
       }
-      // A device the page destroys is lost as "destroyed"; any other loss is the GPU's.
       expect(app.texts().filter((t) => t.startsWith("[device lost] unknown"))).toEqual([]);
       await app.back();
     }
     await home();
     await app.press("id:open-ImportExternalTexture");
     await app.wait(3000);
-    // Not on Vulkan or GL: wgpu 29 has external textures on Metal and DX12 only.
     await shoot("ImportExternalTexture");
     expect(app.texts().filter((t) => / failed/.test(t) && !t.includes("ERR_WEBGPU_UNSUPPORTED"))).toEqual([]);
     console.log("TOUR done");

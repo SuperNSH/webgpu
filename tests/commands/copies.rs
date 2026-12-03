@@ -1,6 +1,3 @@
-//! The encoder's copies and clears: round trips, and the alignment rules
-//! that make an encoder invalid.
-
 use nsh_webgpu::api::{
     command_encoder::WgpuCommandEncoder as Encoder, device::WgpuDevice, queue::WgpuQueue,
     texture::WgpuTexture,
@@ -25,7 +22,6 @@ fn copy_buffer_to_buffer_with_offsets_and_the_short_form() {
     Encoder::copy_buffer_to_buffer(encoder, src, 4.0, dst, 8.0, Some(8.0)).unwrap();
     assert_eq!(finish_and_submit(device, encoder), None);
     assert_eq!(read_back(device, dst, 16), u32s(&[0, 0, 2, 3]));
-    // size omitted: to the source's end.
     let encoder = Encoder::create(device, json!(null)).unwrap();
     Encoder::copy_buffer_to_buffer(encoder, src, 0.0, dst, 0.0, None).unwrap();
     assert_eq!(finish_and_submit(device, encoder), None);
@@ -74,7 +70,6 @@ fn clear_buffer_zeroes_a_range() {
 fn buffer_to_texture_to_texture_to_buffer_round_trips() {
     let device = device();
     let texels: Vec<u8> = (0..256u32).map(|v| v as u8).collect();
-    // 8 x 8 rgba8unorm needs 32-byte rows; copies need 256.
     let mut padded = vec![0u8; 256 * 8];
     for y in 0..8 {
         padded[y * 256..y * 256 + 32].copy_from_slice(&texels[y * 32..y * 32 + 32]);
@@ -105,7 +100,6 @@ fn buffer_to_texture_to_texture_to_buffer_round_trips() {
     .unwrap();
     assert_eq!(finish_and_submit(device, encoder), None);
     let out = read_texture(device, b, 8, 8, 4);
-    // b's (0, 0) is a's (2, 2).
     assert_eq!(&out[0..4], &texels[(2 * 8 + 2) * 4..(2 * 8 + 2) * 4 + 4]);
     assert_eq!(
         &out[(5 * 8 + 5) * 4..(5 * 8 + 5) * 4 + 4],

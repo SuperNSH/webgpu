@@ -1,9 +1,3 @@
-//! The spec's interfaces, one file each: the native half of `GPUBuffer` is
-//! `buffer.rs` (`#[module] WgpuBuffer`), its TSX half
-//! `tsx/api/GPUBuffer.ts`. A file owns its kind's registry entry type and
-//! the device's `create*` for it (`WgpuBuffer.create`), so the areas of
-//! phase 2 never edit one file together. See docs/architecture.md.
-
 pub mod adapter;
 pub mod bind_group;
 pub mod bind_group_layout;

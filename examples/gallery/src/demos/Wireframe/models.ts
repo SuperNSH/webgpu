@@ -1,8 +1,3 @@
-// Ideally all the models would be the same format
-// and we'd determine that format at build time or before
-// but, we want to reuse the model data in this repo
-// so we'll normalize it here
-
 import { vec3 } from "../../lib/wgpu-matrix";
 
 import { mesh as teapot } from "../../components/meshes/teapot";
@@ -79,7 +74,6 @@ function flattenNormals({
       const ndx = indices[i + j];
       const srcNdx = ndx * 6;
       const dstNdx = (i + j) * 6;
-      // copy position
       const pos = vertices.subarray(srcNdx, srcNdx + 3);
       newVertices.set(pos, dstNdx);
       positions.push(pos);

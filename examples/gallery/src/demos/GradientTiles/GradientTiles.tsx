@@ -1,22 +1,15 @@
-// apps/example/src/GradientTiles/GradientTiles.tsx without TypeGPU (an npm
-// package NSH's bundler does not resolve): the state is two signals, the
-// uniform that mirrors them (`useMirroredUniform`) is a buffer written in an
-// effect, and the full-screen pipeline is TypeGPU's `common.fullScreenTriangle`
-// with the fragment function written in WGSL.
-
 import { effect, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Canvas } from "nsh-webgpu";
 import { StyleSheet } from "../../components/StyleSheet";
 import { useWebGPU } from "../../harness/useWebGPU";
 
-const gradientWGSL = /* wgsl */ `
+const gradientWGSL = `
 struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
 }
 
-// TypeGPU's common.fullScreenTriangle.
 @vertex
 fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   let pos = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
@@ -39,11 +32,9 @@ export function GradientTiles() {
   const spanY = signal(4);
 
   const ref = useWebGPU(({ context, device, presentationFormat }) => {
-    // Mirroring the state on the GPU as a uniform
     const span = device.createBuffer({ size: 8, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     effect(() => device.queue.writeBuffer(span, 0, new Uint32Array([spanX(), spanY()])));
 
-    // Defining a full-screen shader
     const module = device.createShaderModule({ code: gradientWGSL });
     const pipeline = device.createRenderPipeline({
       layout: "auto",
@@ -55,7 +46,6 @@ export function GradientTiles() {
       entries: [{ binding: 0, resource: { buffer: span } }],
     });
 
-    // Drawing to the canvas each frame
     return () => {
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginRenderPass({

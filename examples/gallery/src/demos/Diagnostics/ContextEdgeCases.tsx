@@ -1,5 +1,3 @@
-// apps/example/src/Diagnostics/ContextEdgeCases.tsx on NSH.
-
 import { cleanup, View } from "nsh";
 import type { CanvasRef } from "nsh-webgpu";
 import { Canvas } from "nsh-webgpu";
@@ -7,20 +5,6 @@ import { ActionButton } from "../../ui";
 
 import { DiagnosticScreen, drawClearFrame, initGPU, useDiagnosticLog } from "./surfaceLifecycle";
 
-// Repros for GPUCanvasContext entry points the WebGPU spec expects to fail
-// gracefully but that crash or silently misbehave in the native
-// implementation:
-//
-// 1. getCurrentTexture() before configure(): SurfaceInfo has no device yet.
-// 2. configure() on a 0x0 canvas: Dawn refuses zero-sized textures, so
-//    getCurrentTexture() wraps a null texture and createView() dereferences
-//    it. A canvas can legitimately be measured at 0x0 for a frame (collapsed
-//    layout, display: none equivalents), so this is reachable from ordinary
-//    app code.
-// 3. unconfigure(): after unconfigure() the canvas should behave as if it
-//    was never configured.
-//
-// Each button is an independent repro.
 export const ContextEdgeCases = () => {
   const ref: { current: CanvasRef | null } = { current: null };
   const { log, append } = useDiagnosticLog();

@@ -15,7 +15,6 @@ import { assets, fetchAsset } from "../../components/useAssets";
 
 import { basicVertWGSL, sampleCubemapWGSL } from "./Shaders";
 
-// The reference sizes the canvas to the window's width once; here it follows it.
 const size = () => windowSize().width;
 
 export const Cubemap = () => {
@@ -27,7 +26,6 @@ export const Cubemap = () => {
         alphaMode: "premultiplied",
       });
 
-      // Create a vertex buffer from the cube data.
       const verticesBuffer = device.createBuffer({
         size: cubeVertexArray.byteLength,
         usage: GPUBufferUsage.VERTEX,
@@ -47,13 +45,11 @@ export const Cubemap = () => {
               arrayStride: cubeVertexSize,
               attributes: [
                 {
-                  // position
                   shaderLocation: 0,
                   offset: cubePositionOffset,
                   format: "float32x4",
                 },
                 {
-                  // uv
                   shaderLocation: 1,
                   offset: cubeUVOffset,
                   format: "float32x2",
@@ -75,14 +71,9 @@ export const Cubemap = () => {
         primitive: {
           topology: "triangle-list",
 
-          // Since we are seeing from inside of the cube
-          // and we are using the regular cube geomtry data with outward-facing normals,
-          // the cullMode should be 'front' or 'none'.
           cullMode: "none",
         },
 
-        // Enable depth testing so that the fragment closest to the camera
-        // is rendered in front.
         depthStencil: {
           depthWriteEnabled: true,
           depthCompare: "less",
@@ -96,11 +87,8 @@ export const Cubemap = () => {
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
 
-      // Fetch the 6 separate images for negative/positive x, y, z axis of a cubemap
-      // and upload it into a GPUTexture.
       let cubemapTexture: GPUTexture;
       {
-        // The order of the array layers is [+X, -X, +Y, -Y, +Z, -Z]
         const imgSrcs = [
           assets.cubemap.posx,
           assets.cubemap.negx,
@@ -117,8 +105,6 @@ export const Cubemap = () => {
 
         cubemapTexture = device.createTexture({
           dimension: "2d",
-          // Create a 2d array texture.
-          // Assume each image has the same size.
           size: [imageBitmaps[0].width, imageBitmaps[0].height, 6],
           format: "rgba8unorm",
           usage:
@@ -137,7 +123,7 @@ export const Cubemap = () => {
         }
       }
 
-      const uniformBufferSize = 4 * 16; // 4x4 matrix
+      const uniformBufferSize = 4 * 16;
       const uniformBuffer = device.createBuffer({
         size: uniformBufferSize,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -177,7 +163,7 @@ export const Cubemap = () => {
         // @ts-expect-error
         colorAttachments: [
           {
-            view: undefined, // Assigned later
+            view: undefined,
             loadOp: "clear",
             storeOp: "store",
           },
@@ -205,8 +191,6 @@ export const Cubemap = () => {
 
       const tmpMat4 = mat4.create();
 
-      // Comppute camera movement:
-      // It rotates around Y axis with a slight pitch movement.
       function updateTransformationMatrix() {
         const now = Date.now() / 800;
 

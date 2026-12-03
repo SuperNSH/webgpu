@@ -1,10 +1,3 @@
-// The commands area through the TSX classes, in the test runner: encoders
-// and passes, render bundles, the queue's writes (element units, look-alike
-// objects, byteOffset), createImageBitmap and copyExternalImageToTexture,
-// GPUExternalTexture. Pixel comparisons against the reference's snapshots
-// are cargo tests (tests/commands); here the TSX layer:
-// argument conversion, overloads, errors, and the readbacks they lead to.
-
 import { Buffer } from "buffer";
 import { describe, expect, test } from "nsh/test";
 import {
@@ -26,7 +19,6 @@ async function device(): Promise<GPUDevice> {
   return adapter.requestDevice();
 }
 
-/** `buffer`'s bytes, copied to a mappable buffer. */
 async function readBack(d: GPUDevice, buffer: GPUBuffer, size: number): Promise<Uint8Array> {
   const read = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const encoder = d.createCommandEncoder();
@@ -38,7 +30,6 @@ async function readBack(d: GPUDevice, buffer: GPUBuffer, size: number): Promise<
   return bytes;
 }
 
-/** A texture's `width` x `height` RGBA8 texels, rows packed. */
 async function readTexture(d: GPUDevice, texture: GPUTexture, width: number, height: number): Promise<number[]> {
   const bytesPerRow = 256;
   const out = d.createBuffer({ size: bytesPerRow * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -53,8 +44,6 @@ async function readTexture(d: GPUDevice, texture: GPUTexture, width: number, hei
   return data;
 }
 
-// The reference's 32 x 32 fixtures (snapshots/commands/assets), inline: the
-// headless app has no filesystem grant.
 const ASSETS: Record<string, string> = {
   "opaque-gradient.png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAhElEQVR4AcXBsW0EQRADMBpQoO2/2JvsXYbIP36/OnWeT506dZ5PnTp16jyfOnXqPJ86deo8nzp16tR5PnXq1Hk+depETUVNxTMVNRU1FTUVz1TUVNRU1FTUVDxTUVNRU1FT8UxFTUVNRU3FMxU1FTUVNRU1Fc9U1FTUVNRUPFNRU1FT/wsfInvd8GcEAAAAAElFTkSuQmCC",
   "alpha-gradient.png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAk0lEQVR4AcXBsW0EQQwAMRpQMNt/safsXYZI1/70Kyvr+WRlZT2frKysrOeTlZX1fLKysp5PVlZW1vPJysp6PllZIzk0nufQSA6N5NBIDo3nOTSSQyM5NJJDIzk0nufQSA6N5NBIDo3nOTSSQyM5NJJD43kOjeTQSA6N5NBIDo3nOTSSQyM5NJJD43kOjeTQSA79A6M8Inck27PMAAAAAElFTkSuQmCC",
@@ -64,7 +53,6 @@ async function asset(name: string): Promise<Uint8Array> {
   return new Uint8Array(Buffer.from(ASSETS[name], "base64"));
 }
 
-/** What `fn` throws: its name (TypeError, OperationError, ...), or "ok". */
 function thrown(fn: () => unknown): string {
   try {
     fn();
@@ -106,7 +94,6 @@ describe("GPUCommandEncoder and passes", () => {
     const d = await device();
     const buffer = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     const encoder = d.createCommandEncoder();
-    // EnforceRange.spec.ts "GPUSize64 as a direct argument".
     expect(thrown(() => encoder.copyBufferToBuffer(buffer, -4, buffer, 0, 4))).toBe("TypeError");
     expect(thrown(() => encoder.clearBuffer(buffer, NaN))).toBe("TypeError");
     const pass = encoder.beginComputePass();
@@ -168,7 +155,6 @@ describe("GPUCommandEncoder and passes", () => {
       p.setPipeline(pipeline);
       p.draw(3, 9);
     }, false);
-    // Row 1, column 2 is instance 5: red 6/9.
     expect(direct[(24 * 48 + 40) * 4]).toBe(Math.round((6 / 9) * 255));
     const indirect = d.createBuffer({ size: 16, usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(indirect, 0, new Uint32Array([3, 9, 0, 0]));
@@ -243,7 +229,6 @@ describe("GPUQueue writes", () => {
   }
 
   test("a typed-array view writes its own range, dataOffset and size count elements", async () => {
-    // ArrayBufferBounds.spec.ts.
     const view = new Float32Array([10, 20, 30, 40]).subarray(1, 3);
     const a = await written((d, b) => d.queue.writeBuffer(b, 0, view), 8);
     expect(Array.from(new Float32Array(a.buffer))).toEqual([20, 30]);
@@ -281,7 +266,6 @@ describe("GPUQueue writes", () => {
     });
     d.queue.writeTexture({ texture }, new Uint8Array(big.buffer, 256, 256), { bytesPerRow: 256 }, { width: 64, height: 1 });
     expect((await readTexture(d, texture, 64, 1)).slice(0, 4)).toEqual([0, 255, 0, 255]);
-    // A Uint32Array: dataLayout.offset still counts bytes.
     d.queue.writeTexture({ texture }, new Uint32Array(big.buffer), { offset: 0, bytesPerRow: 256 }, [64, 1]);
     expect((await readTexture(d, texture, 64, 1)).slice(0, 4)).toEqual([255, 0, 0, 255]);
   });
@@ -336,7 +320,6 @@ describe("createImageBitmap and copyExternalImageToTexture", () => {
     };
     const straight = await copy("none", false);
     const premultiplied = await copy("none", true);
-    // ImageBitmap.h convertAlpha: (v * a + 127) / 255.
     for (let i = 0; i < straight.length; i += 4) {
       const a = straight[i + 3];
       expect(premultiplied[i]).toBe(Math.floor((straight[i] * a + 127) / 255));
@@ -371,7 +354,6 @@ describe("GPUExternalTexture", () => {
   test("imports a GPUTexture; other sources say ERR_WEBGPU_UNSUPPORTED", async () => {
     const d = await device();
     const texture = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING });
-    // react-native-webgpu's global augmentations type these: no casts.
     const external = d.importExternalTexture({ source: texture, rotation: 90, mirrored: true });
     expect(external instanceof ExternalTextureClass).toBe(true);
     external.destroy();

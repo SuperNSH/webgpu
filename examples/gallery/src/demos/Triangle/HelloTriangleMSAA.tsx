@@ -1,7 +1,3 @@
-// apps/example/src/Triangle/HelloTriangleMSAA.tsx: 4x MSAA resolved into
-// the canvas, one frame. As in the reference, the drawing buffer keeps the
-// canvas's default size (the view's size in points).
-
 import { cleanup, View } from "nsh";
 import { Canvas } from "nsh-webgpu";
 import { contextAfterLayout, useCanvas, useProbe } from "../../harness/useWebGPU";

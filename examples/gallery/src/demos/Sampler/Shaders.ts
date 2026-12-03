@@ -1,4 +1,4 @@
-export const texturedSquareWGSL = /* wgsl */ `struct Config {
+export const texturedSquareWGSL = `struct Config {
   viewProj: mat4x4f,
   animationOffset: vec2f,
   flangeSize: f32,
@@ -27,7 +27,6 @@ fn vmain(
     vec2(-flange, -flange), vec2(-flange, 1 + flange), vec2(1 + flange, -flange),
     vec2(1 + flange, -flange), vec2(-flange, 1 + flange), vec2(1 + flange, 1 + flange),
   );
-  // Default size (if matrix is the identity) makes 1 texel = 1 pixel.
   let radius = (1 + 2 * flange) * kTextureBaseSize / kViewportSize;
   var positions = array(
     vec2(-radius, -radius), vec2(-radius, radius), vec2(radius, -radius),
@@ -53,7 +52,7 @@ fn fmain(vary: Varying) -> @location(0) vec4f {
 }
 `;
 
-export const showTextureWGSL = /* wgsl */ `@group(0) @binding(0) var tex: texture_2d<f32>;
+export const showTextureWGSL = `@group(0) @binding(0) var tex: texture_2d<f32>;
 
 struct Varying {
   @builtin(position) pos: vec4f,

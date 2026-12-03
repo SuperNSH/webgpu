@@ -1,25 +1,5 @@
-//! `GPUSupportedFeatures` / `GPUFeatureName`: wgpu's features by their
-//! WebGPU names.
-//!
-//! Reported: the features wgpu files under WebGPU
-//! (`Features::all_webgpu_mask`) except `immediates`, which the spec does
-//! not name yet; `subgroups` (wgpu's `SUBGROUP`, a native flag that has the
-//! spec's name); `texture-formats-tier1` from wgpu's
-//! `TEXTURE_FORMAT_16BIT_NORM` (the 16-bit normalized formats, what the tier
-//! adds that wgpu gates); and `core-features-and-limits`, always (a wgpu
-//! device is a core device, never a compatibility one). wgpu's other native
-//! features have no spec name and stay out, as Dawn's do in a browser, and
-//! no feature is ever reported as `""`.
-//!
-//! The spec names wgpu cannot give (`texture-formats-tier2`,
-//! `texture-component-swizzle`, `subgroup-size-control`,
-//! `texture-compression-unaligned`, `atomic-vec2u-min-max`) are never
-//! reported; asking for one is the spec's `TypeError` for a feature the
-//! adapter does not have.
-
 use crate::error::NativeError;
 
-/// The spec's feature names, as `GPUFeatureName` lists them.
 pub(crate) const SPEC_NAMES: &[&str] = &[
     "core-features-and-limits",
     "depth-clip-control",
@@ -48,9 +28,6 @@ pub(crate) const SPEC_NAMES: &[&str] = &[
     "atomic-vec2u-min-max",
 ];
 
-/// The wgpu features of spec name `name`: `Some(empty)` for a name every
-/// device has (`core-features-and-limits`), `None` for a name wgpu cannot
-/// give or the spec does not define.
 fn wgpu_feature(name: &str) -> Option<wgpu::Features> {
     match name {
         "core-features-and-limits" => Some(wgpu::Features::empty()),
@@ -64,7 +41,6 @@ fn wgpu_feature(name: &str) -> Option<wgpu::Features> {
     }
 }
 
-/// The WebGPU names of `features`, sorted.
 pub(crate) fn names(features: wgpu::Features) -> Vec<String> {
     let mut names: Vec<String> = SPEC_NAMES
         .iter()
@@ -75,9 +51,6 @@ pub(crate) fn names(features: wgpu::Features) -> Vec<String> {
     names
 }
 
-/// The features `names` name. A `TypeError` for a name WebGPU does not
-/// define (WebIDL's enum check), and for a spec name wgpu cannot give (the
-/// spec's `TypeError` for a feature the adapter lacks).
 pub(crate) fn parse(names: &[String]) -> Result<wgpu::Features, NativeError> {
     let mut features = wgpu::Features::empty();
     for name in names {

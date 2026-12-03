@@ -1,5 +1,4 @@
-// WGSL shader for blit operations
-const BLIT_SHADER = /* wgsl */ `
+const BLIT_SHADER = `
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) tex_coords: vec2<f32>
@@ -57,17 +56,11 @@ fn fs_main_rgbe_to_linear(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(rgbe.rgb * exp2(rgbe.a * 255. - 128.), 1.);
 }`;
 
-/**
- * Represents different color space conversions
- */
 export enum ColorSpace {
   Linear = "linear",
   Rgbe = "rgbe",
 }
 
-/**
- * Handles blitting operations between textures with color space conversion
- */
 export class Blitter {
   private renderPipeline: GPURenderPipeline;
   private renderBindGroup: GPUBindGroup;
@@ -82,13 +75,11 @@ export class Blitter {
   ) {
     this.destFormat = destFormat;
 
-    // Create shader module
     const shaderModule = device.createShaderModule({
       label: "Blit Shader",
       code: BLIT_SHADER,
     });
 
-    // Create bind group layout
     const bindGroupLayout = device.createBindGroupLayout({
       label: "Blit Bind Group Layout",
       entries: [
@@ -111,19 +102,16 @@ export class Blitter {
       ],
     });
 
-    // Create pipeline layout
     const pipelineLayout = device.createPipelineLayout({
       label: "Blit Pipeline Layout",
       bindGroupLayouts: [bindGroupLayout],
     });
 
-    // Create sampler
     const sampler = device.createSampler({
       minFilter: filter,
       magFilter: filter,
     });
 
-    // Create bind group
     this.renderBindGroup = device.createBindGroup({
       layout: bindGroupLayout,
       entries: [
@@ -138,10 +126,8 @@ export class Blitter {
       ],
     });
 
-    // Determine fragment shader entry point based on color space conversion
     const fragmentEntry = this.getFragmentEntry(srcSpace, destFormat);
 
-    // Create render pipeline
     this.renderPipeline = device.createRenderPipeline({
       layout: pipelineLayout,
       vertex: {
@@ -163,15 +149,11 @@ export class Blitter {
     });
   }
 
-  /**
-   * Determine the appropriate fragment shader entry point based on color space conversion
-   */
   private getFragmentEntry(
     srcSpace: ColorSpace,
     destFormat: GPUTextureFormat,
   ): string {
     if (srcSpace === ColorSpace.Linear) {
-      // Handle sRGB conversion cases
       if (destFormat === "bgra8unorm" || destFormat === "rgba8unorm") {
         return "fs_main_linear_to_srgb";
       }
@@ -191,9 +173,6 @@ export class Blitter {
     );
   }
 
-  /**
-   * Perform the blit operation
-   */
   blit(encoder: GPUCommandEncoder, view: GPUTextureView) {
     const renderPass = encoder.beginRenderPass({
       colorAttachments: [
@@ -212,9 +191,6 @@ export class Blitter {
     renderPass.end();
   }
 
-  /**
-   * Create a new texture with mipmaps
-   */
   createTexture(
     device: GPUDevice,
     queue: GPUQueue,
@@ -238,7 +214,6 @@ export class Blitter {
 
     const encoder = device.createCommandEncoder();
 
-    // Generate mipmap chain
     const views: GPUTextureView[] = Array.from(
       { length: mipLevelCount },
       (_, i) =>
@@ -248,10 +223,8 @@ export class Blitter {
         }),
     );
 
-    // Blit to first mip level
     this.blit(encoder, views[0]);
 
-    // Generate remaining mip levels
     for (let targetMip = 1; targetMip < mipLevelCount; targetMip++) {
       const prevLevelBlitter = new Blitter(
         device,

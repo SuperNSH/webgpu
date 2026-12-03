@@ -1,9 +1,3 @@
-//! Render passes against the reference's snapshots: `Alpha.spec.ts`,
-//! `demos/Triangle.spec.ts` (simple, MSAA), `Texture.spec.ts` ("Create
-//! texture and reads it"), `demos/DrawInstanced.spec.ts` (all five), and
-//! the pass state the spec has beyond them (viewport, scissor, blend
-//! constant, stencil reference, debug groups, null vertex buffers).
-
 use nsh_webgpu::api::{
     command_encoder::WgpuCommandEncoder, device::WgpuDevice, queue::WgpuQueue,
     render_pass_encoder::WgpuRenderPassEncoder as Pass, texture::WgpuTexture,
@@ -13,7 +7,6 @@ use serde_json::json;
 
 use crate::common::*;
 
-/// Begins a pass clearing `canvas` to `clear`; `(encoder, pass)`.
 fn begin(canvas: &Canvas, clear: [f64; 4]) -> (u32, u32) {
     let encoder = WgpuCommandEncoder::create(canvas.device, json!(null)).unwrap();
     let pass = WgpuCommandEncoder::begin_render_pass(
@@ -24,7 +17,6 @@ fn begin(canvas: &Canvas, clear: [f64; 4]) -> (u32, u32) {
     (encoder, pass)
 }
 
-/// Ends `pass`, finishes and submits `encoder`.
 fn submit(device: u32, encoder: u32, pass: u32) {
     Pass::end(pass).unwrap();
     let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
@@ -33,7 +25,6 @@ fn submit(device: u32, encoder: u32, pass: u32) {
 
 #[test]
 fn alpha_premultiplied_color() {
-    // Alpha.spec.ts: a pass that only clears to premultiplied cyan.
     let device = device();
     let canvas = Canvas::new(device);
     let alpha = 0.5;
@@ -44,7 +35,6 @@ fn alpha_premultiplied_color() {
 
 #[test]
 fn simple_triangle() {
-    // demos/Triangle.spec.ts "Simple Triangle".
     let device = device();
     let canvas = Canvas::new(device);
     let p = pipeline(
@@ -63,8 +53,6 @@ fn simple_triangle() {
 
 #[test]
 fn create_texture_and_read_it() {
-    // Texture.spec.ts "Create texture and reads it": the triangle on a
-    // transparent clear.
     let device = device();
     let canvas = Canvas::new(device);
     let p = pipeline(
@@ -83,8 +71,6 @@ fn create_texture_and_read_it() {
 
 #[test]
 fn triangle_msaa_resolves_into_the_canvas() {
-    // demos/Triangle.spec.ts "Triangle MSAA": 4 samples, resolveTarget,
-    // storeOp "discard".
     let device = device();
     let canvas = Canvas::new(device);
     let p = pipeline(
@@ -118,7 +104,6 @@ fn triangle_msaa_resolves_into_the_canvas() {
     check_image(&canvas.rgba(), 1024, 1024, "triangle-msaa.png");
 }
 
-/// demos/DrawInstanced.spec.ts: one triangle per instance on a 3x3 grid.
 const INSTANCED_TRIANGLE: &str = "struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) @interpolate(flat) instance: u32,
@@ -163,7 +148,6 @@ fn fs(@location(0) @interpolate(flat) instance: u32) -> @location(0) vec4f {
 }
 ";
 
-/// The same grid of quads, for `drawIndexed`.
 const INSTANCED_QUAD: &str = "struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) @interpolate(flat) instance: u32,
@@ -209,7 +193,6 @@ fn fs(@location(0) @interpolate(flat) instance: u32) -> @location(0) vec4f {
 }
 ";
 
-/// Per-instance data from a `stepMode: "instance"` vertex buffer.
 const INSTANCE_STEP_MODE: &str = "struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) color: vec4f,
@@ -374,7 +357,6 @@ fn draw_indexed_indirect_matches_the_direct_draw() {
         .flat_map(|i| i.to_le_bytes())
         .collect();
     let index = buffer_with(device, usage::INDEX, &indices);
-    // indexCount, instanceCount, firstIndex, baseVertex, firstInstance.
     let indirect = buffer_with(device, usage::INDIRECT, &u32s(&[6, 9, 0, 0, 0]));
     let (encoder, pass) = begin(&canvas, [0.0, 0.0, 0.0, 1.0]);
     Pass::set_pipeline(pass, p).unwrap();
@@ -384,7 +366,6 @@ fn draw_indexed_indirect_matches_the_direct_draw() {
     check_image(&canvas.rgba(), 1024, 1024, "draw-indexed-instanced.png");
 }
 
-/// A 64 x 64 canvas; the RGBA pixel at (x, y).
 fn at(rgba: &[u8], x: usize, y: usize) -> [u8; 4] {
     let i = (y * 64 + x) * 4;
     [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
@@ -394,7 +375,6 @@ fn at(rgba: &[u8], x: usize, y: usize) -> [u8; 4] {
 fn viewport_and_scissor_limit_the_draw() {
     let device = device();
     let canvas = Canvas::sized(device, 64);
-    // A full-screen triangle pair: two triangles covering clip space.
     const FULL: &str = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
         var p = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
         return vec4f(p[i], 0, 1);
@@ -403,7 +383,6 @@ fn viewport_and_scissor_limit_the_draw() {
     let p = pipeline(device, FULL, FULL, &canvas.format, json!({}));
     let (encoder, pass) = begin(&canvas, [0.0, 0.0, 0.0, 1.0]);
     Pass::set_pipeline(pass, p).unwrap();
-    // The left half by viewport, then its top half by scissor.
     Pass::set_viewport(pass, 0.0, 0.0, 32.0, 64.0, 0.0, 1.0).unwrap();
     Pass::set_scissor_rect(pass, 0, 0, 64, 32).unwrap();
     Pass::push_debug_group(pass, "draw".into()).unwrap();
@@ -428,7 +407,6 @@ fn blend_constant_and_stencil_reference_reach_the_pipeline() {
         return vec4f(p[i], 0, 1);
     }
     @fragment fn fs() -> @location(0) vec4f { return vec4f(1, 1, 1, 1); }";
-    // color = src * constant: the blend constant is what lands.
     let p = pipeline(
         device,
         FULL,
@@ -501,7 +479,6 @@ fn a_depth_attachment_without_its_ops_makes_the_encoder_invalid() {
         encoder,
         json!({
             "colorAttachments": [canvas.attachment([0.0, 0.0, 0.0, 1.0])],
-            // depthLoadOp "clear" with no depthClearValue.
             "depthStencilAttachment": { "view": view, "depthLoadOp": "clear", "depthStoreOp": "store" },
         }),
     )
@@ -515,12 +492,6 @@ fn a_depth_attachment_without_its_ops_makes_the_encoder_invalid() {
 
 #[test]
 fn a_null_vertex_buffer_unbinds_a_slot_the_pipeline_does_not_read() {
-    // NullSlots.spec.ts's vertex-buffer cases need a hole in the pipeline's
-    // `buffers`, which wgpu-core 29 drops from the HAL pipeline without
-    // renumbering the slots after it (device/resource.rs: `if
-    // vb_state.attributes.is_empty() { continue; }`): the draw then reads
-    // slot 0's buffer for slot 1's attributes. Here the null binding itself:
-    // `setVertexBuffer(1, null)` on a pipeline that reads slot 0 only.
     let device = device();
     let canvas = Canvas::sized(device, 64);
     const SHADER: &str = "@vertex fn vs(@location(0) p: vec2f) -> @builtin(position) vec4f {
@@ -550,7 +521,6 @@ fn a_null_vertex_buffer_unbinds_a_slot_the_pipeline_does_not_read() {
     submit(device, encoder, pass);
     assert_eq!(pop_error(device), None);
     assert_eq!(at(&canvas.rgba(), 32, 32), [255, 0, 0, 255]);
-    // Unbinding a slot the pipeline reads fails the draw, as in the spec.
     let (encoder, pass) = begin(&canvas, [0.0, 0.0, 0.0, 1.0]);
     Pass::set_pipeline(pass, p).unwrap();
     Pass::set_vertex_buffer(pass, 0, Some(vertices), None, None).unwrap();

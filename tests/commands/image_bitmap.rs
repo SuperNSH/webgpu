@@ -1,9 +1,3 @@
-//! `createImageBitmap` and `copyExternalImageToTexture`:
-//! `ImageData.spec.ts`, `ImageBitmapAlpha.spec.ts` (every case: NSH has no
-//! Blob, so the blob cases decode the same bytes), `ImageBitmapOptions.spec.ts`
-//! (the reference clients' snapshots: nsh-webgpu implements the options),
-//! `ImageBitmapOrigin.spec.ts`, and destination formats and color spaces.
-
 use nsh_webgpu::{
     api::{
         device::WgpuDevice, image_bitmap::WgpuImageBitmap, queue::WgpuQueue, texture::WgpuTexture,
@@ -18,8 +12,6 @@ fn decode(name: &str, options: Value) -> Result<Value, String> {
     block(WgpuImageBitmap::decode(Bytes(asset(name)), options))
 }
 
-/// Copies `bitmap` (`w` x `h`) into a new rgba8unorm texture with
-/// `source`/`dest` extras; the texture's RGBA rows.
 fn copy_to_texture(
     device: u32,
     bitmap: &Value,
@@ -56,8 +48,6 @@ fn flip_rows(rgba: &[u8], w: u32) -> Vec<u8> {
 
 #[test]
 fn image_data_decodes_like_the_reference() {
-    // ImageData.spec.ts "createImageBitmap (1)/(2)": Di-3d.png decodes to
-    // ref.png (straight alpha, as the reference's harness decodes it).
     let bitmap = decode("assets/Di-3d.png", json!({ "premultiplyAlpha": "none" })).unwrap();
     assert_eq!(
         (bitmap["width"].as_u64(), bitmap["height"].as_u64()),
@@ -65,7 +55,6 @@ fn image_data_decodes_like_the_reference() {
     );
     let pixels = WgpuImageBitmap::pixels(bitmap["id"].as_u64().unwrap() as u32).unwrap();
     check_image(&pixels, 512, 512, "ref.png");
-    // close() lets the pixels go; closing twice does nothing.
     let id = bitmap["id"].as_u64().unwrap() as u32;
     WgpuImageBitmap::close(id);
     WgpuImageBitmap::close(id);
@@ -94,8 +83,6 @@ fn alpha_snapshot(source: &str, destination: Option<bool>) -> &'static str {
 
 #[test]
 fn every_alpha_case_matches_its_snapshot() {
-    // ImageBitmapAlpha.spec.ts: the 18 + 1 "blob" cases and the 4 buffer
-    // cases (the same bytes here).
     let device = device();
     let mut cases = Vec::new();
     for source in ["none", "premultiply", "omitted"] {
@@ -131,7 +118,6 @@ fn every_alpha_case_matches_its_snapshot() {
 
 #[test]
 fn alpha_conversions_are_bit_exact() {
-    // ImageBitmapAlpha.spec.ts "preserves exact bytes": a 1 x 2 PNG.
     let device = device();
     let mut png = Vec::new();
     image::RgbaImage::from_raw(1, 2, vec![128, 128, 128, 128, 17, 34, 51, 64])
@@ -160,7 +146,6 @@ fn alpha_conversions_are_bit_exact() {
 
 #[test]
 fn options_match_the_reference_clients() {
-    // ImageBitmapOptions.spec.ts against the snapshots Chrome wrote.
     let device = device();
     let cases: [(Value, &str); 6] = [
         (
@@ -197,7 +182,6 @@ fn options_match_the_reference_clients() {
         let rgba = copy_to_texture(device, &bitmap, json!({}), json!({}), [w, h]);
         check_image(&rgba, w, h, snapshot);
     }
-    // colorSpaceConversion "none": the raw values, the asset itself.
     let bitmap = decode(
         "assets/p3-gradient.png",
         json!({ "colorSpaceConversion": "none" }),
@@ -205,7 +189,6 @@ fn options_match_the_reference_clients() {
     .unwrap();
     let rgba = copy_to_texture(device, &bitmap, json!({}), json!({}), [32, 32]);
     check_image(&rgba, 32, 32, "assets/p3-gradient.png");
-    // A zero crop size is a RangeError, a zero resize an InvalidStateError.
     let e = decode(
         "assets/opaque-gradient.png",
         json!({ "crop": [0, 0, 0, 4] }),
@@ -236,8 +219,6 @@ fn a_crop_outside_the_image_is_transparent_and_a_negative_size_extends_back() {
 
 #[test]
 fn the_source_origin_selects_the_region() {
-    // ImageBitmapOrigin.spec.ts: the region copy equals the same region
-    // of the full copy.
     let device = device();
     let cases = [
         ("assets/opaque-gradient.png", [8, 0], [16, 32], false, false),
@@ -329,8 +310,6 @@ fn the_destination_needs_render_attachment_and_a_listed_format() {
 
 #[test]
 fn destination_formats_get_the_same_colors() {
-    // The opaque gradient into bgra8unorm, rgba16float and rgb10a2unorm
-    // reads back as the rgba8unorm copy does.
     let device = device();
     let bitmap = decode(
         "assets/opaque-gradient.png",
@@ -424,7 +403,6 @@ fn a_display_p3_destination_converts_the_colors() {
         [2, 1],
     );
     assert_eq!(&srgb[..4], &[255, 0, 0, 255]);
-    // sRGB red in P3 (about 234, 51, 35), white stays white.
     assert!(
         p3[0] < 245 && p3[0] > 225 && p3[1] > 40 && p3[2] > 25,
         "{:?}",

@@ -1,6 +1,3 @@
-//! `GPUTexture`, `GPUTextureView`: every format, dimension and view, the
-//! reference's Texture.spec and Formats.spec.
-
 use nsh_webgpu::api::{
     adapter::WgpuAdapter,
     buffer::{BufferEntry, WgpuBuffer},
@@ -22,7 +19,6 @@ const COPY_DST: u32 = 0x02;
 const TEXTURE_BINDING: u32 = 0x04;
 const RENDER_ATTACHMENT: u32 = 0x10;
 
-/// Every `GPUTextureFormat` of the spec (@webgpu/types 0.1.74).
 pub(crate) const SPEC_FORMATS: &[&str] = &[
     "r8unorm",
     "r8snorm",
@@ -127,7 +123,6 @@ pub(crate) const SPEC_FORMATS: &[&str] = &[
     "astc-12x12-unorm-srgb",
 ];
 
-/// A device with every feature its adapter has; the feature names.
 fn device_with_every_feature() -> (u32, Vec<String>) {
     let adapter = adapter();
     let features = WgpuAdapter::features(adapter).unwrap();
@@ -145,8 +140,6 @@ fn every_spec_format_makes_a_texture_where_its_feature_is_there() {
     let mut made = 0;
     for name in SPEC_FORMATS {
         let format: wgpu::TextureFormat = serde_json::from_value(json!(name)).unwrap();
-        // The spec's feature for a format (wgpu's 16-bit norm one is
-        // texture-formats-tier1).
         let needs = format.required_features();
         let has = needs.is_empty()
             || needs.iter().all(|f| {
@@ -177,7 +170,6 @@ fn every_spec_format_makes_a_texture_where_its_feature_is_there() {
         SPEC_FORMATS.len()
     );
     assert!(made >= 60, "{made}");
-    // What wgpu reads but WebGPU does not have is a TypeError.
     for name in ["r64uint", "nv12", "p010", "astc-4x4-hdr", "rgba8", ""] {
         assert_throws(
             WgpuTexture::create(
@@ -189,7 +181,6 @@ fn every_spec_format_makes_a_texture_where_its_feature_is_there() {
     }
 }
 
-/// `{ view descriptor, texture descriptor, valid }` cases of `createView`.
 fn view_cases() -> Vec<(Value, Value, bool)> {
     let t2d = json!({ "size": [8, 8, 12], "format": "rgba8unorm", "usage": TEXTURE_BINDING, "mipLevelCount": 4 });
     let depth =
@@ -339,7 +330,6 @@ fn texture_descriptors_dimensions_and_destroy() {
     );
 }
 
-/// `triangle.ts` of the reference.
 const TRIANGLE_VERT_WGSL: &str = "@vertex
 fn main(
   @builtin(vertex_index) VertexIndex : u32
@@ -358,9 +348,6 @@ fn main() -> @location(0) vec4f {
   return vec4(1.0, 0.0, 0.0, 1.0);
 }";
 
-/// Texture.spec "Create texture and reads it": the triangle into the
-/// reference's 1024 × 1024 canvas texture (the preferred format), read
-/// back and compared with `snapshots/texture.png`.
 #[test]
 fn a_rendered_texture_reads_back_as_the_reference() {
     let device = device();
@@ -420,8 +407,6 @@ fn a_rendered_texture_reads_back_as_the_reference() {
     eprintln!("texture.png: {differing} pixels differ");
 }
 
-/// Formats.spec: the texture-formats-tier1 formats, and the single
-/// component and BGRA vertex formats.
 #[test]
 fn tier1_texture_formats_and_the_newer_vertex_formats() {
     let adapter = adapter();

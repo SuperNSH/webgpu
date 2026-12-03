@@ -1,7 +1,3 @@
-// apps/example/src/Diagnostics/SurfaceChurn.tsx on NSH. The reference
-// remounts <Canvas key={epoch}>; here the canvas is rebuilt by a binding
-// that reads `epoch`, and each new canvas's ref starts that epoch's loop.
-
 import { cleanup, effect, signal, View } from "nsh";
 import type { CanvasRef } from "nsh-webgpu";
 import { Canvas, requestAnimationFrame } from "nsh-webgpu";
@@ -9,20 +5,6 @@ import { ActionButton } from "../../ui";
 
 import { type DiagnosticGPU, DiagnosticScreen, drawClearFrame, initGPU, useDiagnosticLog } from "./surfaceLifecycle";
 
-// Automated stress for the attach/detach transitions. While a frame loop
-// renders on the JS thread, the canvas is fully remounted every 400ms (every
-// third remount also flips the Android backing view between a TextureView
-// and a SurfaceView). Each epoch tears the previous native view down on the platform
-// thread while the previous frame may still be in flight, exercising:
-// - native teardown (MetalView dealloc / TextureView destroy) racing
-//   getCurrentTexture()/present() on the JS thread,
-// - registry add/remove churn against context creation,
-// - repeated offscreen/onscreen transitions and reconfigures.
-//
-// Expected: the gradient flickers but the app survives indefinitely with no
-// validation errors. On a broken build this crashes within seconds
-// (use-after-free of the native layer/window) or degrades into a black canvas
-// and a stream of validation errors.
 export const SurfaceChurn = () => {
   const { log, append } = useDiagnosticLog();
   const running = signal(false);

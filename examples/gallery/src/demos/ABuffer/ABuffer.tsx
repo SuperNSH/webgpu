@@ -25,7 +25,6 @@ export function ABuffer() {
         memoryStrategy: "multipass",
       };
 
-      // Create the model vertex buffer
       const vertexBuffer = device.createBuffer({
         size: 3 * mesh.positions.length * Float32Array.BYTES_PER_ELEMENT,
         usage: GPUBufferUsage.VERTEX,
@@ -40,7 +39,6 @@ export function ABuffer() {
         vertexBuffer.unmap();
       }
 
-      // Create the model index buffer
       const indexCount = mesh.triangles.length * 3;
       const indexBuffer = device.createBuffer({
         size: indexCount * Uint16Array.BYTES_PER_ELEMENT,
@@ -56,10 +54,6 @@ export function ABuffer() {
         indexBuffer.unmap();
       }
 
-      // Uniforms contains:
-      // * modelViewProjectionMatrix: mat4x4f
-      // * maxStorableFragments: u32
-      // * targetWidth: u32
       const uniformsSize = roundUp(
         16 * Float32Array.BYTES_PER_ELEMENT + 2 * Uint32Array.BYTES_PER_ELEMENT,
         16,
@@ -85,7 +79,6 @@ export function ABuffer() {
               arrayStride: 3 * Float32Array.BYTES_PER_ELEMENT,
               attributes: [
                 {
-                  // position
                   format: "float32x3",
                   offset: 0,
                   shaderLocation: 0,
@@ -323,25 +316,7 @@ export function ABuffer() {
       };
 
       const configure = () => {
-        // The default maximum storage buffer binding size is 128Mib. The amount
-        // of memory we need to store transparent fragments depends on the size
-        // of the canvas and the average number of layers per fragment we want to
-        // support. When the devicePixelRatio is 1, we know that 128Mib is enough
-        // to store 4 layers per pixel at 600x600. However, when the device pixel
-        // ratio is high enough we will exceed this limit.
-        //
-        // We provide 2 choices of mitigations to this issue:
-        // 1) Clamp the device pixel ratio to a value which we know will not break
-        //    the limit. The tradeoff here is that the canvas resolution will not
-        //    match the native resolution and therefore may have a reduction in
-        //    quality.
-        // 2) Break the frame into a series of horizontal slices using the scissor
-        //    functionality and process a single slice at a time. This limits memory
-        //    usage because we only need enough memory to process the dimensions
-        //    of the slice. The tradeoff is the performance reduction due to multiple
-        //    passes.
         if (settings.memoryStrategy === "clamp-pixel-ratio") {
-          // devicePixelRatio = 1; (a browser global: NSH has none, the canvas keeps its size)
         }
 
         const depthTexture = device.createTexture({
@@ -356,19 +331,12 @@ export function ABuffer() {
           label: "depthTextureView",
         });
 
-        // Determines how much memory is allocated to store linked-list elements
         const averageLayersPerFragment = 4;
 
-        // Each element stores
-        // * color : vec4f
-        // * depth : f32
-        // * index of next element in the list : u32
         const linkedListElementSize =
           5 * Float32Array.BYTES_PER_ELEMENT +
           1 * Uint32Array.BYTES_PER_ELEMENT;
 
-        // We want to keep the linked-list buffer size under the maxStorageBufferBindingSize.
-        // Split the frame into enough slices to meet that constraint.
         const bytesPerline =
           canvas.width * averageLayersPerFragment * linkedListElementSize;
         const maxLinesSupported = Math.floor(
@@ -384,8 +352,6 @@ export function ABuffer() {
           label: "linkedListBuffer",
         });
 
-        // To slice up the frame we need to pass the starting fragment y position of the slice.
-        // We do this using a uniform buffer with a dynamic offset.
         const sliceInfoBuffer = device.createBuffer({
           size: numSlices * device.limits.minUniformBufferOffsetAlignment,
           usage: GPUBufferUsage.UNIFORM,
@@ -395,7 +361,6 @@ export function ABuffer() {
         {
           const mapping = new Int32Array(sliceInfoBuffer.getMappedRange());
 
-          // This assumes minUniformBufferOffsetAlignment is a multiple of 4
           const stride =
             device.limits.minUniformBufferOffsetAlignment /
             Int32Array.BYTES_PER_ELEMENT;
@@ -405,10 +370,6 @@ export function ABuffer() {
           sliceInfoBuffer.unmap();
         }
 
-        // `Heads` struct contains the start index of the linked-list of translucent fragments
-        // for a given pixel.
-        // * numFragments : u32
-        // * data : array<u32>
         const headsBuffer = device.createBuffer({
           size:
             (1 + canvas.width * sliceHeight) * Uint32Array.BYTES_PER_ELEMENT,
@@ -510,7 +471,6 @@ export function ABuffer() {
         // @ts-expect-error
         opaquePassDescriptor.depthStencilAttachment.view = depthTextureView;
 
-        // Rotates the camera around the origin based on time.
         function getCameraViewProjMatrix() {
           const aspect = canvas.width / canvas.height;
 
@@ -536,7 +496,6 @@ export function ABuffer() {
         }
 
         return function doDraw() {
-          // update the uniform buffer
           {
             const buffer = new ArrayBuffer(uniformBuffer.size);
 
@@ -552,7 +511,6 @@ export function ABuffer() {
           const commandEncoder = device.createCommandEncoder();
           const textureView = ctx.getCurrentTexture().createView();
 
-          // Draw the opaque objects
           // @ts-expect-error
           opaquePassDescriptor.colorAttachments[0].view = textureView;
           const opaquePassEncoder =
@@ -565,7 +523,6 @@ export function ABuffer() {
           opaquePassEncoder.end();
 
           for (let slice = 0; slice < numSlices; ++slice) {
-            // initialize the heads buffer
             commandEncoder.copyBufferToBuffer(
               headsInitBuffer,
               0,
@@ -581,14 +538,12 @@ export function ABuffer() {
               Math.min((slice + 1) * sliceHeight, canvas.height) -
               slice * sliceHeight;
 
-            // Draw the translucent objects
             // @ts-expect-error
             translucentPassDescriptor.colorAttachments[0].view = textureView;
             const translucentPassEncoder = commandEncoder.beginRenderPass(
               translucentPassDescriptor,
             );
 
-            // Set the scissor to only process a horizontal slice of the frame
             translucentPassEncoder.setScissorRect(
               scissorX,
               scissorY,
@@ -605,14 +560,12 @@ export function ABuffer() {
             translucentPassEncoder.drawIndexed(mesh.triangles.length * 3, 8);
             translucentPassEncoder.end();
 
-            // Composite the opaque and translucent objects
             // @ts-expect-error
             compositePassDescriptor.colorAttachments[0].view = textureView;
             const compositePassEncoder = commandEncoder.beginRenderPass(
               compositePassDescriptor,
             );
 
-            // Set the scissor to only process a horizontal slice of the frame
             compositePassEncoder.setScissorRect(
               scissorX,
               scissorY,

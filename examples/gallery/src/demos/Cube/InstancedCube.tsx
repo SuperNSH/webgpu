@@ -17,7 +17,6 @@ import { instancedVertWGSL, vertexPositionColorWGSL } from "./Shaders";
 
 export const InstancedCube = () => {
   const ref = useWebGPU(({ device, presentationFormat, canvas, context }) => {
-    // Create a vertex buffer from the cube data.
     const verticesBuffer = device.createBuffer({
       size: cubeVertexArray.byteLength,
       usage: GPUBufferUsage.VERTEX,
@@ -37,13 +36,11 @@ export const InstancedCube = () => {
             arrayStride: cubeVertexSize,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: cubePositionOffset,
                 format: "float32x4",
               },
               {
-                // uv
                 shaderLocation: 1,
                 offset: cubeUVOffset,
                 format: "float32x2",
@@ -65,14 +62,9 @@ export const InstancedCube = () => {
       primitive: {
         topology: "triangle-list",
 
-        // Backface culling since the cube is solid piece of geometry.
-        // Faces pointing away from the camera will be occluded by faces
-        // pointing toward the camera.
         cullMode: "back",
       },
 
-      // Enable depth testing so that the fragment closest to the camera
-      // is rendered in front.
       depthStencil: {
         depthWriteEnabled: true,
         depthCompare: "less",
@@ -89,12 +81,10 @@ export const InstancedCube = () => {
     const xCount = 4;
     const yCount = 4;
     const numInstances = xCount * yCount;
-    const matrixFloatCount = 16; // 4x4 matrix
+    const matrixFloatCount = 16;
     const matrixSize = 4 * matrixFloatCount;
     const uniformBufferSize = numInstances * matrixSize;
 
-    // Allocate a buffer large enough to hold transforms for every
-    // instance.
     const uniformBuffer = device.createBuffer({
       size: uniformBufferSize,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -125,7 +115,6 @@ export const InstancedCube = () => {
 
     const step = 4.0;
 
-    // Initialize the matrix data for every instance.
     let m = 0;
     for (let x = 0; x < xCount; x++) {
       for (let y = 0; y < yCount; y++) {
@@ -144,7 +133,6 @@ export const InstancedCube = () => {
 
     const tmpMat4 = mat4.create();
 
-    // Update the transformation matrix data for each instance.
     function updateTransformationMatrix() {
       const now = Date.now() / 1000;
 
@@ -180,7 +168,7 @@ export const InstancedCube = () => {
       // @ts-expect-error
       colorAttachments: [
         {
-          view: undefined, // Assigned later
+          view: undefined,
 
           clearValue: [0.5, 0.5, 0.5, 1.0],
           loadOp: "clear",
@@ -197,7 +185,6 @@ export const InstancedCube = () => {
     };
 
     function frame() {
-      // Update the matrix data.
       updateTransformationMatrix();
       device.queue.writeBuffer(
         uniformBuffer,

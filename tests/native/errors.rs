@@ -1,6 +1,3 @@
-//! GPU errors reach error scopes and `uncapturederror` as the spec says,
-//! and exceptions cross with their class.
-
 use nsh_webgpu::api::{
     buffer::WgpuBuffer, command_encoder::WgpuCommandEncoder, device::WgpuDevice, queue::WgpuQueue,
     shader_module::WgpuShaderModule,
@@ -14,11 +11,8 @@ fn a_validation_error_goes_to_the_innermost_matching_scope() {
     let device = device();
     WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
     WgpuDevice::push_error_scope(device, "out-of-memory".into()).unwrap();
-    // MAP_READ with MAP_WRITE is invalid.
     WgpuBuffer::create(device, json!({ "size": 4, "usage": 3 })).unwrap();
-    // The out-of-memory scope does not catch it...
     assert_eq!(WgpuDevice::pop_error_scope(device).unwrap(), json!(null));
-    // ...the validation one does, once (the first error only).
     WgpuBuffer::create(device, json!({ "size": 4, "usage": 0 })).unwrap();
     let error = WgpuDevice::pop_error_scope(device).unwrap();
     assert_eq!(error["kind"], "validation");
@@ -30,7 +24,6 @@ fn a_validation_error_goes_to_the_innermost_matching_scope() {
             .contains("usage"),
         "{error}"
     );
-    // No scope left: popping is an OperationError.
     let empty = WgpuDevice::pop_error_scope(device).unwrap_err();
     assert!(empty.starts_with("OperationError:"), "{empty}");
     let filter = WgpuDevice::push_error_scope(device, "oops".into()).unwrap_err();
@@ -54,12 +47,10 @@ fn invalid_wgsl_is_a_validation_error_with_compilation_messages() {
 #[test]
 fn an_error_no_scope_catches_is_uncaptured_not_a_panic() {
     let device = device();
-    // No listener on this thread: it waits for TSX to take it.
     WgpuBuffer::create(device, json!({ "size": 4, "usage": 3 })).unwrap();
     let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
     let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
     WgpuQueue::submit(device, vec![commands]).unwrap();
-    // Submitting it again is invalid.
     WgpuQueue::submit(device, vec![commands]).unwrap();
     let errors = WgpuDevice::take_uncaptured_errors(device).unwrap();
     assert_eq!(errors.len(), 2, "{errors:?}");
@@ -103,22 +94,18 @@ fn destroy_releases_the_device_and_release_drops_it() {
     let buffer = WgpuBuffer::create(device, json!({ "size": 16, "usage": 8 })).unwrap();
     assert!(Wgpu::alive(device));
     WgpuDevice::destroy(device).unwrap();
-    // Out of the registry: its id is released...
     assert!(!Wgpu::alive(device));
-    // ...but its objects still find it, as a lost device's objects do.
     assert_eq!(
         WgpuDevice::lost_info(device).unwrap()["reason"],
         "destroyed"
     );
     WgpuDevice::destroy(device).unwrap();
     WgpuBuffer::destroy(buffer).unwrap();
-    // Its errors go nowhere once it is lost.
     WgpuBuffer::create(device, json!({ "size": 4, "usage": 3 })).unwrap();
     assert_eq!(
         WgpuDevice::take_uncaptured_errors(device).unwrap(),
         Vec::<serde_json::Value>::new()
     );
-    // TSX collected the GPUDevice: nothing of it is left.
     WgpuDevice::release(device).unwrap();
     assert!(WgpuDevice::lost_info(device).is_err());
 }

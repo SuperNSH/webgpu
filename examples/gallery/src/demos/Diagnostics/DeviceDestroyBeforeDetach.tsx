@@ -1,9 +1,3 @@
-// apps/example/src/Diagnostics/DeviceDestroyBeforeDetach.tsx on NSH, its
-// "raw" mode: the device is destroyed in the scene's cleanup while the
-// native view still holds the surface. The reference's three.js mode
-// (WebGPURenderer.dispose()) is not ported: three.js is an npm package NSH's
-// bundler does not resolve, and the raw mode reproduces the same call order.
-
 import { cleanup, signal, View } from "nsh";
 import type { AndroidCanvasProps, CanvasRef } from "nsh-webgpu";
 import { Canvas, requestAnimationFrame } from "nsh-webgpu";
@@ -11,26 +5,12 @@ import { ActionButton, SettingRow } from "../../ui";
 
 import { DiagnosticScreen, drawClearFrame, initGPU, useDiagnosticLog } from "./surfaceLifecycle";
 
-// Android crash when the device is destroyed before the native surface is
-// released (SIGSEGV, fault addr 0x20):
-//
-//   dawn::native::vulkan::FencedDeleter::DeleteWhenUnused
-//   dawn::native::vulkan::SwapChain::DetachFromSurfaceImpl
-//   dawn::native::Surface::~Surface
-//   rnwgpu::SurfaceInfo::detach(bool)
-//   Java_com_webgpu_WebGPUView_onViewDestroyed
-//
-// Steps: press "Unmount canvas" (or navigate back). The inner component's
-// cleanup destroys the device, then the native view is dropped one frame
-// later. Expected: the log shows the device-lost event and the app survives.
-
 interface SceneProps {
   surfaceView: boolean;
   unconfigureFirst: boolean;
   append: (line: string) => void;
 }
 
-// Either kind of Android backing view, to tear both down.
 const backingView = (surfaceView: boolean): AndroidCanvasProps => ({
   backingView: surfaceView ? "SurfaceView" : "TextureView",
 });
@@ -49,9 +29,6 @@ const RawScene = (props: SceneProps) => {
     if (!device) {
       return;
     }
-    // Mirrors WebGPURenderer.dispose(): the device dies synchronously in
-    // the effect cleanup, while the native view (and the swapchain attached
-    // to its surface) is still alive.
     if (unconfigureFirst && ctx) {
       append("cleanup: context.unconfigure()");
       ctx.unconfigure();
@@ -64,9 +41,6 @@ const RawScene = (props: SceneProps) => {
   const start = async () => {
     const gpu = await initGPU(append);
     if (!running || !canvasRef) {
-      // Unmounted before the device arrived: destroy it right away so the
-      // cleanup below still exercises the same order (destroy, then the
-      // view is dropped).
       gpu.device.destroy();
       return;
     }
@@ -99,7 +73,6 @@ const RawScene = (props: SceneProps) => {
     <Canvas
       ref={(canvas) => {
         canvasRef = canvas;
-        // Null when the canvas unmounts: the cleanup above handles that.
         if (canvas) start().catch((e: unknown) => append(`${e}`));
       }}
       style={{ flex: 1 }}

@@ -1,6 +1,3 @@
-// The gallery: react-native-webgpu's example app (apps/example/src) on NSH.
-// A Home list routes to each demo, as the reference's Home.tsx does.
-
 import { type JSX, mount, Scroll, Text, View } from "nsh";
 import { createNavStack, NavPage, NavStack } from "nsh/base";
 import "nsh-webgpu";
@@ -90,9 +87,6 @@ function Body(props: { entry: Entry }) {
   return <Skipped entry={entry} />;
 }
 
-// The route's component is the NavPage, not one that returns a component
-// that is: NSH 0.7.1 never lays such a page out on the web with `nsh run`
-// (longbridge/nsh#3270, merged after it).
 function Screen(props: { screen: string }) {
   const entry = byScreen.get(props.screen);
   return (

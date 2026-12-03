@@ -1,10 +1,3 @@
-//! Samplers, bind group layouts, bind groups, pipeline layouts and compute
-//! pipelines: the reference's SamplerCompare.spec, ComputeShader.spec and
-//! NullSlots.spec (bind group layout), Device.spec (raw buffers in bind
-//! groups), ErrorScope.spec (an invalid sampler), and the spec's entry
-//! types. The compute passes are recorded with wgpu directly on the
-//! module's objects: `beginComputePass` is another area's.
-
 use nsh_webgpu::{
     api::{
         bind_group::{BindGroupEntry, WgpuBindGroup},
@@ -36,9 +29,6 @@ const VERTEX_STAGE: u32 = 0x1;
 const FRAGMENT_STAGE: u32 = 0x2;
 const COMPUTE_STAGE: u32 = 0x4;
 
-/// Runs compute pipeline `pipeline` with `groups` bound, `x` × `y`
-/// workgroups, then copies `out` (`size` bytes) to a MAP_READ buffer and
-/// reads it back through the module's mapping.
 fn dispatch(
     device: u32,
     pipeline: u32,
@@ -86,7 +76,6 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// SamplerCompare.spec (#624): a depth texture through a compare sampler.
 #[test]
 fn a_compare_sampler_samples_a_depth_texture() {
     let device = device();
@@ -98,7 +87,6 @@ fn a_compare_sampler_samples_a_depth_texture() {
         .unwrap()
     });
     assert_eq!(error, None, "the depth texture");
-    // writeTexture is another area's; the same upload through wgpu.
     let (_, queue) = wgpu(device);
     let texels: Vec<u8> = [16384u16, 49152]
         .iter()
@@ -159,7 +147,6 @@ fn main() {
     assert_eq!(values, vec![0.0, 1.0]);
 }
 
-/// ComputeShader.spec "matrix multiplication": 16 × 16, against the CPU.
 #[test]
 fn a_compute_pipeline_multiplies_matrices() {
     let device = device();
@@ -260,8 +247,6 @@ fn a_compute_pipeline_multiplies_matrices() {
     }
 }
 
-/// NullSlots.spec "keeps the index of a bind group layout after a null
-/// one", with an explicit layout and a raw GPUBuffer (Device.spec).
 #[test]
 fn a_null_bind_group_layout_keeps_the_later_indices() {
     let device = device();
@@ -288,7 +273,6 @@ fn a_null_bind_group_layout_keeps_the_later_indices() {
             json!({ "layout": pipeline_layout, "compute": { "module": module } }),
         )
         .unwrap();
-        // The whole buffer, given as the GPUBuffer itself.
         let group = WgpuBindGroup::create(
             device,
             json!({ "layout": layout, "entries": [{ "binding": 0, "resource": storage }] }),
@@ -327,8 +311,6 @@ fn bind_group_layouts_take_every_entry_type() {
         .unwrap()
     });
     assert_eq!(error, None);
-    // Bind all of it: buffers (whole, ranges), samplers, views and a
-    // texture standing for its default view.
     let buffer =
         |usage: u32| WgpuBuffer::create(device, json!({ "size": 256, "usage": usage })).unwrap();
     let texture = |format: &str, size: serde_json::Value, usage: u32, extra: serde_json::Value| {
@@ -409,7 +391,6 @@ fn invalid_layouts_and_bind_groups_are_validation_errors() {
             WgpuBindGroupLayout::create(device, json!({ "entries": entries })).unwrap()
         });
         assert!(error.is_some(), "{why}");
-        // What uses an invalid layout is invalid too.
         let (_, error) = validation_error(device, || {
             WgpuPipelineLayout::create(device, json!({ "bindGroupLayouts": [layout] })).unwrap()
         });
@@ -464,7 +445,6 @@ fn invalid_layouts_and_bind_groups_are_validation_errors() {
         });
         assert!(error.is_some(), "{why}");
     }
-    // An object that is no binding resource is a TypeError.
     assert_throws(
         WgpuBindGroup::create(
             device,
@@ -474,8 +454,6 @@ fn invalid_layouts_and_bind_groups_are_validation_errors() {
     );
 }
 
-/// ErrorScope.spec: an invalid maxAnisotropy is a validation error; the
-/// spec's other sampler rules too.
 #[test]
 fn invalid_samplers_are_validation_errors() {
     let device = device();
@@ -507,7 +485,6 @@ fn invalid_samplers_are_validation_errors() {
     ] {
         assert_throws(WgpuSampler::create(device, descriptor), "TypeError");
     }
-    // A bind group with an invalid sampler is invalid.
     let layout = WgpuBindGroupLayout::create(
         device,
         json!({ "entries": [{ "binding": 0, "visibility": 2, "sampler": {} }] }),
@@ -540,7 +517,6 @@ fn compute_pipelines_validate_and_expose_their_layouts() {
           @compute @workgroup_size(1) fn other() {}" }),
     )
     .unwrap();
-    // Two entry points: one must be named.
     let (_, error) = validation_error(device, || {
         WgpuComputePipeline::create(
             device,
@@ -569,7 +545,6 @@ fn compute_pipelines_validate_and_expose_their_layouts() {
         .unwrap()
     });
     assert_eq!(error, None);
-    // The auto layout's groups 0 and 2 (1 is empty).
     for index in [0, 1, 2] {
         let (_, error) = validation_error(device, || {
             WgpuComputePipeline::get_bind_group_layout(pipeline, index).unwrap()
@@ -580,7 +555,6 @@ fn compute_pipelines_validate_and_expose_their_layouts() {
         WgpuComputePipeline::get_bind_group_layout(pipeline, 7).unwrap()
     });
     assert!(error.is_some(), "a group past maxBindGroups");
-    // A layout that does not match the shader.
     let layout = WgpuBindGroupLayout::create(
         device,
         json!({ "entries": [{ "binding": 0, "visibility": FRAGMENT_STAGE, "buffer": {} }] }),
@@ -599,7 +573,6 @@ fn compute_pipelines_validate_and_expose_their_layouts() {
         ),
         "TypeError",
     );
-    // Render pipelines share getBindGroupLayout.
     let render = WgpuShaderModule::create(
         device,
         json!({ "code": "

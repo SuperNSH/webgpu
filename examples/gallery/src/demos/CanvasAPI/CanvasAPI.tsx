@@ -1,6 +1,3 @@
-// apps/example/src/CanvasAPI/CanvasAPI.tsx: the canvas driven imperatively
-// from a button (React Native's <Button title> is the gallery's ActionButton).
-
 import { cleanup, View } from "nsh";
 import type { CanvasRef } from "nsh-webgpu";
 import { Canvas } from "nsh-webgpu";

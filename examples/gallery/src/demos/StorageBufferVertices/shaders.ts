@@ -1,4 +1,4 @@
-export const shaderCode = /* wgsl */ `
+export const shaderCode = `
   struct OurStruct {
     color: vec4f,
     offset: vec2f,

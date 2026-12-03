@@ -1,5 +1,3 @@
-// GPUQuerySet: createQuerySet, destroy.
-
 import { call, WgpuQuerySet } from "../internal/native";
 import { HANDLE, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -7,9 +5,7 @@ import type { SpecGPUQuerySet } from "../types/spec";
 import { enforceRange, U32_MAX } from "./GPUBuffer";
 import type { GPUDevice } from "./GPUDevice";
 
-/** A set of occlusion or timestamp queries. */
 export class GPUQuerySet extends ObjectBase implements SpecGPUQuerySet {
-  /** The class name (react-native-webgpu's `__brand`). */
   get __brand(): "GPUQuerySet" {
     return "GPUQuerySet";
   }
@@ -22,17 +18,14 @@ export class GPUQuerySet extends ObjectBase implements SpecGPUQuerySet {
     this.#count = descriptor.count;
   }
 
-  /** `"occlusion"` or `"timestamp"`. */
   get type(): GPUQueryType {
     return this.#type;
   }
 
-  /** How many queries it holds. */
   get count(): number {
     return this.#count;
   }
 
-  /** Frees it: using it after is a validation error. */
   destroy(): undefined {
     call(() => WgpuQuerySet.destroy(this[HANDLE]));
     return undefined;
@@ -43,7 +36,6 @@ export class GPUQuerySet extends ObjectBase implements SpecGPUQuerySet {
   }
 }
 
-/** `device.createQuerySet(descriptor)`. */
 export function createQuerySet(device: GPUDevice, descriptor: GPUQuerySetDescriptor): GPUQuerySet {
   if (descriptor === undefined || descriptor === null) throw new TypeError("createQuerySet: a descriptor is required");
   const desc: GPUQuerySetDescriptor = {

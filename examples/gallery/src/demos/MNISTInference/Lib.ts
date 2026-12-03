@@ -1,16 +1,6 @@
-// apps/example/src/MNISTInference/Lib.ts without TypeGPU (an npm package
-// NSH's bundler does not resolve): the same network (dense layers with ReLU,
-// weights and biases downloaded as .npy from TypeGPU's site at run time, as
-// the reference does), with TypeGPU's guarded compute pipeline written in
-// WGSL (64-wide workgroups, `i >= count` returns) and its buffers as plain
-// GPUBuffers.
-
 export const SIZE = 28;
 
-/** Where the reference downloads the weights from. */
 export const WEIGHTS_URL = "https://docs.swmansion.com/TypeGPU/assets/mnist-weights/";
-
-// Definitions for the network
 
 interface LayerData {
   shape: readonly [number] | readonly [number, number];
@@ -57,7 +47,7 @@ export const centerData = (data: Uint8Array) => {
 
 const WORKGROUP_SIZE = 64;
 
-const layerWGSL = /* wgsl */ `
+const layerWGSL = `
 @group(0) @binding(0) var<storage, read> input: array<f32>;
 @group(0) @binding(1) var<storage, read_write> output: array<f32>;
 @group(1) @binding(0) var<storage, read> weights: array<f32>;
@@ -98,14 +88,6 @@ export const createDemo = async (device: GPUDevice) => {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
 
-  /**
-   * Creates a network from a list of pairs of weights and biases
-   *
-   * It automates the creation of state buffers that are used to store the intermediate results of the network
-   * as well as the input layer buffer
-   *
-   * It provides an inference function that takes an array of input data and returns an array of output data
-   */
   function createNetwork(layers: [LayerData, LayerData][]): Network {
     const buffers = layers.map(([weights, biases]) => {
       if (weights.shape[1] !== biases.shape[0]) {
@@ -149,14 +131,12 @@ export const createDemo = async (device: GPUDevice) => {
     );
 
     async function inference(data: number[]): Promise<number[]> {
-      // verify the length of the data matches the input layer
       if (data.length !== layers[0][0].shape[0]) {
         throw new Error(`Data length ${data.length} does not match input shape ${layers[0][0].shape[0]}`);
       }
 
       device.queue.writeBuffer(input, 0, new Float32Array(data));
 
-      // Run the network
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginComputePass();
       pass.setPipeline(pipeline);
@@ -169,7 +149,6 @@ export const createDemo = async (device: GPUDevice) => {
       encoder.copyBufferToBuffer(output, 0, readback, 0, outputCount * 4);
       device.queue.submit([encoder.finish()]);
 
-      // Read the output
       await readback.mapAsync(GPUMapMode.READ);
       const result = Array.from(new Float32Array(readback.getMappedRange().slice(0)));
       readback.unmap();
@@ -186,16 +165,6 @@ export const createDemo = async (device: GPUDevice) => {
 
   const network = createNetwork(await downloadLayers());
 
-  // #region Downloading weights & biases
-
-  /**
-   * Create a LayerData object from a layer ArrayBuffer
-   *
-   * The function extracts the header, shape and data from the layer
-   * If there are any issues with the layer, an error is thrown
-   *
-   * Automatically creates appropriate buffer initialized with the data
-   */
   function getLayerData(layer: ArrayBuffer): LayerData {
     const headerLen = new Uint16Array(layer.slice(8, 10));
 
@@ -203,20 +172,17 @@ export const createDemo = async (device: GPUDevice) => {
       new Uint8Array(layer.slice(10, 10 + headerLen[0])),
     );
 
-    // shape can be found in the header in the format: 'shape': (x, y) or 'shape': (x,) for bias
     const shapeMatch = header.match(/'shape': \((\d+), ?(\d+)?\)/);
     if (!shapeMatch) {
       throw new Error("Shape not found in header");
     }
 
-    // To accommodate .npy weirdness - if we have a 2d shape we need to switch the order
     const X = Number.parseInt(shapeMatch[1], 10);
     const Y = Number.parseInt(shapeMatch[2], 10);
     const shape = Number.isNaN(Y) ? ([X] as const) : ([Y, X] as const);
 
     const data = new Float32Array(layer.slice(10 + headerLen[0]));
 
-    // Verify the length of the data matches the shape
     if (data.length !== shape[0] * (shape[1] || 1)) {
       throw new Error(
         `Data length ${data.length} does not match shape ${shape}`,
@@ -250,8 +216,6 @@ export const createDemo = async (device: GPUDevice) => {
       ),
     );
   }
-
-  // #endregion
 
   return { network };
 };

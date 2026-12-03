@@ -1,12 +1,5 @@
-// Evidence of what reached the screen: a canvas's current texture (on a
-// real platform, the CAMetalLayer's drawable) copied to a buffer before it
-// is presented, encoded as a PNG and logged as base64 (`PNG <name> <b64>`),
-// for when no picture of the window can be taken (no Screen Recording
-// permission). The canvas must be configured with COPY_SRC.
-
 import { deflateSync } from "zlib";
 
-/** Copies `texture` into a mappable buffer within `encoder`; resolves to its RGBA rows. */
 export function copyOut(
   device: GPUDevice,
   encoder: GPUCommandEncoder,
@@ -62,14 +55,13 @@ function chunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
-/** An RGBA image as a PNG. */
 export function png(width: number, height: number, rgba: Uint8Array): Uint8Array {
   const header = new Uint8Array(13);
   const h = new DataView(header.buffer);
   h.setUint32(0, width);
   h.setUint32(4, height);
-  header[8] = 8; // bit depth
-  header[9] = 6; // RGBA
+  header[8] = 8;
+  header[9] = 6;
   const raw = new Uint8Array((width * 4 + 1) * height);
   for (let y = 0; y < height; y++) {
     raw.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1);
@@ -89,7 +81,6 @@ export function png(width: number, height: number, rgba: Uint8Array): Uint8Array
   return out;
 }
 
-/** Logs `rgba` as `PNG <name> <base64>`. */
 export function logPng(name: string, image: { width: number; height: number; rgba: Uint8Array }): void {
   const bytes = png(image.width, image.height, image.rgba);
   let binary = "";

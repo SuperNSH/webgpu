@@ -1,12 +1,3 @@
-// apps/example/src/ImportExternalTexture/ImportExternalTexture.tsx, partly:
-// the same shader (`texture_external`, textureSampleBaseClampToEdge, 'cover'
-// fit), pipeline and per-frame importExternalTexture, but the source is not
-// a decoded video: createVideoPlayer throws ERR_WEBGPU_UNSUPPORTED in
-// nsh-webgpu (no platform decoder, no IOSurface/AHardwareBuffer import in
-// wgpu). The frame is createTestVideoFrame's BGRA test pattern (the
-// reference's own test frame), written into a GPUTexture, which is the
-// source nsh-webgpu's importExternalTexture takes (docs/parity/commands.md).
-
 import { cleanup, pixelRatio, platform, signal, Text, View } from "nsh";
 import { Canvas, createTestVideoFrame, type NativeBuffer } from "nsh-webgpu";
 import { StyleSheet } from "../../components/StyleSheet";
@@ -14,27 +5,13 @@ import { useWebGPU } from "../../harness/useWebGPU";
 
 const PixelRatio = { get: () => pixelRatio() };
 
-// This is the SharedTextureMemory demo, rewritten to use
-// GPUDevice.importExternalTexture instead of the manual
-// importSharedTextureMemory + createTexture + beginAccess/endAccess dance.
-//
-// The visible result is identical (the same video frame stretched 'cover' over
-// the canvas), but the sampling path differs: the source is bound as a
-// `texture_external` and read with textureSampleBaseClampToEdge, and Dawn owns
-// the shared-memory begin/end-access lifecycle internally. A GPUExternalTexture
-// expires once the queue work that used it is submitted, so we re-import one
-// every frame.
-const SHADER = /* wgsl */ `
+const SHADER = `
 struct VsOut {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
 };
 
 struct Uniforms {
-  // Per-axis scale applied to UVs *around the center* so that the canvas
-  // samples a sub-rectangle of the texture matching the canvas aspect ratio.
-  // 'cover' fit: one axis is 1.0, the other is canvasAR / textureAR (or its
-  // reciprocal), whichever is < 1 — i.e. we crop on the longer axis.
   uvScale: vec2f,
 };
 
@@ -44,7 +21,6 @@ struct Uniforms {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-  // Full-screen triangle.
   var positions = array<vec2f, 3>(
     vec2f(-1.0, -3.0),
     vec2f(-1.0,  1.0),
@@ -69,7 +45,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 `;
 
 
-/** The test frame's size: a 16:9 "video". */
 const FRAME_WIDTH = 640;
 const FRAME_HEIGHT = 360;
 
@@ -82,8 +57,6 @@ export const ImportExternalTexture = () => {
     canvas.width = canvas.clientWidth * PixelRatio.get();
     canvas.height = canvas.clientHeight * PixelRatio.get();
 
-    // In place of the video player: one test frame in a texture.
-    // nsh-webgpu's frame lives in memory: its bytes are in plane(i).
     const frame = createTestVideoFrame(FRAME_WIDTH, FRAME_HEIGHT) as NativeBuffer & { plane(index?: number): Uint8Array };
     const frameTexture = device.createTexture({
       label: "test-video-frame",
@@ -98,7 +71,6 @@ export const ImportExternalTexture = () => {
       [frame.width, frame.height],
     );
 
-    // The browser's importExternalTexture takes a VideoFrame or a <video>, no texture.
     let source: unknown = frameTexture;
     if (platform.os === "web") {
       const { VideoFrame } = globalThis as unknown as {
@@ -129,50 +101,34 @@ export const ImportExternalTexture = () => {
       magFilter: "linear",
       minFilter: "linear",
     });
-    // One persistent uniform buffer; rewritten whenever the frame dimensions
-    // change.
     const uniformBuffer = device.createBuffer({
-      size: 16, // vec2<f32> padded to 16-byte uniform alignment
+      size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    // 'cover' fit: scale UVs around their center so the longer axis of the
-    // texture is cropped to match the canvas aspect ratio.
     const computeUvScale = (texW: number, texH: number): [number, number] => {
       const canvasAR = canvas.width / canvas.height;
       const texAR = texW / texH;
       if (texAR > canvasAR) {
-        // Texture is wider than the canvas: crop horizontally.
         return [canvasAR / texAR, 1];
       } else {
-        // Texture is taller than (or equal to) the canvas: crop vertically.
         return [1, texAR / canvasAR];
       }
     };
 
-    // The reference holds the latest decoded frame across rAF ticks; here
-    // the frame never changes.
     const currentFrame = frame;
     let lastDims: [number, number] | null = null;
 
     return () => {
 
-      // A GPUExternalTexture expires after each submit, so re-import one every
-      // tick, even when sampling the same frame as last tick. Unlike on the
-      // web, the shared-memory begin/end-access window is tied to this
-      // wrapper's lifetime, so we destroy() it right after submit (below) to
-      // release the surface promptly instead of waiting for GC.
       let externalTex: GPUExternalTexture | null = null;
       if (currentFrame) {
         try {
           externalTex = device.importExternalTexture({
-            // nsh-webgpu's importExternalTexture source: a GPUTexture (a VideoFrame on the web).
             source: source as GPUExternalTextureDescriptor["source"],
             label: "video-frame",
           });
         } catch (e) {
-          // Rare: a driver or an emulator that cannot import native surfaces.
-          // The error names what is missing; show it and stop.
           error.set(e instanceof Error ? e.message : String(e));
           throw e;
         }
@@ -222,9 +178,6 @@ export const ImportExternalTexture = () => {
 
       pass.end();
       device.queue.submit([encoder.finish()]);
-      // (useWebGPU presents.) Now that the work sampling it has been
-      // submitted, end the external texture's access window.
-      // (react-native-webgpu's GPUExternalTexture has destroy(); the spec's type does not.)
       queueMicrotask(() => (externalTex as unknown as { destroy(): void } | null)?.destroy());
     };
   });

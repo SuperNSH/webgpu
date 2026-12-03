@@ -1,7 +1,3 @@
-// apps/example/src/ImageBlur/ImageBlur.tsx on NSH: the React state is two
-// signals, the effect that re-renders on a change is an `effect`, and the
-// device effect's body runs once the canvas exists (`useCanvas`).
-
 import { cleanup, effect, pixelRatio as devicePixelRatio, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
 import { Canvas } from "nsh-webgpu";
@@ -259,7 +255,6 @@ export const ImageBlur = () => {
     await start();
   });
 
-  // The reference's second effect: render again when a setting changes.
   effect(() => {
     settingsRef.current = { filterSize: filterSize(), iterations: iterations() };
     untracked(() => renderRef.current?.());

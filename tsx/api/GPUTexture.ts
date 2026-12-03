@@ -1,5 +1,3 @@
-// GPUTexture: createTexture, createView, destroy.
-
 import { call, unsupported, WgpuTexture } from "../internal/native";
 import { HANDLE, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -8,11 +6,6 @@ import type { GPUDevice } from "./GPUDevice";
 import { enforceRange, U32_MAX, withIntegers } from "./GPUBuffer";
 import { createView, type GPUTextureView } from "./GPUTextureView";
 
-/**
- * `[width, height, depthOrArrayLayers]` of a GPUExtent3D, each a
- * `[EnforceRange] GPUIntegerCoordinate` (a TypeError otherwise, as for a
- * sequence of 0 or more than 3 members).
- */
 export function extent(size: GPUExtent3DStrict): [number, number, number] {
   if (size === null || typeof size !== "object") {
     throw new TypeError(`GPUExtent3D: expected a sequence or a dictionary, got ${String(size)}`);
@@ -37,9 +30,7 @@ export function extent(size: GPUExtent3DStrict): [number, number, number] {
   ];
 }
 
-/** An image on the GPU. */
 export class GPUTexture extends ObjectBase implements SpecGPUTexture {
-  /** The class name (react-native-webgpu's `__brand`). */
   get __brand(): "GPUTexture" {
     return "GPUTexture";
   }
@@ -54,71 +45,55 @@ export class GPUTexture extends ObjectBase implements SpecGPUTexture {
     this.#descriptor = descriptor;
   }
 
-  /** The device it belongs to. */
   get device(): GPUDevice {
     return this.#device;
   }
 
-  /** A view of it. */
   createView(descriptor?: GPUTextureViewDescriptor): GPUTextureView {
     return createView(this, descriptor);
   }
 
-  /** Frees its memory. */
   destroy(): undefined {
     call(() => WgpuTexture.destroy(this[HANDLE]));
     return undefined;
   }
 
-  /** Width in texels. */
   get width(): number {
     return this.#size[0];
   }
 
-  /** Height in texels. */
   get height(): number {
     return this.#size[1];
   }
 
-  /** Depth, or the number of layers. */
   get depthOrArrayLayers(): number {
     return this.#size[2];
   }
 
-  /** Mip levels. */
   get mipLevelCount(): number {
     return this.#descriptor.mipLevelCount ?? 1;
   }
 
-  /** Samples per texel. */
   get sampleCount(): number {
     return this.#descriptor.sampleCount ?? 1;
   }
 
-  /** `"1d"`, `"2d"` or `"3d"`. */
   get dimension(): GPUTextureDimension {
     return this.#descriptor.dimension ?? "2d";
   }
 
-  /** Its format. */
   get format(): GPUTextureFormat {
     return this.#descriptor.format;
   }
 
-  /** Its `GPUTextureUsage` flags. */
   get usage(): number {
     return this.#descriptor.usage;
   }
 
-  /** The view dimension of its texture bindings, when it was given. */
   get textureBindingViewDimension(): GPUTextureViewDimension | undefined {
     return this.#descriptor.textureBindingViewDimension;
   }
 
-  /**
-   * react-native-webgpu's raw `WGPUTexture*` (a Dawn pointer, for Skia
-   * interop). wgpu has no such handle: ERR_WEBGPU_UNSUPPORTED.
-   */
   get nativePointer(): bigint {
     return unsupported("GPUTexture.nativePointer (a Dawn WGPUTexture pointer; wgpu has none)");
   }
@@ -128,7 +103,6 @@ export class GPUTexture extends ObjectBase implements SpecGPUTexture {
   }
 }
 
-/** `device.createTexture(descriptor)`. */
 export function createTexture(device: GPUDevice, descriptor: GPUTextureDescriptor): GPUTexture {
   if (descriptor === undefined || descriptor === null) throw new TypeError("createTexture: a descriptor is required");
   descriptor = withIntegers(descriptor, "GPUTextureDescriptor", [
@@ -143,7 +117,6 @@ export function createTexture(device: GPUDevice, descriptor: GPUTextureDescripto
   return new GPUTexture(INTERNAL, id, device, descriptor);
 }
 
-/** A texture made elsewhere (a canvas's current texture), with its id. */
 export function wrapTexture(device: GPUDevice, id: number, descriptor: GPUTextureDescriptor): GPUTexture {
   return new GPUTexture(INTERNAL, id, device, descriptor);
 }

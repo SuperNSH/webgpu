@@ -1,5 +1,3 @@
-//! `GPUTextureView`: `texture.createView`.
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -13,21 +11,15 @@ use crate::{
     registry::{self, Id},
 };
 
-/// The usage bits WebGPU defines (`GPUTextureUsage`).
 const SPEC_USAGE: u32 = 0x1f;
 
-/// A texture view in the registry.
 #[derive(Clone)]
 pub struct TextureViewEntry {
-    /// The view.
     pub view: wgpu::TextureView,
-    /// Its texture's device.
     pub device: Id,
-    /// The canvas context whose surface its texture is a frame of.
     pub frame_of: Option<u32>,
 }
 
-/// `GPUTextureViewDescriptor`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TextureViewDescriptor {
@@ -48,13 +40,10 @@ struct TextureViewDescriptor {
 }
 
 impl TextureViewEntry {
-    /// View `id`'s entry, for Rust callers (`None`: no such view).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<TextureViewEntry>(id).ok()
     }
 
-    /// The default view of texture `texture` (a `GPUTexture` bound where
-    /// a view is expected: the spec's `texture.createView()`).
     pub(crate) fn default_of(texture: &TextureEntry) -> Self {
         TextureViewEntry {
             view: texture
@@ -66,12 +55,6 @@ impl TextureViewEntry {
     }
 }
 
-/// Lets go of context `context`'s past frames, the textures and the views JS
-/// may hold until it collects them: each becomes a destroyed texture or a
-/// view of one, so using it stays the validation error an expired canvas
-/// texture is. A DX12 swap chain cannot be resized while anything holds one
-/// of its buffers (`ResizeBuffers`: `DXGI_ERROR_INVALID_CALL`), and a
-/// surface's texture holds one past its present (wgpu-core's clear view).
 pub(crate) fn expire_frames(context: u32) {
     let textures = registry::find(|t: &TextureEntry| {
         (t.frame_of == Some(context)).then(|| {
@@ -124,7 +107,6 @@ pub(crate) fn expire_frames(context: u32) {
     }
 }
 
-/// What stands in for an expired frame.
 fn expired(
     device: &wgpu::Device,
     size: wgpu::Extent3d,
@@ -143,13 +125,11 @@ fn expired(
     })
 }
 
-/// The native half of `GPUTextureView`.
 #[module]
 pub struct WgpuTextureView;
 
 #[module]
 impl WgpuTextureView {
-    /// `texture.createView(descriptor)`: the view's id.
     pub fn create(texture: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = registry::get::<TextureEntry>(texture)?;

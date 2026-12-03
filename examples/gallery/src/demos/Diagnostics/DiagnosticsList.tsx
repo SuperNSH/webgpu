@@ -1,9 +1,3 @@
-// apps/example/src/Diagnostics/DiagnosticsList.tsx: the sub-list of
-// diagnostic screens, each reproducing a bug or stressing an invariant of
-// the native implementation. The ones that test React Native machinery
-// (worklet runtimes, JS reloads, Android view props) say why they are not
-// ported.
-
 import type { JSX } from "nsh";
 import type { Entry } from "../../examples";
 import { AsyncStarvation } from "./AsyncStarvation";

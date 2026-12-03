@@ -1,7 +1,3 @@
-// apps/example/src/SixteenBitTextures/SixteenBitTextures.tsx: the same
-// gradient on an 8-bit canvas and a high-bit-depth one. The effect starts
-// once both canvases are laid out; the probe captures the deep canvas.
-
 import { cleanup, pixelRatio, Text, View } from "nsh";
 import type { CanvasRef, RNCanvasContext } from "nsh-webgpu";
 import {
@@ -16,20 +12,10 @@ import { contextAfterLayout, useCanvas, useProbe } from "../../harness/useWebGPU
 
 const PixelRatio = { get: () => pixelRatio() };
 
-// rgba16float on iOS (16-bit float to the glass via the extended sRGB layer
-// colorspace), rgb10a2unorm on Android (SurfaceFlinger quantizes SDR float16
-// layers, but 10-bit buffers pass through composition).
 const deepFormat = getPreferredHighBitDepthCanvasFormat();
 const deepLabel = deepFormat === "rgb10a2unorm" ? "10-bit" : "16-bit";
 
-// A dark-blue vertical gradient (the classic "night sky" worst case for
-// banding) that slowly drifts up and down. The endpoints are integer 8-bit
-// values with the same delta (+8/255) on every channel, so all three
-// channels quantize at the same height: each band edge is a simultaneous
-// r+g+b step, the strongest possible contour. On an 8-bit surface ~8 fat
-// bands crawl across the screen; on a 16-bit float surface the gradient
-// stays smooth. Both canvases must show the same colors.
-const gradientWGSL = /* wgsl */ `
+const gradientWGSL = `
 struct Uniforms {
   time: f32,
 };
@@ -139,7 +125,6 @@ export function SixteenBitTextures() {
     }
     device?.destroy();
   });
-  // The reference's effect, run once the deep canvas (the second) exists.
   const ref16bit = useCanvas(async (canvas16, isGone) => {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) {

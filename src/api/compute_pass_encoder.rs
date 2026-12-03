@@ -1,7 +1,3 @@
-//! `GPUComputePassEncoder`: records its commands (with owned wgpu handles)
-//! until `end()`, which replays them into a wgpu compute pass on the
-//! encoder (`command_encoder.rs` explains why).
-
 use nsh_core::prelude::*;
 
 use crate::{
@@ -18,7 +14,6 @@ use crate::{
     registry::{self, Id},
 };
 
-/// What a compute pass records.
 pub(crate) enum ComputeCommand {
     SetPipeline(wgpu::ComputePipeline),
     SetBindGroup(u32, Option<wgpu::BindGroup>, Vec<u32>),
@@ -47,11 +42,8 @@ fn replay(pass: &mut wgpu::ComputePass<'_>, commands: &[ComputeCommand]) {
     }
 }
 
-/// An open (or ended) compute pass in the registry.
 pub struct ComputePassEntry {
-    /// Its device.
     pub device: Id,
-    /// Its encoder.
     pub encoder: Id,
     target: Option<OwnedComputePass>,
     commands: Vec<ComputeCommand>,
@@ -102,14 +94,11 @@ fn rec(
     guard(|| record::<ComputePassEntry>(pass, what, make))
 }
 
-/// The native half of `GPUComputePassEncoder` (begun by
-/// `WgpuCommandEncoder.beginComputePass`).
 #[module]
 pub struct WgpuComputePassEncoder;
 
 #[module]
 impl WgpuComputePassEncoder {
-    /// `pass.setPipeline(pipeline)`.
     pub fn set_pipeline(pass: u32, pipeline: u32) -> Result<(), String> {
         rec(pass, "setPipeline", || {
             let p = registry::get::<ComputePipelineEntry>(pipeline)?.pipeline;
@@ -117,7 +106,6 @@ impl WgpuComputePassEncoder {
         })
     }
 
-    /// `pass.setBindGroup(index, bindGroup, dynamicOffsets)`.
     pub fn set_bind_group(
         pass: u32,
         index: u32,
@@ -139,7 +127,6 @@ impl WgpuComputePassEncoder {
         })
     }
 
-    /// `pass.dispatchWorkgroups(x, y, z)`.
     pub fn dispatch_workgroups(
         pass: u32,
         workgroup_count_x: u32,
@@ -155,7 +142,6 @@ impl WgpuComputePassEncoder {
         })
     }
 
-    /// `pass.dispatchWorkgroupsIndirect(indirectBuffer, indirectOffset)`.
     pub fn dispatch_workgroups_indirect(
         pass: u32,
         indirect_buffer: u32,
@@ -175,37 +161,30 @@ impl WgpuComputePassEncoder {
         })
     }
 
-    /// `pass.setImmediates(rangeOffset, data)` with the bytes TSX cut.
     pub fn set_immediates(pass: u32, range_offset: u32, data: Bytes) -> Result<(), String> {
         rec(pass, "setImmediates", || {
             Ok(immediates(range_offset, data).map(|(o, d)| ComputeCommand::SetImmediates(o, d)))
         })
     }
 
-    /// `pass.pushDebugGroup(groupLabel)`.
     pub fn push_debug_group(pass: u32, group_label: String) -> Result<(), String> {
         rec(pass, "pushDebugGroup", || {
             Ok(Ok(ComputeCommand::PushDebugGroup(group_label)))
         })
     }
 
-    /// `pass.popDebugGroup()`.
     pub fn pop_debug_group(pass: u32) -> Result<(), String> {
         rec(pass, "popDebugGroup", || {
             Ok(Ok(ComputeCommand::PopDebugGroup))
         })
     }
 
-    /// `pass.insertDebugMarker(markerLabel)`.
     pub fn insert_debug_marker(pass: u32, marker_label: String) -> Result<(), String> {
         rec(pass, "insertDebugMarker", || {
             Ok(Ok(ComputeCommand::InsertDebugMarker(marker_label)))
         })
     }
 
-    /// `pass.end()`: replays the pass into its encoder (or makes the
-    /// encoder invalid) and unlocks it. A second `end()` is a validation
-    /// error.
     pub fn end(pass: u32) -> Result<(), String> {
         guard(|| {
             let taken = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
@@ -239,10 +218,6 @@ impl WgpuComputePassEncoder {
     }
 }
 
-/// The compute pass through this module's functions, with the pipeline and
-/// bind groups made by wgpu directly (area (a)'s `createComputePipeline`
-/// and `createBindGroup` are stubs in this tree; `tests/commands/compute.rs`
-/// has the same through the public API, ignored until they land).
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -250,7 +225,6 @@ mod tests {
     use super::*;
     use crate::api::{buffer::WgpuBuffer, command_encoder::WgpuCommandEncoder, queue::WgpuQueue};
 
-    /// A device in the registry, and its wgpu device.
     fn device() -> (Id, wgpu::Device) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let (device, queue) =
@@ -258,8 +232,6 @@ mod tests {
         (DeviceEntry::register(device.clone(), queue, None), device)
     }
 
-    /// A buffer made by `WgpuBuffer.create`, holding `bytes`; its id and
-    /// wgpu buffer.
     fn buffer(device: Id, usage: u32, bytes: &[u8]) -> (Id, wgpu::Buffer) {
         let id = WgpuBuffer::create(device, json!({ "size": bytes.len(), "usage": usage | 0x8 }))
             .unwrap();
@@ -267,7 +239,6 @@ mod tests {
         (id, registry::get::<BufferEntry>(id).unwrap().buffer)
     }
 
-    /// `buffer`'s bytes once the queue is idle.
     fn read(device: &wgpu::Device, queue_device: Id, buffer: Id, size: u64) -> Vec<u8> {
         let out =
             WgpuBuffer::create(queue_device, json!({ "size": size, "usage": 0x1 | 0x8 })).unwrap();
@@ -320,7 +291,6 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
 
     #[test]
     fn matrix_multiplication_direct_and_indirect() {
-        // ComputeShader.spec.ts "matrix multiplication".
         let (device, wgpu_device) = device();
         let m = |seed: u32| -> Vec<f32> {
             let mut v = vec![16.0, 16.0];
@@ -412,8 +382,6 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
 
     #[test]
     fn dynamic_offsets_reach_the_shader() {
-        // setBindGroup(index, group, [offset]): the shader copies the
-        // uniform at the dynamic offset into the output.
         let (device, wgpu_device) = device();
         let mut uniforms = vec![0u8; 512];
         uniforms[256..260].copy_from_slice(&42u32.to_le_bytes());

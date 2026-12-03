@@ -1,12 +1,6 @@
-// The gallery's styled controls: a small set on nsh/base and the default
-// theme's tokens (no raw colors here; the demos' own backgrounds are demo
-// content, as the reference's). Targets: iOS and Android phones (system
-// header, touch rows) and the desktops (the page header below, with Back).
-
 import { type JSX, Text, View } from "nsh";
 import { Button, Switch } from "nsh/base";
 
-/** The header a page shows on the desktops (phones show the system's). */
 export function PageHeader(props: { title: string; onBack?: () => void }) {
   return (
     <View class="h-12 flex-row items-center gap-3 border-b border-border bg-background px-4">
@@ -27,7 +21,6 @@ export function PageHeader(props: { title: string; onBack?: () => void }) {
   );
 }
 
-/** One row of a list that opens something. */
 export function ListRow(props: { title: string; detail?: string; testID: string; onPress: () => void }) {
   return (
     <Button
@@ -41,7 +34,6 @@ export function ListRow(props: { title: string; detail?: string; testID: string;
   );
 }
 
-/** A labelled on/off setting row. */
 export function SettingRow(props: {
   label: string;
   detail: string;
@@ -68,7 +60,6 @@ export function SettingRow(props: {
   );
 }
 
-/** The probe's one line under a demo (muted, selectable by the tests). */
 export function StatusLine(props: { testID: string; text: string }) {
   return (
     <View class="border-t border-border bg-background px-4 py-2">
@@ -79,7 +70,6 @@ export function StatusLine(props: { testID: string; text: string }) {
   );
 }
 
-/** A small text button for a demo's own controls. */
 export function ActionButton(props: { label: string; testID?: string; onPress: () => void; children?: JSX.Element }) {
   return (
     <Button
@@ -92,7 +82,6 @@ export function ActionButton(props: { label: string; testID?: string; onPress: (
   );
 }
 
-/** A page of text: why a demo is not here, or what a screen checks. */
 export function Notice(props: { title: string; children?: JSX.Element }) {
   return (
     <View class="gap-3 p-4">
@@ -102,7 +91,6 @@ export function Notice(props: { title: string; children?: JSX.Element }) {
   );
 }
 
-/** A paragraph of a notice. */
 export function Paragraph(props: { testID?: string; children?: JSX.Element }) {
   return (
     <Text testID={props.testID} class="text-sm text-muted-foreground">

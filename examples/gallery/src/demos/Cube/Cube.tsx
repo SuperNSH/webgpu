@@ -16,7 +16,6 @@ import { basicVertWGSL, vertexPositionColorWGSL } from "./Shaders";
 
 export function Cube() {
   const ref = useWebGPU(({ context, device, presentationFormat, canvas }) => {
-    // Create a vertex buffer from the cube data.
     const verticesBuffer = device.createBuffer({
       size: cubeVertexArray.byteLength,
       usage: GPUBufferUsage.VERTEX,
@@ -36,13 +35,11 @@ export function Cube() {
             arrayStride: cubeVertexSize,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: cubePositionOffset,
                 format: "float32x4",
               },
               {
-                // uv
                 shaderLocation: 1,
                 offset: cubeUVOffset,
                 format: "float32x2",
@@ -64,14 +61,9 @@ export function Cube() {
       primitive: {
         topology: "triangle-list",
 
-        // Backface culling since the cube is solid piece of geometry.
-        // Faces pointing away from the camera will be occluded by faces
-        // pointing toward the camera.
         cullMode: "back",
       },
 
-      // Enable depth testing so that the fragment closest to the camera
-      // is rendered in front.
       depthStencil: {
         depthWriteEnabled: true,
         depthCompare: "less",
@@ -85,7 +77,7 @@ export function Cube() {
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
 
-    const uniformBufferSize = 4 * 16; // 4x4 matrix
+    const uniformBufferSize = 4 * 16;
     const uniformBuffer = device.createBuffer({
       size: uniformBufferSize,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -107,7 +99,7 @@ export function Cube() {
       // @ts-expect-error
       colorAttachments: [
         {
-          view: undefined, // Assigned later
+          view: undefined,
           clearValue: [0, 0, 0, 0],
           loadOp: "clear",
           storeOp: "store",
@@ -175,10 +167,7 @@ export function Cube() {
 
   return (
     <View style={style.container}>
-      {/* HardwareBufferView is opt-in: on Android 10+ it draws each frame's
-          AHardwareBuffer inline as a plain view; below that it uses
-          TextureView, which is also what a non-opaque canvas gets by default.
-          Drop the android prop to get the default. */}
+      {}
       <Canvas
         ref={ref}
         style={style.webgpu}

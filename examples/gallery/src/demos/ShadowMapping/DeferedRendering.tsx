@@ -29,10 +29,8 @@ export function DeferedRendering() {
       alphaMode: "premultiplied",
     });
 
-    // Create the model vertex buffer.
     const kVertexStride = 8;
     const vertexBuffer = device.createBuffer({
-      // position: vec3, normal: vec3, uv: vec2
       size:
         mesh.positions.length * kVertexStride * Float32Array.BYTES_PER_ELEMENT,
       usage: GPUBufferUsage.VERTEX,
@@ -48,7 +46,6 @@ export function DeferedRendering() {
       vertexBuffer.unmap();
     }
 
-    // Create the model index buffer.
     const indexCount = mesh.triangles.length * 3;
     const indexBuffer = device.createBuffer({
       size: indexCount * Uint16Array.BYTES_PER_ELEMENT,
@@ -63,7 +60,6 @@ export function DeferedRendering() {
       indexBuffer.unmap();
     }
 
-    // GBuffer texture render targets
     const gBufferTexture2DFloat16 = device.createTexture({
       size: [canvas.width, canvas.height],
       usage:
@@ -94,19 +90,16 @@ export function DeferedRendering() {
         arrayStride: Float32Array.BYTES_PER_ELEMENT * 8,
         attributes: [
           {
-            // position
             shaderLocation: 0,
             offset: 0,
             format: "float32x3",
           },
           {
-            // normal
             shaderLocation: 1,
             offset: Float32Array.BYTES_PER_ELEMENT * 3,
             format: "float32x3",
           },
           {
-            // uv
             shaderLocation: 2,
             offset: Float32Array.BYTES_PER_ELEMENT * 6,
             format: "float32x2",
@@ -133,9 +126,7 @@ export function DeferedRendering() {
           code: fragmentWriteGBuffers,
         }),
         targets: [
-          // normal
           { format: "rgba16float" },
-          // albedo
           { format: "bgra8unorm" },
         ],
       },
@@ -281,7 +272,6 @@ export function DeferedRendering() {
       // @ts-expect-error
       colorAttachments: [
         {
-          // view is acquired and set in render loop.
           view: undefined,
 
           clearValue: [0, 0, 0, 1],
@@ -307,12 +297,12 @@ export function DeferedRendering() {
     })();
 
     const modelUniformBuffer = device.createBuffer({
-      size: 4 * 16 * 2, // two 4x4 matrix
+      size: 4 * 16 * 2,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
     const cameraUniformBuffer = device.createBuffer({
-      size: 4 * 16 * 2, // two 4x4 matrix
+      size: 4 * 16 * 2,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -352,8 +342,6 @@ export function DeferedRendering() {
       ],
     });
 
-    // Lights data are uploaded in a storage buffer
-    // which could be updated/culled/etc. with a compute shader
     const extent = vec3.sub(lightExtentMax, lightExtentMin);
     const lightDataStride = 8;
     const bufferSizeInByte =
@@ -364,25 +352,19 @@ export function DeferedRendering() {
       mappedAtCreation: true,
     });
 
-    // We randomaly populate lights randomly in a box range
-    // And simply move them along y-axis per frame to show they are
-    // dynamic lightings
     const lightData = new Float32Array(lightsBuffer.getMappedRange());
     const tmpVec4 = vec4.create();
     let offset = 0;
     for (let i = 0; i < kMaxNumLights; i++) {
       offset = lightDataStride * i;
-      // position
       for (let i = 0; i < 3; i++) {
         tmpVec4[i] = Math.random() * extent[i] + lightExtentMin[i];
       }
       tmpVec4[3] = 1;
       lightData.set(tmpVec4, offset);
-      // color
       tmpVec4[0] = Math.random() * 2;
       tmpVec4[1] = Math.random() * 2;
       tmpVec4[2] = Math.random() * 2;
-      // radius
       tmpVec4[3] = 20.0;
       lightData.set(tmpVec4, offset + 4);
     }
@@ -457,9 +439,7 @@ export function DeferedRendering() {
         },
       ],
     });
-    //--------------------
 
-    // Scene matrices
     const eyePosition = vec3.fromValues(0, 50, -100);
     const upVector = vec3.fromValues(0, 1, 0);
     const origin = vec3.fromValues(0, 0, 0);
@@ -471,7 +451,6 @@ export function DeferedRendering() {
       2000.0,
     );
 
-    // Move the model so it's centered.
     const modelMatrix = mat4.translation([0, -45, 0]);
     device.queue.writeBuffer(modelUniformBuffer, 0, modelMatrix);
     const invertTransposeModelMatrix = mat4.invert(modelMatrix);
@@ -485,7 +464,6 @@ export function DeferedRendering() {
       normalModelData.byteLength,
     );
 
-    // Rotates the camera around the origin based on time.
     function getCameraViewProjMatrix() {
       const rad = Math.PI * (Date.now() / 5000);
       const rotation = mat4.rotateY(mat4.translation(origin), rad);
@@ -516,7 +494,6 @@ export function DeferedRendering() {
 
       const commandEncoder = device.createCommandEncoder();
       {
-        // Write position, normal, albedo etc. data to gBuffers
         const gBufferPass = commandEncoder.beginRenderPass(
           writeGBufferPassDescriptor,
         );
@@ -528,7 +505,6 @@ export function DeferedRendering() {
         gBufferPass.end();
       }
       {
-        // Update lights position
         const lightPass = commandEncoder.beginComputePass();
         lightPass.setPipeline(lightUpdateComputePipeline);
         lightPass.setBindGroup(0, lightsBufferComputeBindGroup);
@@ -537,10 +513,6 @@ export function DeferedRendering() {
       }
 
       if (settings.mode === "gBuffers view") {
-        // GBuffers debug view
-        // Left: depth
-        // Middle: normal
-        // Right: albedo (use uv to mimic a checkerboard texture)
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
         // @ts-expect-error
         textureQuadPassDescriptor.colorAttachments[0].view = context
@@ -554,7 +526,6 @@ export function DeferedRendering() {
         debugViewPass.draw(6);
         debugViewPass.end();
       } else {
-        // Deferred rendering
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
         // @ts-expect-error
         textureQuadPassDescriptor.colorAttachments[0].view = context

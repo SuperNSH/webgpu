@@ -1,14 +1,3 @@
-//! `GPURenderBundleEncoder`: `device.createRenderBundleEncoder`. It records
-//! the draw commands a render pass has (`render_pass_encoder.rs`
-//! `DrawCommand`) and `finish()` replays them into a
-//! `wgpu::RenderBundleEncoder`, which borrows every resource for its
-//! lifetime and so cannot outlive one native call.
-//!
-//! wgpu panics, rather than reporting, on an invalid bundle encoder
-//! descriptor or bundle (`Device::create_render_bundle_encoder`,
-//! `RenderBundleEncoder::finish`); both run under `catch_unwind` here and
-//! the panic becomes the spec's validation error and an invalid object.
-
 use std::{
     num::NonZeroU32,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -33,7 +22,6 @@ use crate::{
     registry::{self, Id},
 };
 
-/// `GPURenderBundleEncoderDescriptor`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RenderBundleEncoderDescriptor {
@@ -54,8 +42,6 @@ fn one() -> u32 {
 }
 
 impl RenderBundleEncoderDescriptor {
-    /// What the spec's "validating GPURenderPassLayout" finds wrong that
-    /// wgpu's encoder does not check.
     fn problem(&self) -> Option<String> {
         if self.color_formats.iter().all(Option::is_none) && self.depth_stencil_format.is_none() {
             return Some("colorFormats has no format and there is no depthStencilFormat".into());
@@ -79,7 +65,6 @@ impl RenderBundleEncoderDescriptor {
         None
     }
 
-    /// Runs `f` with wgpu's descriptor.
     fn with<R>(&self, f: impl FnOnce(&wgpu::RenderBundleEncoderDescriptor<'_>) -> R) -> R {
         f(&wgpu::RenderBundleEncoderDescriptor {
             label: label(&self.label),
@@ -97,9 +82,7 @@ impl RenderBundleEncoderDescriptor {
     }
 }
 
-/// A render bundle encoder in the registry.
 pub struct RenderBundleEncoderEntry {
-    /// Its device.
     pub device: Id,
     descriptor: RenderBundleEncoderDescriptor,
     commands: Vec<DrawCommand>,
@@ -124,7 +107,6 @@ impl Recording for RenderBundleEncoderEntry {
     }
 }
 
-/// `f`'s result, or the message of its panic.
 fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|panic| {
         panic
@@ -143,21 +125,16 @@ fn rec(
     guard(|| record::<RenderBundleEncoderEntry>(encoder, what, make))
 }
 
-/// The native half of `GPURenderBundleEncoder`.
 #[module]
 pub struct WgpuRenderBundleEncoder;
 
 #[module]
 impl WgpuRenderBundleEncoder {
-    /// `device.createRenderBundleEncoder(descriptor)`: the encoder's id. An
-    /// invalid descriptor (no attachment, a format that cannot render) is
-    /// a validation error, and the encoder is invalid.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let desc: RenderBundleEncoderDescriptor =
                 parse("GPURenderBundleEncoderDescriptor", descriptor)?;
-            // Validated now, as the spec does, by making (and dropping) one.
             let error = desc.problem().or_else(|| {
                 desc.with(|d| catch(|| drop(entry.device.create_render_bundle_encoder(d))))
                     .err()
@@ -172,14 +149,12 @@ impl WgpuRenderBundleEncoder {
                 device,
                 descriptor: desc,
                 commands: Vec::new(),
-                // Reported already: finish() gives an invalid bundle silently.
                 error: error.map(|_| String::new()),
                 finished: false,
             }))
         })
     }
 
-    /// `bundleEncoder.setPipeline(pipeline)`.
     pub fn set_pipeline(encoder: u32, pipeline: u32) -> Result<(), String> {
         rec(encoder, "setPipeline", || {
             let p = registry::get::<RenderPipelineEntry>(pipeline)?.pipeline;
@@ -187,7 +162,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.setBindGroup(index, bindGroup, dynamicOffsets)`.
     pub fn set_bind_group(
         encoder: u32,
         index: u32,
@@ -199,7 +173,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.setVertexBuffer(slot, buffer, offset, size)`.
     pub fn set_vertex_buffer(
         encoder: u32,
         slot: u32,
@@ -220,7 +193,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.setIndexBuffer(buffer, indexFormat, offset, size)`.
     pub fn set_index_buffer(
         encoder: u32,
         buffer: u32,
@@ -233,8 +205,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.draw(vertexCount, instanceCount, firstVertex,
-    /// firstInstance)`.
     pub fn draw(
         encoder: u32,
         vertex_count: u32,
@@ -250,8 +220,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.drawIndexed(indexCount, instanceCount, firstIndex,
-    /// baseVertex, firstInstance)`.
     pub fn draw_indexed(
         encoder: u32,
         index_count: u32,
@@ -269,7 +237,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.drawIndirect(indirectBuffer, indirectOffset)`.
     pub fn draw_indirect(
         encoder: u32,
         indirect_buffer: u32,
@@ -280,7 +247,6 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.drawIndexedIndirect(indirectBuffer, indirectOffset)`.
     pub fn draw_indexed_indirect(
         encoder: u32,
         indirect_buffer: u32,
@@ -291,17 +257,12 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
-    /// `bundleEncoder.setImmediates(rangeOffset, data)` with the bytes TSX
-    /// cut.
     pub fn set_immediates(encoder: u32, range_offset: u32, data: Bytes) -> Result<(), String> {
         rec(encoder, "setImmediates", || {
             Ok(immediates(range_offset, data).map(|(o, d)| DrawCommand::SetImmediates(o, d)))
         })
     }
 
-    /// `bundleEncoder.finish(descriptor)`: the bundle's id. Invalid
-    /// recording is a validation error and gives an invalid bundle;
-    /// finishing twice too.
     pub fn finish(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             #[derive(Deserialize, Default)]

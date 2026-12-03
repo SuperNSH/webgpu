@@ -1,9 +1,3 @@
-// The <Canvas> and its GPUCanvasContext through the UI, headless (area:
-// surfaces-apple): a 64×64 canvas whose native view no host registers here,
-// so the context renders offscreen, as it does before a view attaches. Each
-// check shows its result as a text `<name>: <value>` that
-// surfaces-apple.test.tsx reads.
-
 import { mount, signal, Text, View } from "nsh";
 import { Canvas, type CanvasRef, requestAnimationFrame, type RNCanvasContext } from "nsh-webgpu";
 import { redFragWGSL, triangleVertWGSL } from "./triangle";
@@ -15,7 +9,6 @@ function App() {
   const report = (name: string, value: unknown) =>
     results.set([...results(), `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`]);
   let mounted: (canvas: CanvasRef) => void = () => {};
-  // The ref arrives once the canvas is mounted and laid out.
   const canvasReady = new Promise<CanvasRef>((resolve) => {
     mounted = resolve;
   });
@@ -65,7 +58,6 @@ function App() {
       toneMapping: configuration.toneMapping,
       alphaMode: configuration.alphaMode,
     });
-    // Another context object of the same canvas shares the swap chain.
     const other = ref.getContext("webgpu")!;
     report("shared configuration", other.getConfiguration()?.format === format);
 
@@ -73,7 +65,6 @@ function App() {
     report("same texture in a frame", first === context.getCurrentTexture() && first === other.getCurrentTexture());
     report("texture", `${first.width}x${first.height} ${first.format} ${first.usage} ${first instanceof GPUTexture}`);
 
-    // The reference's Triangle, into the canvas, read back.
     const pipeline = device.createRenderPipeline({
       layout: "auto",
       vertex: { module: device.createShaderModule({ code: triangleVertWGSL }), entryPoint: "main" },
@@ -114,7 +105,6 @@ function App() {
     report("configuration after unconfigure", context.getConfiguration());
     report("texture after unconfigure", thrown(() => context.getCurrentTexture()).split(":")[0]);
 
-    // requestAnimationFrame: NSH's frame clock drives a render loop.
     context.configure({ device, format });
     let frames = 0;
     const loop = (time: number) => {

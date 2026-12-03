@@ -44,12 +44,10 @@ function createCircleVertices({
     const c2 = Math.cos(angle2);
     const s2 = Math.sin(angle2);
 
-    // first triangle
     addVertex(c1 * radius, s1 * radius);
     addVertex(c2 * radius, s2 * radius);
     addVertex(c1 * innerRadius, s1 * innerRadius);
 
-    // second triangle
     addVertex(c1 * innerRadius, s1 * innerRadius);
     addVertex(c2 * radius, s2 * radius);
     addVertex(c2 * innerRadius, s2 * innerRadius);
@@ -83,12 +81,11 @@ export function StorageBufferVertices() {
     const kNumObjects = 100;
     const objectInfos: { scale: number }[] = [];
 
-    // create 2 storage buffers
     const staticUnitSize =
-      4 * 4 + // color is 4 32bit floats (4bytes each)
-      2 * 4 + // offset is 2 32bit floats (4bytes each)
-      2 * 4; // padding
-    const changingUnitSize = 2 * 4; // scale is 2 32bit floats (4bytes each)
+      4 * 4 +
+      2 * 4 +
+      2 * 4;
+    const changingUnitSize = 2 * 4;
     const staticStorageBufferSize = staticUnitSize * kNumObjects;
     const changingStorageBufferSize = changingUnitSize * kNumObjects;
 
@@ -104,7 +101,6 @@ export function StorageBufferVertices() {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
-    // offsets to the various uniform values in float32 indices
     const kColorOffset = 0;
     const kOffsetOffset = 4;
     const kScaleOffset = 0;
@@ -113,15 +109,14 @@ export function StorageBufferVertices() {
     for (let i = 0; i < kNumObjects; ++i) {
       const staticOffset = i * (staticUnitSize / 4);
 
-      // These are only set once so set them now
       staticStorageValues.set(
         [rand(), rand(), rand(), 1],
         staticOffset + kColorOffset,
-      ); // set the color
+      );
       staticStorageValues.set(
         [rand(-0.9, 0.9), rand(-0.9, 0.9)],
         staticOffset + kOffsetOffset,
-      ); // set the offset
+      );
 
       objectInfos.push({
         scale: rand(0.2, 0.5),
@@ -129,10 +124,8 @@ export function StorageBufferVertices() {
     }
     device.queue.writeBuffer(staticStorageBuffer, 0, staticStorageValues);
 
-    // a typed array we can use to update the changingStorageBuffer
     const storageValues = new Float32Array(changingStorageBufferSize / 4);
 
-    // setup a storage buffer with vertex data
     const { vertexData, numVertices } = createCircleVertices({
       radius: 0.5,
       innerRadius: 0.25,
@@ -166,15 +159,12 @@ export function StorageBufferVertices() {
       ],
     };
 
-    // Set the uniform values in our JavaScript side Float32Array
     const aspect = canvas.width / canvas.height;
 
-    // set the scales for each object
     objectInfos.forEach(({ scale }, ndx) => {
       const offset = ndx * (changingUnitSize / 4);
       storageValues.set([scale / aspect, scale], offset + kScaleOffset);
     });
-    // upload all scales at once
     device.queue.writeBuffer(changingStorageBuffer, 0, storageValues);
 
     const encoder = device.createCommandEncoder();
@@ -186,7 +176,6 @@ export function StorageBufferVertices() {
 
     const commandBuffer = encoder.finish();
     device.queue.submit([commandBuffer]);
-    // (The gallery's probe reads this one frame back.)
     probe.frame(device, context);
     context.present();
   });

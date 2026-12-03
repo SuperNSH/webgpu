@@ -1,6 +1,3 @@
-//! `GPUShaderModule`: Shaders.spec, and compilation messages with the
-//! spec's positions.
-
 use nsh_webgpu::api::{device::WgpuDevice, shader_module::WgpuShaderModule};
 use serde_json::json;
 
@@ -11,7 +8,6 @@ fn main() -> @location(0) vec4f {
   return vec4(1.0, 0.0, 0.0, 1.0);
 }";
 
-/// Shaders.spec "creates a shader module (3)": no messages for valid WGSL.
 #[test]
 fn valid_wgsl_has_no_messages() {
     let device = device();
@@ -30,8 +26,6 @@ fn valid_wgsl_has_no_messages() {
 #[test]
 fn an_error_message_has_its_line_position_offset_and_length() {
     let device = device();
-    // Line 3, after a line with non-ASCII text: positions count UTF-16
-    // code units, not bytes.
     let code = "// héllo wörld 🎨\nfn f() -> f32 { return 1.0; }\nfn g() -> f32 { return nope; }\n";
     let (module, error) = validation_error(device, || {
         WgpuShaderModule::create(device, json!({ "code": code })).unwrap()
@@ -60,7 +54,6 @@ fn an_error_message_has_its_line_position_offset_and_length() {
         "{error}"
     );
     assert_eq!(error["length"], 4, "{error}");
-    // In bytes the offset would be larger: the emoji is 4 bytes, 2 units.
     assert!(nope16 < code.find("nope").unwrap());
 }
 
@@ -75,11 +68,9 @@ fn a_parse_error_is_reported_with_a_location() {
     assert!(!messages.is_empty());
     assert!(messages.iter().all(|m| m["type"] == "error"));
     assert_eq!(messages[0]["lineNum"], 4, "{messages:?}");
-    // A descriptor without code is a TypeError, no module.
     assert_throws(
         WgpuShaderModule::create(device, json!({ "label": "x" })),
         "TypeError",
     );
-    // Nothing was left in a scope.
     assert_throws(WgpuDevice::pop_error_scope(device), "OperationError");
 }

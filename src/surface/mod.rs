@@ -1,16 +1,3 @@
-//! The canvas: a native view per platform (`webgpu.canvas`) whose layer or
-//! window becomes a `wgpu::Surface`, and the offscreen fallback. See
-//! docs/architecture.md "Canvas".
-//!
-//! The contract between the platform files and the canvas context
-//! (`api/canvas_context.rs`) is [`views`]: a platform's view, when it is
-//! made (on the UI thread), creates its surface from [`crate::instance`]
-//! and [`views::attach`]es it under the context id TSX gave it as a prop;
-//! it reports size changes with [`views::resize`] and goes with
-//! [`crate::api::canvas_context::view_gone`], which ends the frame in
-//! flight before it detaches and drops the surface. The context, on the JS
-//! thread, configures and presents the attached surface.
-
 pub mod entries;
 pub mod views;
 

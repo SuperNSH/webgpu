@@ -1,9 +1,3 @@
-//! `GPURenderPassEncoder`: records its commands (with owned wgpu handles)
-//! until `end()`, which replays them into a wgpu render pass on the
-//! encoder (`command_encoder.rs` explains why). The draw commands are
-//! shared with render bundles (`render_bundle_encoder.rs`), which replay
-//! the same list into a `wgpu::RenderBundleEncoder`.
-
 use std::ops::Range;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -23,12 +17,9 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A command a render pass and a render bundle both record
-/// (`GPURenderCommandsMixin`, `GPUBindingCommandsMixin`).
 pub(crate) enum DrawCommand {
     SetPipeline(wgpu::RenderPipeline),
     SetBindGroup(u32, Option<wgpu::BindGroup>, Vec<u32>),
-    /// A slot and its buffer range (`None` only from an invalid pass).
     SetVertexBuffer(u32, Option<(wgpu::Buffer, Range<u64>)>),
     SetIndexBuffer(wgpu::Buffer, wgpu::IndexFormat, Range<u64>),
     Draw(Range<u32>, Range<u32>),
@@ -38,7 +29,6 @@ pub(crate) enum DrawCommand {
     SetImmediates(u32, Vec<u8>),
 }
 
-/// What a render pass records.
 pub(crate) enum RenderCommand {
     Draw(DrawCommand),
     SetViewport([f32; 6]),
@@ -53,9 +43,7 @@ pub(crate) enum RenderCommand {
     InsertDebugMarker(String),
 }
 
-/// Where draw commands replay: a render pass or a render bundle encoder.
 pub(crate) trait DrawTarget<'a> {
-    /// Replays `command`, borrowing its handles for `'a`.
     fn replay(&mut self, command: &'a DrawCommand);
 }
 
@@ -91,7 +79,6 @@ macro_rules! draw_target {
 draw_target!(wgpu::RenderPass<'_>);
 draw_target!(wgpu::RenderBundleEncoder<'a>);
 
-/// Replays a render pass's commands.
 fn replay(pass: &mut wgpu::RenderPass<'_>, commands: &[RenderCommand]) {
     for command in commands {
         match command {
@@ -112,19 +99,12 @@ fn replay(pass: &mut wgpu::RenderPass<'_>, commands: &[RenderCommand]) {
     }
 }
 
-/// A render pass in the registry.
 pub struct RenderPassEntry {
-    /// Its device.
     pub device: Id,
-    /// Its encoder.
     pub(crate) encoder: Id,
-    /// What the wgpu pass begins with.
     pub(crate) target: OwnedRenderPass,
-    /// What it recorded.
     pub(crate) commands: Vec<RenderCommand>,
-    /// Why it is invalid (its first problem), if it is.
     pub(crate) error: Option<String>,
-    /// Whether `end()` was called.
     pub ended: bool,
 }
 
@@ -146,20 +126,12 @@ impl RenderPassEntry {
     }
 }
 
-/// Something a pass or bundle encoder records into: commands, a first
-/// error, whether it ended.
 pub(crate) trait Recording: 'static + Send {
-    /// The command type.
     type Command;
-    /// The kind, for messages ("render pass").
     const KIND: &'static str;
-    /// Its device.
     fn device(&self) -> Id;
-    /// Whether it has ended.
     fn ended(&self) -> bool;
-    /// Its commands.
     fn commands(&mut self) -> &mut Vec<Self::Command>;
-    /// Its first error.
     fn error(&mut self) -> &mut Option<String>;
 }
 
@@ -180,13 +152,8 @@ impl Recording for RenderPassEntry {
     }
 }
 
-/// What a call on a recorder makes: a command, or why the recorder is
-/// invalid now.
 pub(crate) type Made<C> = Result<C, String>;
 
-/// Records the command `make` makes into recorder `id` (a `T`): after an
-/// end, the call is a validation error (`what` names it); a problem makes
-/// the recorder invalid.
 pub(crate) fn record<T: Recording>(
     id: Id,
     what: &str,
@@ -213,9 +180,6 @@ pub(crate) fn record<T: Recording>(
     Ok(())
 }
 
-/// A buffer range for a vertex or index buffer, as the spec validates it:
-/// `size` `None` is to the end. `Ok(None)` is an empty range (nothing to
-/// bind: wgpu has no empty slice).
 pub(crate) fn buffer_range(
     buffer: &wgpu::Buffer,
     offset: u64,
@@ -239,7 +203,6 @@ pub(crate) fn buffer_range(
     }
 }
 
-/// `setBindGroup`'s command: the group (`null` unbinds) and its offsets.
 pub(crate) fn set_bind_group(
     index: u32,
     bind_group: Option<u32>,
@@ -258,10 +221,6 @@ pub(crate) fn set_bind_group(
     )))
 }
 
-/// `setVertexBuffer`'s command. `null` (or an empty range) unbinds the
-/// slot: wgpu has no empty binding, so a 4-byte zeroed buffer of `device`
-/// stands in. A slot a pipeline reads from then fails wgpu's size check
-/// for any real draw, as an unbound slot fails the spec's.
 pub(crate) fn set_vertex_buffer(
     device: Id,
     slot: u32,
@@ -301,7 +260,6 @@ pub(crate) fn set_vertex_buffer(
     }
 }
 
-/// `setIndexBuffer`'s command.
 pub(crate) fn set_index_buffer(
     buffer: u32,
     format: String,
@@ -331,7 +289,6 @@ pub(crate) fn set_index_buffer(
     )
 }
 
-/// An indirect draw's command.
 pub(crate) fn draw_indirect(
     indexed: bool,
     buffer: u32,
@@ -353,13 +310,11 @@ pub(crate) fn draw_indirect(
     }))
 }
 
-/// `[first, first + count)`, saturating (wgpu validates the range).
 pub(crate) fn span(first: Option<u32>, count: u32) -> Range<u32> {
     let first = first.unwrap_or(0);
     first..first.saturating_add(count)
 }
 
-/// `setImmediates`' offset and bytes (TSX cut them from `data`).
 pub(crate) fn immediates(offset: u32, data: Bytes) -> Made<(u32, Vec<u8>)> {
     if !offset.is_multiple_of(4) || !data.0.len().is_multiple_of(4) {
         return Err(format!(
@@ -386,13 +341,11 @@ fn draw(
     rec(pass, what, || Ok(make()?.map(RenderCommand::Draw)))
 }
 
-/// The native half of `GPURenderPassEncoder`.
 #[module]
 pub struct WgpuRenderPassEncoder;
 
 #[module]
 impl WgpuRenderPassEncoder {
-    /// `pass.setPipeline(pipeline)`.
     pub fn set_pipeline(pass: u32, pipeline: u32) -> Result<(), String> {
         draw(pass, "setPipeline", || {
             let p = registry::get::<RenderPipelineEntry>(pipeline)?.pipeline;
@@ -400,8 +353,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setBindGroup(index, bindGroup, dynamicOffsets)` (TSX cuts the
-    /// `Uint32Array, start, length` form to the offsets).
     pub fn set_bind_group(
         pass: u32,
         index: u32,
@@ -413,8 +364,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setVertexBuffer(slot, buffer, offset, size)`; `buffer` `null`
-    /// unbinds the slot.
     pub fn set_vertex_buffer(
         pass: u32,
         slot: u32,
@@ -428,7 +377,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setIndexBuffer(buffer, indexFormat, offset, size)`.
     pub fn set_index_buffer(
         pass: u32,
         buffer: u32,
@@ -441,7 +389,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.draw(vertexCount, instanceCount, firstVertex, firstInstance)`.
     pub fn draw(
         pass: u32,
         vertex_count: u32,
@@ -457,8 +404,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex,
-    /// firstInstance)`.
     pub fn draw_indexed(
         pass: u32,
         index_count: u32,
@@ -476,7 +421,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.drawIndirect(indirectBuffer, indirectOffset)`.
     pub fn draw_indirect(
         pass: u32,
         indirect_buffer: u32,
@@ -487,7 +431,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.drawIndexedIndirect(indirectBuffer, indirectOffset)`.
     pub fn draw_indexed_indirect(
         pass: u32,
         indirect_buffer: u32,
@@ -498,14 +441,12 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setImmediates(rangeOffset, data)` with the bytes TSX cut.
     pub fn set_immediates(pass: u32, range_offset: u32, data: Bytes) -> Result<(), String> {
         draw(pass, "setImmediates", || {
             Ok(immediates(range_offset, data).map(|(o, d)| DrawCommand::SetImmediates(o, d)))
         })
     }
 
-    /// `pass.setViewport(x, y, width, height, minDepth, maxDepth)`.
     pub fn set_viewport(
         pass: u32,
         x: f32,
@@ -532,7 +473,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setScissorRect(x, y, width, height)`.
     pub fn set_scissor_rect(
         pass: u32,
         x: u32,
@@ -545,7 +485,6 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setBlendConstant(color)`.
     pub fn set_blend_constant(pass: u32, color: JsonValue) -> Result<(), String> {
         rec(pass, "setBlendConstant", || {
             let color = parse::<Color>("GPUColor", color)?.to_wgpu()?;
@@ -553,14 +492,12 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.setStencilReference(reference)`.
     pub fn set_stencil_reference(pass: u32, reference: u32) -> Result<(), String> {
         rec(pass, "setStencilReference", || {
             Ok(Ok(RenderCommand::SetStencilReference(reference)))
         })
     }
 
-    /// `pass.beginOcclusionQuery(queryIndex)`.
     pub fn begin_occlusion_query(pass: u32, query_index: u32) -> Result<(), String> {
         let set = guard(|| {
             registry::with_mut::<RenderPassEntry, _>(pass, |p| p.target.occlusion.clone())
@@ -584,14 +521,12 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.endOcclusionQuery()`.
     pub fn end_occlusion_query(pass: u32) -> Result<(), String> {
         rec(pass, "endOcclusionQuery", || {
             Ok(Ok(RenderCommand::EndOcclusionQuery))
         })
     }
 
-    /// `pass.executeBundles(bundles)`.
     pub fn execute_bundles(pass: u32, bundles: Vec<u32>) -> Result<(), String> {
         rec(pass, "executeBundles", || {
             let mut out = Vec::with_capacity(bundles.len());
@@ -605,30 +540,24 @@ impl WgpuRenderPassEncoder {
         })
     }
 
-    /// `pass.pushDebugGroup(groupLabel)`.
     pub fn push_debug_group(pass: u32, group_label: String) -> Result<(), String> {
         rec(pass, "pushDebugGroup", || {
             Ok(Ok(RenderCommand::PushDebugGroup(group_label)))
         })
     }
 
-    /// `pass.popDebugGroup()`.
     pub fn pop_debug_group(pass: u32) -> Result<(), String> {
         rec(pass, "popDebugGroup", || {
             Ok(Ok(RenderCommand::PopDebugGroup))
         })
     }
 
-    /// `pass.insertDebugMarker(markerLabel)`.
     pub fn insert_debug_marker(pass: u32, marker_label: String) -> Result<(), String> {
         rec(pass, "insertDebugMarker", || {
             Ok(Ok(RenderCommand::InsertDebugMarker(marker_label)))
         })
     }
 
-    /// `pass.end()`: replays the pass into its encoder (or, when it is
-    /// invalid, makes the encoder invalid) and unlocks the encoder. A
-    /// second `end()` is a validation error.
     pub fn end(pass: u32) -> Result<(), String> {
         guard(|| {
             let taken = registry::with_mut::<RenderPassEntry, _>(pass, |p| {

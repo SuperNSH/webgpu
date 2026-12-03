@@ -1,10 +1,3 @@
-// Area (a) resources, through the spec classes in the test runner: the
-// reference's Buffer.spec, Texture.spec, Shaders.spec, Constants.spec,
-// EnforceRange.spec, ErrorScope.spec, NullSlots.spec (bind group layouts)
-// and GPU.spec (features, limits, info), plus the spec's mapping rules.
-// Pixel comparisons against the reference's snapshots are cargo tests
-// (tests/resources): this runner has no PNG decoder.
-
 import { describe, expect, test } from "nsh/test";
 import {
   GPUAdapterInfo,
@@ -51,7 +44,6 @@ async function device(descriptor?: GPUDeviceDescriptor): Promise<GPUDevice> {
   return (await adapter.requestDevice(descriptor)) as unknown as GPUDevice;
 }
 
-/** The validation error `f` makes, its message, or null. */
 async function validationError(d: GPUDevice, f: () => unknown): Promise<string | null> {
   d.pushErrorScope("validation");
   f();
@@ -59,7 +51,6 @@ async function validationError(d: GPUDevice, f: () => unknown): Promise<string |
   return error ? error.message : null;
 }
 
-/** What `f` throws: "ok", or the error's name. */
 function attempt(f: () => unknown): string {
   try {
     f();
@@ -163,7 +154,6 @@ describe("Buffer.spec", () => {
     d.queue.writeBuffer(b, 0, data.buffer, 0, data.byteLength);
     await b.mapAsync(GPUMapMode.READ, 0, data.byteLength);
     const read = new Uint8Array(b.getMappedRange(0, data.byteLength));
-    // snapshots/buffer.png is these bytes (cargo test compares the PNG).
     let same = read.length === data.length;
     for (let j = 0; same && j < read.length; j++) same = read[j] === data[j];
     expect(same).toBe(true);
@@ -186,7 +176,6 @@ describe("GPUBuffer mapping", () => {
       expect(b.mapState).toBe("unmapped");
     }
     const first = b.mapAsync(GPUMapMode.READ);
-    // While pending: OperationError, no validation error.
     await expect(b.mapAsync(GPUMapMode.READ)).rejects.toMatchObject({ name: "OperationError" });
     await first;
     await expect(b.mapAsync(GPUMapMode.READ)).rejects.toMatchObject({ name: "OperationError" });
@@ -475,7 +464,6 @@ describe("Samplers and bind groups", () => {
       expect(pipelineLayout instanceof GPUPipelineLayout).toBe(true);
       const pipeline = d.createComputePipeline({ layout: pipelineLayout, compute: { module } });
       expect(pipeline instanceof GPUComputePipeline).toBe(true);
-      // An undefined and a hole are null too.
       // eslint-disable-next-line no-sparse-arrays
       d.createPipelineLayout({ bindGroupLayouts: [undefined, layout] as unknown as GPUBindGroupLayout[] });
     });
@@ -525,7 +513,6 @@ describe("GPU.spec: features, limits, info", () => {
     for (const name of ["depth-clip-control", "rg11b10ufloat-renderable", "core-features-and-limits"]) {
       expect(features).toContain(name);
     }
-    // The reference asserts ETC2; the spec asks for BC, or both ETC2 and ASTC (a virtualised Mac has no ETC2).
     const has = (name: string) => features.includes(name);
     expect(has("texture-compression-bc") || (has("texture-compression-etc2") && has("texture-compression-astc"))).toBe(true);
     expect(features).not.toContain("");

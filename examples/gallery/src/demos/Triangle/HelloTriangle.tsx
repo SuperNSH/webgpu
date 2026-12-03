@@ -1,5 +1,3 @@
-// apps/example/src/Triangle/HelloTriangle.tsx: one frame, presented.
-
 import { cleanup, pixelRatio, View } from "nsh";
 import { Canvas } from "nsh-webgpu";
 import { contextAfterLayout, useCanvas, useProbe } from "../../harness/useWebGPU";

@@ -1,7 +1,3 @@
-//! pixelmatch (mapbox/pixelmatch), as the reference's `checkImage` uses
-//! it: YIQ color distance with a threshold, anti-aliased pixels not
-//! counted.
-
 fn blend(c: f64, a: f64) -> f64 {
     255.0 + (c - 255.0) * a
 }
@@ -104,8 +100,6 @@ fn antialiased(img: &[u8], x1: usize, y1: usize, w: usize, h: usize, img2: &[u8]
             && has_many_siblings(img2, max_x, max_y, w, h))
 }
 
-/// How many pixels of RGBA images `a` and `b` differ beyond `threshold`
-/// (0 to 1), anti-aliasing not counted.
 pub(crate) fn count(a: &[u8], b: &[u8], width: u32, height: u32, threshold: f64) -> usize {
     let (w, h) = (width as usize, height as usize);
     assert_eq!(a.len(), w * h * 4);

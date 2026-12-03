@@ -1,18 +1,11 @@
 /* eslint-disable prefer-destructuring */
-/**
- * WGSL shader preprocessor implementation
- */
 import { fetchInclude, parseUint32, WGSLError } from "./utils";
 
-// Regular expressions for preprocessing
 const RE_COMMENT = /(\/\/.*|\/\*[\s\S]*?\*\/)/g;
 const RE_WORD = /[a-zA-Z_][a-zA-Z0-9_]*/g;
 
 const STRING_MAX_LEN = 20;
 
-/**
- * Maps the processed shader source to original line numbers
- */
 export class SourceMap {
   extensions = "";
   source = "";
@@ -20,26 +13,17 @@ export class SourceMap {
   workgroupCount = new Map<string, [number, number, number]>();
   dispatchOnce = new Map<string, boolean>();
   dispatchCount = new Map<string, number>();
-  // assertMap: number[] = [];
-  // userData = new Map<string, Uint32Array>([['_dummy', new Uint32Array([0])]]);
 
-  /**
-   * Add a line to the source map
-   */
   pushLine(line: string, lineNumber: number) {
     this.source += line + "\n";
     this.map.push(lineNumber);
   }
 }
 
-/**
- * Handles WGSL preprocessing including includes, defines, etc.
- */
 export class Preprocessor {
   private defines: Map<string, string>;
   private source: SourceMap;
   private storageCount: number;
-  // private assertCount: number;
   private specialStrings: boolean;
 
   constructor(defines: Map<string, string>) {
@@ -47,40 +31,28 @@ export class Preprocessor {
     this.defines.set("STRING_MAX_LEN", STRING_MAX_LEN.toString());
     this.source = new SourceMap();
     this.storageCount = 0;
-    // this.assertCount = 0;
     this.specialStrings = false;
   }
 
-  /**
-   * Strip comments from WGSL source
-   */
   static stripComments(source: string): string {
     return source.replace(RE_COMMENT, "");
   }
 
-  /**
-   * Substitute defines in source text
-   */
   private substDefines(source: string): string {
     return source.replace(RE_WORD, (match) => {
       return this.defines.get(match) ?? match;
     });
   }
 
-  /**
-   * Process a single line of shader source
-   */
   private async processLine(lineOrig: string, lineNum: number): Promise<void> {
     let line = this.substDefines(lineOrig);
 
-    // Handle enable directives
     if (line.trimStart().startsWith("enable")) {
       line = line.replace(RE_COMMENT, "");
       this.source.extensions += line + "\n";
       return;
     }
 
-    // Handle preprocessor directives
     if (line.trimStart().startsWith("#")) {
       line = line.replace(RE_COMMENT, "");
       const tokens = line.trim().split(" ");
@@ -111,21 +83,12 @@ export class Preprocessor {
           this.handleStorage(tokens, lineNum);
           break;
 
-        // case '#assert':
-        //     this.handleAssert(tokens, lineNum);
-        //     break;
-
-        // case '#data':
-        //     this.handleData(tokens, lineNum);
-        //     break;
-
         default:
           throw new WGSLError("Unrecognized preprocessor directive", lineNum);
       }
       return;
     }
 
-    // Handle string literals if enabled
     if (this.specialStrings) {
       let error: WGSLError | null = null;
       line = line.replace(/"((?:[^\\"]|\\.)*)"/g, (match) => {
@@ -141,7 +104,6 @@ export class Preprocessor {
             return match;
           }
 
-          // Pad array to fixed length
           const len = chars.length;
           while (chars.length < STRING_MAX_LEN) {
             chars.push(0);
@@ -164,9 +126,6 @@ export class Preprocessor {
     this.source.pushLine(line, lineNum);
   }
 
-  /**
-   * Handle #include directive
-   */
   private async handleInclude(
     tokens: string[],
     lineNum: number,
@@ -200,9 +159,6 @@ export class Preprocessor {
     }
   }
 
-  /**
-   * Handle #workgroup_count directive
-   */
   private handleWorkgroupCount(tokens: string[], lineNum: number): void {
     if (tokens.length !== 5) {
       throw new WGSLError("Invalid #workgroup_count syntax", lineNum);
@@ -216,17 +172,11 @@ export class Preprocessor {
     ]);
   }
 
-  /**
-   * Handle #dispatch_once directive
-   */
   private handleDispatchOnce(tokens: string[]): void {
     const [, name] = tokens;
     this.source.dispatchOnce.set(name, true);
   }
 
-  /**
-   * Handle #dispatch_count directive
-   */
   private handleDispatchCount(tokens: string[], lineNum: number): void {
     if (tokens.length !== 3) {
       throw new WGSLError("Invalid #dispatch_count syntax", lineNum);
@@ -236,9 +186,6 @@ export class Preprocessor {
     this.source.dispatchCount.set(name, parseUint32(count, lineNum));
   }
 
-  /**
-   * Handle #define directive
-   */
   private handleDefine(
     lineOrig: string,
     tokens: string[],
@@ -257,9 +204,6 @@ export class Preprocessor {
     this.defines.set(name, value);
   }
 
-  /**
-   * Handle #storage directive
-   */
   private handleStorage(tokens: string[], lineNum: number): void {
     if (this.storageCount >= 2) {
       throw new WGSLError(
@@ -277,46 +221,6 @@ export class Preprocessor {
     this.storageCount++;
   }
 
-  /*
-    private handleAssert(tokens: string[], lineNum: number): void {
-        if (this.assertCount >= NUM_ASSERT_COUNTERS) {
-            throw new WGSLError(
-                `A maximum of ${NUM_ASSERT_COUNTERS} assertions are currently supported`,
-                lineNum
-            );
-        }
-
-        const predicate = tokens.slice(1).join(' ');
-        this.source.pushLine(`assert(${this.assertCount}, ${predicate});`, lineNum);
-        this.source.assertMap.push(lineNum);
-        this.assertCount++;
-    }
-
-    private handleData(tokens: string[], lineNum: number): void {
-        if (tokens.length < 4 || tokens[2] !== 'u32') {
-            throw new WGSLError('Invalid #data syntax', lineNum);
-        }
-
-        const name = tokens[1];
-        const dataStr = tokens.slice(3).join('');
-        const data = new Uint32Array(dataStr.split(',').map(s => parseUint32(s, lineNum)));
-
-        const existing = this.source.userData.get(name);
-        if (existing) {
-            // Append to existing data
-            const combined = new Uint32Array(existing.length + data.length);
-            combined.set(existing);
-            combined.set(data, existing.length);
-            this.source.userData.set(name, combined);
-        } else {
-            this.source.userData.set(name, data);
-        }
-    }
-    */
-
-  /**
-   * Process complete shader source
-   */
   async preprocess(shader: string): Promise<SourceMap> {
     const lines = shader.split("\n");
     for (let i = 0; i < lines.length; i++) {

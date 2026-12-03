@@ -1,8 +1,3 @@
-// <Canvas> and GPUCanvasContext through the UI (area: surfaces-apple): the
-// app surfaces-apple.app.tsx runs each check and shows `<name>: <value>`.
-// Headless, no host registers `webgpu.canvas`, so the context renders
-// offscreen, as before a view's surface attaches.
-
 import { expect, open, test } from "nsh/test";
 
 async function results(): Promise<Map<string, string>> {
@@ -24,7 +19,6 @@ test("the canvas ref and the context's configuration", async () => {
   expect(r.get("unsupported context")).toBe("Error: [WebGPU] Unsupported context: 2d");
   expect(r.get("native surface")).toBe("0");
   expect(r.get("instance")).toBe("true");
-  // The canvas starts at the view's layout size in points, as the reference's.
   expect(r.get("canvas size")).toBe("64x64");
   expect(r.get("configuration before")).toBe("null");
   expect(r.get("texture before configure")).toMatch(/^InvalidStateError: getCurrentTexture\(\) called on a canvas context that is not configured/);
@@ -52,7 +46,6 @@ test("the current texture: one per frame, and the triangle drawn into it", async
   expect(r.get("triangle")).toBe("center=255,0,0,255 corner=0,0,0,0");
   expect(r.get("new texture after present")).toBe("true");
   expect(r.get("new texture after configure")).toBe("true");
-  // canvas.width = 16.9 (a fractional pixel ratio) is 16 and resizes the drawing buffer at the next getCurrentTexture.
   expect(r.get("after resize")).toBe("true 16x64 of 16");
 });
 

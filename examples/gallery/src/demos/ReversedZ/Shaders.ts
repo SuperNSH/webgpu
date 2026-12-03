@@ -1,4 +1,4 @@
-export const fragmentTextureQuadWGSL = /* wgsl */ `@group(0) @binding(0) var depthTexture: texture_depth_2d;
+export const fragmentTextureQuadWGSL = `@group(0) @binding(0) var depthTexture: texture_depth_2d;
 
 @fragment
 fn main(
@@ -9,7 +9,7 @@ fn main(
 }
 `;
 
-export const vertexTextureQuadWGSL = /* wgsl */ `@vertex
+export const vertexTextureQuadWGSL = `@vertex
 fn main(
   @builtin(vertex_index) VertexIndex : u32
 ) -> @builtin(position) vec4f {
@@ -22,7 +22,7 @@ fn main(
 }
 `;
 
-export const vertexWGSL = /* wgsl */ `struct Uniforms {
+export const vertexWGSL = `struct Uniforms {
   modelMatrix : array<mat4x4f, 5>,
 }
 struct Camera {
@@ -49,7 +49,7 @@ fn main(
   return output;
 }`;
 
-export const fragmentWGSL = /* wgsl */ `@fragment
+export const fragmentWGSL = `@fragment
 fn main(
   @location(0) fragColor: vec4f
 ) -> @location(0) vec4f {
@@ -57,7 +57,7 @@ fn main(
 }
 `;
 
-export const vertexPrecisionErrorPassWGSL = /* wgsl */ `struct Uniforms {
+export const vertexPrecisionErrorPassWGSL = `struct Uniforms {
   modelMatrix : array<mat4x4f, 5>,
 }
 struct Camera {
@@ -84,7 +84,7 @@ fn main(
 }
 `;
 
-export const fragmentPrecisionErrorPassWGSL = /* wgsl */ `@group(1) @binding(0) var depthTexture: texture_depth_2d;
+export const fragmentPrecisionErrorPassWGSL = `@group(1) @binding(0) var depthTexture: texture_depth_2d;
 
 @fragment
 fn main(
@@ -97,7 +97,7 @@ fn main(
 }
 `;
 
-export const vertexDepthPrePassWGSL = /* wgsl */ `struct Uniforms {
+export const vertexDepthPrePassWGSL = `struct Uniforms {
   modelMatrix : array<mat4x4f, 5>,
 }
 struct Camera {

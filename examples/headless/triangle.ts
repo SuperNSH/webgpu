@@ -1,7 +1,3 @@
-// The reference's Triangle (apps/example/src/Triangle/HelloTriangle.tsx),
-// offscreen: the same calls through nsh-webgpu's classes, into a texture
-// of the preferred canvas format instead of the canvas, then read back.
-
 import "nsh-webgpu";
 
 export const triangleVertWGSL = `@vertex
@@ -24,13 +20,11 @@ fn main() -> @location(0) vec4f {
 
 export const SIZE = 64;
 
-/** The rendered pixels as RGBA rows, and the format they were drawn in. */
 export interface Rendered {
   format: GPUTextureFormat;
   rgba: Uint8Array;
 }
 
-/** Renders the triangle and reads it back. */
 export async function renderTriangle(): Promise<Rendered> {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) {
@@ -63,7 +57,6 @@ export async function renderTriangle(): Promise<Rendered> {
     },
   });
 
-  // The canvas's current texture, offscreen.
   const texture = device.createTexture({
     size: [SIZE, SIZE],
     format: presentationFormat,
@@ -88,7 +81,6 @@ export async function renderTriangle(): Promise<Rendered> {
   passEncoder.draw(3);
   passEncoder.end();
 
-  // Instead of context.present(): copy to a buffer and map it.
   const bytesPerRow = SIZE * 4;
   const readback = device.createBuffer({
     size: bytesPerRow * SIZE,
@@ -110,13 +102,11 @@ export async function renderTriangle(): Promise<Rendered> {
   return { format: presentationFormat, rgba: bytes };
 }
 
-/** The pixel at (x, y) as "r,g,b,a". */
 export function pixel(rgba: Uint8Array, x: number, y: number): string {
   const i = (y * SIZE + x) * 4;
   return Array.from(rgba.subarray(i, i + 4)).join(",");
 }
 
-/** How many pixels are opaque red. */
 export function redCount(rgba: Uint8Array): number {
   let n = 0;
   for (let i = 0; i < rgba.length; i += 4) {

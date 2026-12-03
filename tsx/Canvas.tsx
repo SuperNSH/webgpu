@@ -1,30 +1,3 @@
-// <Canvas>: a view the GPU draws into, react-native-webgpu's Canvas
-// (src/Canvas.tsx) on NSH (area: surfaces-apple; the other platforms'
-// views are surfaces-other's, behind the same native component).
-//
-// As in the reference: the canvas allocates a context id once, renders an
-// outer <View> with the app's props around the native view
-// `webgpu.canvas` (flex: 1) that gets the id, and, once mounted (the
-// view's first layout), hands its ref `getContextId`, `getNativeSurface`
-// and `getContext("webgpu")`, which makes a context whose canvas is the
-// view's layout size in points (set `canvas.width = canvas.clientWidth *
-// pixelRatio()` for a sharp image). On unmount the ref gets `null`, and
-// `getContext()` on the old ref throws, as the reference's does.
-// The native view attaches its surface under the id when it is made; a
-// context renders offscreen until then and shows its last frame when it
-// does. Unmounting retires the canvas (`destroyContext`), not its
-// contexts: as in the reference, a context object keeps its configuration
-// and renders offscreen once the view went, and its native state goes with
-// the last context object (collected) or the view, whichever is later.
-//
-// The seam for the other platforms (surfaces-other): every platform
-// registers `CANVAS_COMPONENT` and reads the props `nativeCanvasProps`
-// gives (the `android*` ones on Android, the `apple*` ones on Apple), as
-// the reference's `androidNativeProps` / `appleNativeProps` resolve them.
-// The web is the one branch: as the reference's web entry, the browser's
-// own WebGPU draws into a `<canvas>` in the view (`./surface/web`), with
-// the browser's context; no native module is called there.
-
 import {
   appInfo,
   cleanup,
@@ -46,91 +19,46 @@ import type { CanvasRef, NativeCanvas, RNCanvasContext } from "./types";
 
 export type { CanvasRef, NativeCanvas, RNCanvasContext } from "./types";
 
-/** The name every platform registers its canvas view under. */
 export const CANVAS_COMPONENT = "webgpu.canvas";
 
-/** The Android view a canvas draws into, see {@link AndroidCanvasProps}. */
 export type AndroidBackingView = "TextureView" | "SurfaceView" | "HardwareBufferView";
 
-/** The options of a canvas backed by a `TextureView`, the default. */
 export interface AndroidTextureViewProps {
-  /** A `TextureView`: composited like any other view. The default. */
   backingView?: "TextureView";
-  /** The canvas covers every pixel of its bounds. Defaults to false. */
   opaque?: boolean;
 }
 
-/** The options of a canvas backed by a `SurfaceView`. */
 export interface AndroidSurfaceViewProps {
-  /** A `SurfaceView`: its own compositor layer, the fastest path. */
   backingView: "SurfaceView";
-  /** The canvas covers every pixel of its bounds. Defaults to true. */
   opaque?: boolean;
-  /** Composite above every view of the window. Defaults to false. */
   zOrderOnTop?: boolean;
-  /** Composite above the other `SurfaceView`s. Defaults to false. */
   zOrderMediaOverlay?: boolean;
 }
 
-/** The options of a canvas backed by a `HardwareBufferView`. */
 export interface AndroidHardwareBufferViewProps {
-  /** A plain view drawing each frame's `AHardwareBuffer` (Android 10+). */
   backingView: "HardwareBufferView";
 }
 
-/** Android-only rendering options. Ignored on iOS, macOS and the desktops. */
 export type AndroidCanvasProps = AndroidTextureViewProps | AndroidSurfaceViewProps | AndroidHardwareBufferViewProps;
 
-/** `<Canvas>`'s props: a view's, the colorspace of its values, and the ref that gives the context. */
 export interface CanvasProps extends Omit<ViewProps, "ref" | "android"> {
-  /** Android-only rendering options, see {@link AndroidCanvasProps}. Ignored on Apple platforms. */
   android?: AndroidCanvasProps;
-  /**
-   * The primaries the canvas's values are in, as `colorSpace` in
-   * `context.configure()`: `"srgb"` (the default) or `"display-p3"`. On iOS
-   * and macOS the layer is tagged with it when the canvas mounts; a change
-   * on a mounted canvas is ignored, with a warning.
-   */
   colorSpace?: PredefinedColorSpace;
-  /** What happens to values above 1.0 on an `rgba16float` canvas; read when the canvas mounts, like `colorSpace`. */
   toneMapping?: GPUCanvasToneMapping;
-  /**
-   * react-native-wgpu's former prop (a `TextureView` on Android, which can
-   * be transparent). Kept for code written for it: on Android it asks for a
-   * `TextureView`; elsewhere transparency follows `alphaMode` in
-   * `configure()`.
-   */
   transparent?: boolean;
-  /**
-   * Receives the canvas's `CanvasRef` once it is mounted, and `null` when it
-   * unmounts: a callback, or an object whose `current` is set.
-   */
   ref?: CanvasRefProp;
 }
 
-/**
- * The native canvas view's props, as react-native-webgpu's
- * `WebGPUViewNativeComponent` exports them: a view's props, the context id
- * and the resolved `android` / `colorSpace` / `toneMapping` props.
- */
 export interface NativeProps extends Omit<ViewProps, "ref"> {
-  /** The canvas's context id. */
   contextId: number;
-  /** The `android` prop's backing view, resolved (see `nativeCanvasProps`). */
   androidBackingView?: AndroidBackingView;
-  /** Whether the Android view composites as opaque. */
   androidOpaque?: boolean;
-  /** A SurfaceView above every view of the window. */
   androidZOrderOnTop?: boolean;
-  /** A SurfaceView above the other SurfaceViews. */
   androidZOrderMediaOverlay?: boolean;
-  /** The layer is tagged Display P3 (iOS, macOS), read when the canvas mounts. */
   appleDisplayP3?: boolean;
-  /** The layer shows extended dynamic range (iOS, macOS), read when the canvas mounts. */
   appleExtendedDynamicRange?: boolean;
 }
 
-/** The props of the native view (`WebGPUViewNativeComponent` in the reference). */
 interface NativeCanvasProps {
   contextId: number;
   androidBackingView: AndroidBackingView;
@@ -179,10 +107,6 @@ const resolveOpaque = (android?: AndroidCanvasProps): boolean => {
   }
 };
 
-/**
- * The native view's props for a canvas mounted with these props, as the
- * reference's `androidNativeProps` and `appleNativeProps`.
- */
 export function nativeCanvasProps(
   contextId: number,
   props: { android?: AndroidCanvasProps; colorSpace?: PredefinedColorSpace; toneMapping?: GPUCanvasToneMapping },
@@ -206,7 +130,6 @@ const warnIgnoredChange = (prop: string, why: string) =>
     `Ignoring a change of ${prop} on a mounted canvas: ${why} Remount the canvas (give it a new key) to change it.`,
   );
 
-/** The reference's `__DEV__`: a development build (`nsh run`, `nsh test`, `nsh build` without `--release`). */
 const isDev = (): boolean => {
   try {
     return appInfo().development;
@@ -215,23 +138,15 @@ const isDev = (): boolean => {
   }
 };
 
-/** Android's API level (`Platform.Version` in the reference); 0 when unknown. */
 const androidApiLevel = (): number => Number(platform.version) || 0;
 
-/**
- * What `<Canvas ref>` takes: a variable (`ref={canvas}`, which NSH compiles
- * to an assignment), a function, or an object whose `current` is set. Each
- * gets the canvas once it is mounted and `null` when it unmounts.
- */
 export type CanvasRefProp = CanvasRef | null | ((canvas: CanvasRef | null) => void) | { current: CanvasRef | null };
 
-/** Hands `canvas` (or `null`) to the canvas's `ref` prop. */
 const setRef = (ref: CanvasRefProp | undefined, canvas: CanvasRef | null, own: CanvasRef) => {
   if (typeof ref === "function") ref(canvas);
   else if (ref && "current" in ref && (canvas !== null || ref.current === own)) ref.current = canvas;
 };
 
-/** The reference's mount-time and change warnings, in development only. */
 function useWarnings(own: {
   android?: AndroidCanvasProps;
   colorSpace?: PredefinedColorSpace;
@@ -256,8 +171,6 @@ function useWarnings(own: {
       if (os === "android") {
         const why = "the backing view is chosen when the canvas mounts.";
         if (resolveBackingView(prevAndroid) !== resolveBackingView(android)) warnIgnoredChange("android.backingView", why);
-        // Only a SurfaceView has a z-order of its own, which Android 11 and
-        // later changes in place.
         const zOrderAtMount = resolveBackingView(mountAndroid) === "SurfaceView" && androidApiLevel() < 30;
         const was = options(prevAndroid);
         const is = options(android);
@@ -272,24 +185,13 @@ function useWarnings(own: {
   });
 }
 
-/**
- * A view WebGPU draws into: `ref.getContext("webgpu")`. As in the
- * reference, the ref is set once the canvas is mounted (here: its view's
- * first layout, so `getContext()` sizes the canvas to a real layout), and
- * set to `null` when it unmounts; `getContext()` on an unmounted canvas
- * throws "[WebGPU] Cannot get context before mount". `children` are
- * accepted and not rendered, as the reference's own native view replaces
- * them.
- */
 export function Canvas(props: CanvasProps): JSX.Element {
   if (isWeb()) return WebCanvas(props);
-  // Native hands out the id: unique for the life of the process.
   const contextId = call(() => WgpuCanvasContext.allocateContextId());
   const [own, rest] = split(props, ["ref", "android", "colorSpace", "toneMapping", "transparent", "children"]);
   const mountAndroid = untracked(
     () => own.android ?? (own.transparent ? ({ backingView: "TextureView" } as AndroidCanvasProps) : undefined),
   );
-  // Read once: the view is made from these when the canvas mounts.
   const mount = untracked(() =>
     nativeCanvasProps(contextId, {
       android: mountAndroid,
@@ -303,12 +205,9 @@ export function Canvas(props: CanvasProps): JSX.Element {
   });
   useWarnings(own, contextId, mount, mountAndroid);
 
-  // The view's layout size in points: what getContext() sizes the canvas to.
   let layout = { width: 0, height: 0 };
   let mounted = false;
   let gone = false;
-  // Bumped when what getNativeSurface() reads may have changed (a layout,
-  // the surface attaching): what useSurface() follows.
   const version = signal(0);
   const size = () => {
     if (layout.width > 0 || layout.height > 0) return layout;
@@ -320,8 +219,6 @@ export function Canvas(props: CanvasProps): JSX.Element {
     getContextId: () => contextId,
     getNativeSurface: (): NativeCanvas => {
       const view = nativeSurface(contextId);
-      // Before the view reports its size (or where no platform view draws,
-      // headless), the layout's: the same size in points.
       const { width, height } = view.width > 0 || view.height > 0 ? view : layout;
       return {
         surface: BigInt(view.surface),
@@ -329,7 +226,6 @@ export function Canvas(props: CanvasProps): JSX.Element {
         height,
         clientWidth: width,
         clientHeight: height,
-        // No-ops, so web renderers (three.js) take it as an HTMLCanvasElement.
         addEventListener: () => {},
         removeEventListener: () => {},
         dispatchEvent: () => {},
@@ -350,8 +246,6 @@ export function Canvas(props: CanvasProps): JSX.Element {
   };
   Object.defineProperty(canvasRef, SURFACE_VERSION, { value: () => version(), enumerable: false });
 
-  // The view attaches its surface on the UI thread, which may land after the
-  // first layout: watch a few frames for it, so useSurface() sees it.
   let watch: number | null = null;
   const watchAttach = (frames: number) => {
     if (gone || frames <= 0 || typeof globalThis.requestAnimationFrame !== "function") return;
@@ -394,14 +288,6 @@ export function Canvas(props: CanvasProps): JSX.Element {
   );
 }
 
-/**
- * `<Canvas>` on the web, as the reference's web entry has it: the id from
- * the polyfill's counter, a `<canvas>` in the view, the browser's context
- * sized to the view's layout (CSS pixels × `devicePixelRatio`), and
- * `getNativeSurface()` with the DOM canvas's own event methods. The ref is
- * set once the `<canvas>` is in the page (after the first layout) and
- * cleared on unmount, as natively; nothing to destroy (the `<canvas>` goes with its view).
- */
 function WebCanvas(props: CanvasProps): JSX.Element {
   const contextId = allocateContextIdWeb();
   const [own, rest] = split(props, ["ref", "android", "colorSpace", "toneMapping", "transparent", "children"]);
@@ -428,8 +314,6 @@ function WebCanvas(props: CanvasProps): JSX.Element {
     mounted = false;
     setRef(untracked(() => own.ref), null, canvasRef);
   });
-  // The layout comes before the page has the view's element, so the ref waits
-  // for the `<canvas>`: `getContext()` in it has one to give a context of.
   const mount = () => {
     if (mounted) return;
     mounted = true;
@@ -441,7 +325,6 @@ function WebCanvas(props: CanvasProps): JSX.Element {
         style={{ flex: 1 }}
         onLayout={() => {
           if (gone) return;
-          // No page (headless): nothing to wait for.
           if (!hasPage()) mount();
           version.update((v) => v + 1);
         }}

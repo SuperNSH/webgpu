@@ -1,11 +1,3 @@
-//! `ExternalTexture.spec.ts`: an image through `createImageBitmap` and
-//! `copyExternalImageToTexture` (flipY true, omitted, false), sampled on a
-//! quad, against the reference's snapshots. The spec's fourth case imports
-//! a native video frame (react-native-webgpu's `NativeBuffer`, area (e)).
-//! `importExternalTexture` from a `GPUTexture` is checked in
-//! `src/api/external_texture.rs`'s unit tests, and bound in a bind group
-//! and sampled in a render below (`an_imported_texture_binds_and_renders`).
-
 use nsh_webgpu::{
     api::{
         bind_group::WgpuBindGroup, command_encoder::WgpuCommandEncoder, device::WgpuDevice,
@@ -40,7 +32,6 @@ const QUAD: &str = "struct OurVertexShaderOutput {
   return textureSample(ourTexture, ourSampler, fsInput.texcoord);
 }";
 
-/// The spec's scene with `source` (the `flipY` member, or none).
 fn render_f(flip_y: Value) -> Vec<u8> {
     let device = device();
     let canvas = Canvas::new(device);
@@ -141,8 +132,6 @@ fn importing_a_texture_needs_the_device_feature() {
     }
 }
 
-/// A full-canvas triangle whose fragment loads the external texture at its
-/// own pixel: the canvas shows the external texture's pixels as they are.
 const LOAD_EXTERNAL: &str = "@group(0) @binding(0) var frame: texture_external;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   var pos = array<vec2f, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
@@ -152,9 +141,6 @@ const LOAD_EXTERNAL: &str = "@group(0) @binding(0) var frame: texture_external;
   return textureLoad(frame, vec2u(p.xy));
 }";
 
-/// Renders the 4 x 4 `rgba` (RGBA8 rows) through an external texture
-/// imported with `options` merged into the descriptor; the canvas's RGBA,
-/// or `None` when the device cannot import one.
 fn render_external(rgba: &[u8], options: Value) -> Option<Vec<u8>> {
     let device = device();
     if !WgpuExternalTexture::supported(device).unwrap() {
@@ -212,7 +198,6 @@ fn render_external(rgba: &[u8], options: Value) -> Option<Vec<u8>> {
 
 #[test]
 fn an_imported_texture_binds_and_renders() {
-    // Each pixel its own color: x in red, y in green.
     let rgba: Vec<u8> = (0..16)
         .flat_map(|i: u8| [(i % 4) * 60, (i / 4) * 60, 200, 255])
         .collect();

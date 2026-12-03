@@ -1,10 +1,3 @@
-// apps/example/src/ComputeBoids/ComputeBoids.tsx, rewritten without
-// TypeGPU (an npm package NSH's bundler does not resolve): the same
-// simulation, layouts, presets, palette and controls, with the functions
-// TypeGPU compiles from TypeScript ("use gpu") written in WGSL by hand.
-// TypeGPU's `dispatchThreads(boidCount)` is a guarded 64-wide dispatch, and
-// `withColorAttachment({ view: ctx })` clears to transparent.
-
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Canvas } from "nsh-webgpu";
@@ -61,7 +54,7 @@ const boidCount = 1000;
 
 const WORKGROUP_SIZE = 64;
 
-const common = /* wgsl */ `
+const common = `
 struct PhysicsParams {
   separationDistance: f32,
   separationStrength: f32,
@@ -79,7 +72,7 @@ struct BoidData {
 const triangleSize = ${triangleSize};
 `;
 
-const simulateWGSL = /* wgsl */ `${common}
+const simulateWGSL = `${common}
 @group(0) @binding(0) var<uniform> params: PhysicsParams;
 @group(0) @binding(1) var<storage, read> currentBoids: array<BoidData>;
 @group(0) @binding(2) var<storage, read_write> nextBoids: array<BoidData>;
@@ -145,7 +138,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-const renderWGSL = /* wgsl */ `${common}
+const renderWGSL = `${common}
 @group(0) @binding(0) var<storage, read> boids: array<BoidData>;
 @group(1) @binding(0) var<uniform> colorPalette: vec3f;
 
@@ -211,7 +204,6 @@ const paramsData = (params: PhysicsParams) =>
   ]);
 
 export function ComputeBoids() {
-  // What the controls act on, once the scene has made it.
   let actions:
     | {
         randomize: () => void;
@@ -234,8 +226,6 @@ export function ComputeBoids() {
     });
     device.queue.writeBuffer(physicsParams, 0, paramsData(presets.default));
 
-    // Storing the state in two buffers, and swapping between which one is the input and which one is the output.
-    // Also known as "double-buffering"
     const boidBuffer = (label: string) =>
       device.createBuffer({
         label,
@@ -281,7 +271,6 @@ export function ComputeBoids() {
     const computeGroupA = computeGroup(boidsA, boidsB);
     const computeGroupB = computeGroup(boidsB, boidsA);
 
-    // Used to swap between A and B variants of resources
     let even = false;
 
     actions = {

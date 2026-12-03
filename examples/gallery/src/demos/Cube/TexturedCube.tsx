@@ -24,7 +24,6 @@ export const TexturedCube = () => {
         alphaMode: "premultiplied",
       });
 
-      // Create a vertex buffer from the cube data.
       const verticesBuffer = device.createBuffer({
         size: cubeVertexArray.byteLength,
         usage: GPUBufferUsage.VERTEX,
@@ -44,13 +43,11 @@ export const TexturedCube = () => {
               arrayStride: cubeVertexSize,
               attributes: [
                 {
-                  // position
                   shaderLocation: 0,
                   offset: cubePositionOffset,
                   format: "float32x4",
                 },
                 {
-                  // uv
                   shaderLocation: 1,
                   offset: cubeUVOffset,
                   format: "float32x2",
@@ -72,14 +69,9 @@ export const TexturedCube = () => {
         primitive: {
           topology: "triangle-list",
 
-          // Backface culling since the cube is solid piece of geometry.
-          // Faces pointing away from the camera will be occluded by faces
-          // pointing toward the camera.
           cullMode: "back",
         },
 
-        // Enable depth testing so that the fragment closest to the camera
-        // is rendered in front.
         depthStencil: {
           depthWriteEnabled: true,
           depthCompare: "less",
@@ -93,13 +85,12 @@ export const TexturedCube = () => {
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
 
-      const uniformBufferSize = 4 * 16; // 4x4 matrix
+      const uniformBufferSize = 4 * 16;
       const uniformBuffer = device.createBuffer({
         size: uniformBufferSize,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
 
-      // Fetch the image and upload it into a GPUTexture.
       let cubeTexture: GPUTexture;
       try {
         const asset = await fetchAsset(assets.di3D);
@@ -123,7 +114,6 @@ export const TexturedCube = () => {
         throw err;
       }
 
-      // Create a sampler with linear filtering for smooth interpolation.
       const sampler = device.createSampler({
         magFilter: "linear",
         minFilter: "linear",
@@ -153,7 +143,7 @@ export const TexturedCube = () => {
         // @ts-expect-error
         colorAttachments: [
           {
-            view: undefined, // Assigned later
+            view: undefined,
 
             clearValue: [0.5, 0.5, 0.5, 1.0],
             loadOp: "clear",

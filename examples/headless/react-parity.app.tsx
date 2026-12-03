@@ -1,7 +1,3 @@
-// The app react-parity.test.tsx opens (area: react-parity): one screen per
-// `host.params.scenario`, each using react-native-webgpu's React API as an
-// app would, and showing what it got as text for the test to read.
-
 import { ErrorBoundary, host, mount, signal, Text, View, type JSX } from "nsh";
 import {
   Canvas,
@@ -67,9 +63,8 @@ function ProviderScreen() {
   );
 }
 
-const SIZE = 50; // not a multiple of 64: rows are padded on readback
+const SIZE = 50;
 
-/** The reference's triangle into a GPUOffscreenCanvas, then getImageData(). */
 async function offscreenTriangle(): Promise<string> {
   const adapter = (await navigator.gpu.requestAdapter())!;
   const device = await adapter.requestDevice();
@@ -95,14 +90,12 @@ async function offscreenTriangle(): Promise<string> {
   device.queue.submit([encoder.finish()]);
   const image = await canvas.getImageData();
   const at = (x: number, y: number) => image.data.slice((y * SIZE + x) * 4, (y * SIZE + x) * 4 + 4).join(",");
-  // bgra8unorm: red is byte 2.
   const red = format === "bgra8unorm" ? 2 : 0;
   let reds = 0;
   for (let i = 0; i < SIZE * SIZE; i++) if (image.data[i * 4 + red] === 255) reds++;
   return `offscreen: ${image.format} ${image.width}x${image.height} bytes=${image.data.length} center=${at(25, 25)} corner=${at(0, 0)} red=${reds}`;
 }
 
-/** Draws each pixel of `frame` (a texture) at its own position: a full-canvas triangle loading it. */
 const COPY_WGSL = `
 @group(0) @binding(0) var frame: texture_2d<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -113,14 +106,6 @@ const COPY_WGSL = `
   return textureLoad(frame, vec2u(p.xy), 0);
 }`;
 
-/**
- * createTestVideoFrame's bgra8 bytes drawn into a GPUOffscreenCanvas, then
- * read back. The canvas's texture is RENDER_ATTACHMENT | COPY_SRC |
- * TEXTURE_BINDING whatever `configure()` asks (the reference's
- * Offscreen.ts), so, as on the reference, the frame reaches it by a render
- * pass, not by a copy (which would need COPY_DST): the frame goes into a
- * texture of its own, which a pass draws pixel for pixel.
- */
 async function offscreenFrame(): Promise<string> {
   const adapter = (await navigator.gpu.requestAdapter())!;
   const device = await adapter.requestDevice();
@@ -128,7 +113,6 @@ async function offscreenFrame(): Promise<string> {
   const context = canvas.getContext("webgpu")!;
   const format = navigator.gpu.getPreferredCanvasFormat();
   context.configure({ device, format });
-  // In memory in nsh-webgpu: its bytes are in plane(i).
   const frame = createTestVideoFrame(SIZE, 3) as NativeBuffer & { plane(index?: number): Uint8Array };
   const source = device.createTexture({
     size: [SIZE, 3],
@@ -158,7 +142,6 @@ async function offscreenFrame(): Promise<string> {
   pass.end();
   device.queue.submit([encoder.finish()]);
   const image = await canvas.getImageData();
-  // The frame is BGRA; an rgba8unorm canvas (Android's preferred) holds R and B swapped.
   const expected = frame.plane();
   const at = (i: number) => (format === "rgba8unorm" && i % 4 !== 1 && i % 4 !== 3 ? expected[i ^ 2] : expected[i]);
   const same = image.data.every((byte, i) => byte === at(i));

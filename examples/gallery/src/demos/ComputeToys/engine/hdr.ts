@@ -1,5 +1,4 @@
 /* eslint-disable prefer-destructuring */
-// HDR format loading from https://enkimute.github.io/hdrpng.js/
 
 export function loadHDR(data: Uint8Array): {
   rgbe: Uint8Array;
@@ -9,27 +8,22 @@ export function loadHDR(data: Uint8Array): {
   let header = "";
   let pos = 0;
 
-  // Read header
   while (!header.match(/\n\n[^\n]+\n/g)) {
     header += String.fromCharCode(data[pos++]);
   }
 
-  // Check format
   const [, format] = header.match(/FORMAT=(.*)$/m)!;
   if (format !== "32-bit_rle_rgbe") {
     console.warn("unknown format : " + format);
   }
 
-  // Parse resolution
   const rez = header.split(/\n/).reverse()[1].split(" ");
   const width = parseInt(rez[3], 10);
   const height = parseInt(rez[1], 10);
 
-  // Create image
   const img = new Uint8Array(width * height * 4);
   let ipos = 0;
 
-  // Read all scanlines
   for (let j = 0; j < height; j++) {
     const rgbe = data.slice(pos, (pos += 4));
     const scanline: number[] = [];

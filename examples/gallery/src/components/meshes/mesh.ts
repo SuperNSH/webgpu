@@ -1,6 +1,5 @@
 import { vec3, vec2 } from "../../lib/wgpu-matrix";
 
-// Defines what to pass to pipeline to render mesh
 export interface Renderable {
   vertexBuffer: GPUBuffer;
   indexBuffer: GPUBuffer;
@@ -14,19 +13,12 @@ export interface Mesh {
   vertexStride: number;
 }
 
-/**
- * @param {GPUDevice} device - A valid GPUDevice.
- * @param {Mesh} mesh - An indexed triangle-list mesh, containing its vertices, indices, and vertexStride (number of elements per vertex).
- * @param {boolean} storeVertices - A boolean flag indicating whether the vertexBuffer should be available to use as a storage buffer.
- * @returns {boolean} An object containing an array of bindGroups and the bindGroupLayout they implement.
- */
 export const createMeshRenderable = (
   device: GPUDevice,
   mesh: Mesh,
   storeVertices = false,
   storeIndices = false,
 ): Renderable => {
-  // Define buffer usage
   const vertexBufferUsage = storeVertices
     ? GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE
     : GPUBufferUsage.VERTEX;
@@ -34,7 +26,6 @@ export const createMeshRenderable = (
     ? GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE
     : GPUBufferUsage.INDEX;
 
-  // Create vertex and index buffers
   const vertexBuffer = device.createBuffer({
     size: mesh.vertices.byteLength,
     usage: vertexBufferUsage,
@@ -49,7 +40,6 @@ export const createMeshRenderable = (
     mappedAtCreation: true,
   });
 
-  // Determine whether index buffer is indices are in uint16 or uint32 format
   if (
     mesh.indices.byteLength ===
     mesh.indices.length * Uint16Array.BYTES_PER_ELEMENT

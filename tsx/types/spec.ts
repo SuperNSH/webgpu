@@ -1,7 +1,3 @@
-// The spec's interfaces (@webgpu/types' globals, ./webgpu.d.ts) under
-// names nsh-webgpu's classes do not shadow, for `implements` and
-// signatures: in `GPUBuffer.ts`, `GPUBuffer` is the class.
-
 export type SpecGPU = GPU;
 export type SpecGPUAdapter = GPUAdapter;
 export type SpecGPUAdapterInfo = GPUAdapterInfo;

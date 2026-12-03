@@ -1,5 +1,3 @@
-//! `GPUSampler`: `device.createSampler`.
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -10,29 +8,20 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A sampler in the registry.
 #[derive(Clone)]
 pub struct SamplerEntry {
-    /// The sampler.
     pub sampler: wgpu::Sampler,
-    /// Its device.
     pub device: Id,
-    /// Whether it is a comparison sampler (`compare` was given).
     pub comparison: bool,
-    /// `false` for the spec's invalid sampler (its descriptor failed
-    /// validation): a bind group using it is invalid too.
     pub valid: bool,
 }
 
 impl SamplerEntry {
-    /// Sampler `id`'s entry, for Rust callers (`None`: no such sampler).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<SamplerEntry>(id).ok()
     }
 }
 
-/// `GPUAddressMode`: the spec's three (wgpu's clamp-to-border and
-/// clamp-to-zero are native-only, so not accepted).
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum AddressMode {
@@ -52,7 +41,6 @@ impl AddressMode {
     }
 }
 
-/// `GPUSamplerDescriptor`, with the spec's defaults.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SamplerDescriptor {
@@ -66,7 +54,6 @@ struct SamplerDescriptor {
     lod_min_clamp: f32,
     lod_max_clamp: f32,
     compare: Option<wgpu::CompareFunction>,
-    /// `[Clamp] unsigned short`: clamped to 0..=65535 by TSX.
     max_anisotropy: u16,
 }
 
@@ -88,9 +75,6 @@ impl Default for SamplerDescriptor {
     }
 }
 
-/// What the spec's "validating GPUSamplerDescriptor" finds wrong with
-/// `desc`, if anything (wgpu checks some of it, not all, and not with the
-/// spec's rules for `maxAnisotropy`).
 fn invalid(desc: &SamplerDescriptor) -> Option<String> {
     if desc.lod_min_clamp < 0.0 || desc.lod_max_clamp < desc.lod_min_clamp {
         return Some(format!(
@@ -114,15 +98,11 @@ fn invalid(desc: &SamplerDescriptor) -> Option<String> {
     None
 }
 
-/// The native half of `GPUSampler`.
 #[module]
 pub struct WgpuSampler;
 
 #[module]
 impl WgpuSampler {
-    /// `device.createSampler(descriptor)`: the sampler's id. An invalid
-    /// descriptor is a validation error and an invalid sampler, as in the
-    /// spec.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
@@ -131,8 +111,6 @@ impl WgpuSampler {
             if let Some(message) = &problem {
                 entry.report(GpuErrorKind::Validation, message.clone());
             }
-            // The spec clamps maxAnisotropy to what the platform has; wgpu
-            // clamps to 16.
             let anisotropy = if problem.is_some() {
                 1
             } else {

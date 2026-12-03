@@ -1,12 +1,3 @@
-// The reference's Triangle (apps/example/src/Triangle/HelloTriangle.tsx) and
-// Cube (apps/example/src/Cube/Cube.tsx), drawn into a <Canvas> context.
-//
-// The Cube is the reference's when the device has vertex buffers and bind
-// groups (`setVertexBuffer`, `setBindGroup`); where they are not built yet
-// (they throw ERR_WEBGPU_UNSUPPORTED), it draws the same cube, the same
-// colors and the same rotation with its vertices and matrix in WGSL and the
-// time passed as the first instance index.
-
 import { cancelAnimationFrame, type RNCanvasContext, requestAnimationFrame } from "nsh-webgpu";
 
 export const triangleVertWGSL = `@vertex
@@ -27,7 +18,6 @@ fn main() -> @location(0) vec4f {
   return vec4(1.0, 0.0, 0.0, 1.0);
 }`;
 
-/** HelloTriangle: one frame, presented. */
 export function drawTriangle(
   device: GPUDevice,
   context: RNCanvasContext,
@@ -59,15 +49,10 @@ export function drawTriangle(
   context.present();
 }
 
-/**
- * Called with a frame's encoder and canvas texture before it is submitted
- * (the evidence capture, capture.ts); the canvas then has COPY_SRC.
- */
 export type Tap = (encoder: GPUCommandEncoder, texture: GPUTexture) => void;
 
 const usage = (tap: unknown) => GPUTextureUsage.RENDER_ATTACHMENT | (tap ? GPUTextureUsage.COPY_SRC : 0);
 
-// The reference's cube (components/cube.ts): position, color, uv.
 // prettier-ignore
 export const cubeVertexArray = new Float32Array([
   1, -1, 1, 1,   1, 0, 1, 1,  0, 1,
@@ -146,7 +131,6 @@ fn main(
   return fragPosition;
 }`;
 
-// Column-major 4x4 matrices, as wgpu-matrix's.
 type Mat4 = Float32Array;
 
 function perspective(fovy: number, aspect: number, near: number, far: number): Mat4 {
@@ -173,7 +157,6 @@ function multiply(a: Mat4, b: Mat4): Mat4 {
   return out;
 }
 
-/** translate(0, 0, -4) · rotate(axis, 1 rad), the reference's view matrix. */
 function viewMatrix(axis: [number, number, number]): Mat4 {
   const len = Math.hypot(...axis);
   const [x, y, z] = axis.map((v) => v / len);
@@ -196,7 +179,6 @@ function transformation(projection: Mat4, now: number): Mat4 {
   return multiply(projection, viewMatrix([Math.sin(now), Math.cos(now), 0]));
 }
 
-/** The cube in WGSL alone: vertices from the array, the matrix from the time in `instance_index` (milliseconds). */
 const selfContainedCubeWGSL = (aspect: number) => `
 const VERTICES = array<f32, ${cubeVertexArray.length}>(${Array.from(cubeVertexArray, (v) => v.toFixed(1)).join(", ")});
 
@@ -244,16 +226,11 @@ fn main(@builtin(vertex_index) index : u32, @builtin(instance_index) ms : u32) -
   return output;
 }`;
 
-/** What a running scene reports. */
 export interface CubeStatus {
   path: "reference" | "self-contained";
   frames: number;
 }
 
-/**
- * The reference's Cube: a render loop on requestAnimationFrame, presenting
- * each frame. Returns a function that stops it.
- */
 export function runCube(
   device: GPUDevice,
   context: RNCanvasContext,
@@ -313,8 +290,6 @@ export function runCube(
       entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
     });
     const projection = perspective((2 * Math.PI) / 5, aspect, 1, 100);
-    // Probe the pass methods once: they throw ERR_WEBGPU_UNSUPPORTED where
-    // they are not built.
     const probe = device.createCommandEncoder();
     const pass = probe.beginRenderPass({
       colorAttachments: [{ view: depthlessView(device, format), loadOp: "clear", storeOp: "store" }],
@@ -382,7 +357,6 @@ export function runCube(
   return () => cancelAnimationFrame(handle);
 }
 
-/** A 1×1 color target for the probe pass. */
 function depthlessView(device: GPUDevice, format: GPUTextureFormat): GPUTextureView {
   return device
     .createTexture({ size: [1, 1], format, usage: GPUTextureUsage.RENDER_ATTACHMENT })

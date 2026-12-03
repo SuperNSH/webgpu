@@ -1,7 +1,3 @@
-// The part of the npm package async-mutex the engine uses (`acquire()`
-// resolving to a release function, `isLocked()`): NSH's bundler resolves no
-// npm packages.
-
 export class Mutex {
   #locked = false;
   #waiting: (() => void)[] = [];

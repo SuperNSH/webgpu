@@ -1,6 +1,3 @@
-// GPUBindGroupLayout: createBindGroupLayout (pipelines' getBindGroupLayout
-// makes them too).
-
 import { call, WgpuBindGroupLayout } from "../internal/native";
 import { HANDLE, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -8,9 +5,7 @@ import type { SpecGPUBindGroupLayout } from "../types/spec";
 import { enforceRange, U32_MAX, U64_MAX, withIntegers } from "./GPUBuffer";
 import type { GPUDevice } from "./GPUDevice";
 
-/** The shape of a bind group. */
 export class GPUBindGroupLayout extends ObjectBase implements SpecGPUBindGroupLayout {
-  /** The class name (react-native-webgpu's `__brand`). */
   get __brand(): "GPUBindGroupLayout" {
     return "GPUBindGroupLayout";
   }
@@ -20,7 +15,6 @@ export class GPUBindGroupLayout extends ObjectBase implements SpecGPUBindGroupLa
   }
 }
 
-/** `device.createBindGroupLayout(descriptor)`. */
 export function createBindGroupLayout(device: GPUDevice, descriptor: GPUBindGroupLayoutDescriptor): GPUBindGroupLayout {
   if (descriptor === undefined || descriptor === null) {
     throw new TypeError("createBindGroupLayout: a descriptor is required");

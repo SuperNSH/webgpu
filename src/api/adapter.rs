@@ -1,5 +1,3 @@
-//! `GPUAdapter`: its info, features and limits, and `requestDevice`.
-
 use std::collections::BTreeMap;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -15,21 +13,15 @@ use crate::{
     registry::{self, Id},
 };
 
-/// An adapter in the registry.
 #[derive(Clone)]
 pub struct AdapterEntry {
-    /// The adapter.
     pub adapter: wgpu::Adapter,
-    /// Whether `forceFallbackAdapter` asked for it.
     pub fallback: bool,
 }
 
-/// Whether an adapter gave its device: the spec's "consumed" state, a
-/// second `requestDevice` rejects. Kept apart from the cloneable entry.
 static CONSUMED: std::sync::Mutex<std::collections::BTreeSet<Id>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// `GPUDeviceDescriptor`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceDescriptor {
@@ -41,7 +33,6 @@ struct DeviceDescriptor {
     required_limits: BTreeMap<String, f64>,
 }
 
-/// The spec's vendor name of PCI vendor `id` (`""` when unknown).
 fn vendor_name(info: &wgpu::AdapterInfo) -> String {
     let by_id = match info.vendor {
         0x106b => "apple",
@@ -61,21 +52,15 @@ fn vendor_name(info: &wgpu::AdapterInfo) -> String {
     if !by_id.is_empty() {
         return by_id.into();
     }
-    // Metal reports no PCI id; its adapters name the maker.
     if info.backend == wgpu::Backend::Metal && info.name.starts_with("Apple") {
         return "apple".into();
     }
     String::new()
 }
 
-/// The native half of `GPUAdapter`.
 #[module]
 pub struct WgpuAdapter;
 
-/// Memory blocks that start small and grow, as Dawn's do. wgpu's default
-/// takes 256 MB of device memory and 64 MB of host memory at a device's
-/// first allocation (every device's zero buffer) on DX12 and Vulkan: some
-/// thirty devices on a software adapter are a machine's whole memory.
 fn memory_hints() -> wgpu::MemoryHints {
     const MIB: u64 = 1 << 20;
     wgpu::MemoryHints::Manual {
@@ -85,8 +70,6 @@ fn memory_hints() -> wgpu::MemoryHints {
 
 #[module]
 impl WgpuAdapter {
-    /// `adapter.info`: `{ vendor, architecture, device, description,
-    /// subgroupMinSize, subgroupMaxSize, isFallbackAdapter }`.
     pub fn info(adapter: u32) -> Result<JsonValue, String> {
         guard(|| {
             let entry = registry::get::<AdapterEntry>(adapter)?;
@@ -103,7 +86,6 @@ impl WgpuAdapter {
         })
     }
 
-    /// `adapter.features`: the WebGPU names of the features it has.
     pub fn features(adapter: u32) -> Result<Vec<String>, String> {
         guard(|| {
             Ok(features::names(
@@ -112,7 +94,6 @@ impl WgpuAdapter {
         })
     }
 
-    /// `adapter.limits`: the spec's limits, by name.
     pub fn limits(adapter: u32) -> Result<JsonValue, String> {
         guard(|| {
             let limits = registry::get::<AdapterEntry>(adapter)?.adapter.limits();
@@ -120,10 +101,6 @@ impl WgpuAdapter {
         })
     }
 
-    /// `adapter.requestDevice(descriptor)`: the device's id (its queue is
-    /// the device's). Rejects with a `TypeError` for a feature the adapter
-    /// lacks, an `OperationError` for a limit it cannot give or a second
-    /// request.
     pub async fn request_device(adapter: u32, descriptor: JsonValue) -> Result<u32, String> {
         let entry = registry::get::<AdapterEntry>(adapter).map_err(String::from)?;
         let desc: DeviceDescriptor =
@@ -137,11 +114,6 @@ impl WgpuAdapter {
             ))
             .into());
         }
-        // The spec's defaults, raised where asked; wgpu checks them against
-        // the adapter's.
-        // An adapter below the spec's defaults (the iOS simulator's
-        // maxInterStageShaderVariables is 15) gives what it has rather than
-        // no device at all.
         let base = wgpu::Limits::default().or_worse_values_from(&entry.adapter.limits());
         let required_limits = limits::apply(base, &desc.required_limits).map_err(String::from)?;
         if !CONSUMED
@@ -157,8 +129,6 @@ impl WgpuAdapter {
         let label = desc.label;
         let adapter_handle = entry.adapter.clone();
         let adapter_kept = entry.adapter.clone();
-        // Not a WebGPU feature name: wgpu's external textures back the spec's
-        // `externalTexture` binding, so take them whenever the adapter has them.
         let required_features =
             required_features | (adapter_handle.features() & wgpu::Features::EXTERNAL_TEXTURE);
         let (device, queue) = blocking(move || {

@@ -1,11 +1,3 @@
-// The web canvas (tsx/surface/web.tsx) in a browser: a
-// `<canvas>` inside an NSH view, drawn with the browser's own WebGPU, as
-// react-native-webgpu's web entry does. The reference's Triangle, plus a
-// clear color that cycles, through `getContext("webgpu")` and `present()`.
-//
-// TSX only (no Rust), so it runs on the stock web runtime: the wasm build
-// of nsh-webgpu's crate is not involved (docs/parity/surfaces-other.md).
-
 /// <reference path="../../tsx/types/webgpu.d.ts" />
 /// <reference path="../../tsx/types/dom.d.ts" />
 

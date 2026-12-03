@@ -1,26 +1,3 @@
-//! Windows: the canvas is a DirectComposition visual (`NativeComponent::visual`)
-//! showing a composition surface handle that the `wgpu::Surface` presents to
-//! (`SurfaceTargetUnsafe::SurfaceHandle`, DX12). NSH stacks the visual in
-//! order with what it draws, so a canvas can be transparent
-//! (`alphaMode: "premultiplied"`) and NSH draws over it.
-//!
-//! The handle, not `SurfaceTargetUnsafe::CompositionVisual`: the visual's
-//! content is set once, on the UI thread, and a swap chain made later on
-//! the JS thread shows in it without a commit of its own. A visual shows
-//! its content 1:1, so it is scaled from the drawing buffer's size to the
-//! view's ([`buffer_size`]).
-//!
-//! Without a DX12 adapter (or with `WGPU_BACKEND` set) the canvas is a child
-//! window of its own (`NativeComponent::window`) whose `HWND` becomes the
-//! surface (Vulkan, GL): opaque, and above whatever NSH draws over it. Its
-//! `WM_NCHITTEST` answers `HTTRANSPARENT`, so presses over it reach NSH's
-//! window and the `<Canvas>`'s own handlers, as they do over a visual.
-//!
-//! The view's props: `contextId` (the canvas context's id, set once). The
-//! surface is attached ([`super::views::attach`]) when the context id and,
-//! for a visual, its first placement arrive, resized with it and detached
-//! when the component goes.
-
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -60,14 +37,10 @@ use windows_numerics::Matrix3x2;
 use super::views;
 use crate::api::canvas_context;
 
-/// The name `<Canvas>` makes its view with (`nativeComponent("webgpu.canvas")`).
 pub const COMPONENT: &str = "webgpu.canvas";
 
-/// `dcomp.h`'s (not in the `windows` crate): read and write.
 const COMPOSITIONOBJECT_ALL_ACCESS: u32 = 0x3;
 
-/// No context yet: the window's user data until `contextId` arrives
-/// (context ids start at 1).
 const NO_CONTEXT: u32 = 0;
 
 #[native_components(windows)]
@@ -80,12 +53,8 @@ fn components(components: &Components) {
     );
 }
 
-/// How many canvases attached a surface (diagnostics, tests).
 static ATTACHED: AtomicU32 = AtomicU32::new(0);
 
-/// The visuals a canvas is composed with: the clip and opacity of its
-/// ancestors (`outer`), its place and corners (`inner`), its frames scaled
-/// to the view (`content`).
 #[derive(Clone)]
 struct Visuals {
     device: IDCompositionDesktopDevice,
@@ -93,7 +62,6 @@ struct Visuals {
     inner: IDCompositionVisual2,
     corners: IDCompositionRectangleClip,
     content: IDCompositionVisual2,
-    /// What the surface presents to.
     handle: HANDLE,
 }
 
@@ -130,7 +98,6 @@ impl Visuals {
         }
     }
 
-    /// Puts the canvas at `at` (NSH commits the window's composition after).
     fn place(&self, at: &Placement) {
         let c = &self.corners;
         let [tl, tr, br, bl] = at.radii;
@@ -156,7 +123,6 @@ impl Visuals {
         }
     }
 
-    /// Scales a `buffer` pixels' frame to a `view` pixels' view.
     fn scale(&self, view: (u32, u32), buffer: (u32, u32)) {
         let matrix = Matrix3x2 {
             M11: view.0 as f32 / buffer.0.max(1) as f32,
@@ -171,8 +137,6 @@ impl Visuals {
     }
 }
 
-/// A composed canvas on screen, by context id: what the JS thread scales
-/// when the drawing buffer's size changes.
 struct Composed {
     visuals: Visuals,
     view: (u32, u32),
@@ -180,8 +144,6 @@ struct Composed {
 }
 
 // SAFETY: DirectComposition's device and visuals are free-threaded ("Basic
-// concepts": its interfaces take calls from any thread); the handle is a
-// number.
 unsafe impl Send for Composed {}
 
 static COMPOSED: Mutex<BTreeMap<u32, Composed>> = Mutex::new(BTreeMap::new());
@@ -190,8 +152,6 @@ fn composed() -> MutexGuard<'static, BTreeMap<u32, Composed>> {
     COMPOSED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The drawing buffer of context `context_id` is now `width` × `height`
-/// (on the thread that configured it): a composed canvas scales to its view.
 pub fn buffer_size(context_id: u32, width: u32, height: u32) {
     let mut all = composed();
     let Some(canvas) = all.get_mut(&context_id) else {
@@ -204,15 +164,10 @@ pub fn buffer_size(context_id: u32, width: u32, height: u32) {
     }
 }
 
-/// A surface handle (as a number) whose canvas went, and the surface that
-/// may still be in a frame on the JS thread.
 type Closing = (isize, Weak<wgpu::Surface<'static>>);
 
-/// Handles to close once their surface went: wgpu needs a handle for as long
-/// as its surface lives.
 static CLOSING: Mutex<Vec<Closing>> = Mutex::new(Vec::new());
 
-/// Closes the handles whose surface went, after adding `more`.
 fn close_handles(more: Option<Closing>) {
     let mut closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
     closing.extend(more);
@@ -226,11 +181,8 @@ fn close_handles(more: Option<Closing>) {
     });
 }
 
-/// The canvas view: its visuals or its window, and the context id it
-/// presents for.
 struct Canvas {
     hwnd: Option<HWND>,
-    /// Whether it is a visual (decided when made), and it once NSH asked.
     composed: bool,
     visuals: Option<Visuals>,
     placed: Option<(u32, u32)>,
@@ -257,8 +209,6 @@ impl Canvas {
         }
     }
 
-    /// Makes and attaches the surface of a composed canvas once it has its
-    /// context, visuals and place; does nothing when it did.
     fn attach_visual(&mut self) {
         let context_id = self.context_id.get();
         let (Some(visuals), Some(size)) = (&self.visuals, self.placed) else {
@@ -294,13 +244,11 @@ impl Canvas {
         }
     }
 
-    /// The canvas of `context_id` goes: its context detaches.
     fn detach(&mut self, context_id: u32) {
         canvas_context::view_gone(context_id);
         composed().remove(&context_id);
     }
 
-    /// Makes and attaches the surface for `context_id` on the window.
     fn attach(&self, context_id: u32) {
         let Some(hwnd) = self.hwnd else {
             return;
@@ -313,9 +261,6 @@ impl Canvas {
         let instance = unsafe { GetModuleHandleW(None) }.ok();
         window.hinstance = instance.and_then(|h| NonZeroIsize::new(h.0 as isize));
         // SAFETY: the window lives until `Drop`, which detaches the surface
-        // first (the context's own clones of the `Arc` may outlive that by
-        // a frame: presenting to a destroyed window fails with a surface
-        // error, it does not crash).
         let surface = unsafe {
             crate::instance::instance().create_surface_unsafe(
                 wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -426,7 +371,6 @@ impl Drop for Canvas {
         close_handles(visuals.map(|v| (v.handle.0 as isize, std::mem::take(&mut self.surface))));
         if let Some(hwnd) = self.hwnd.take() {
             // SAFETY: our window, on the thread that made it (the UI thread
-            // components live on).
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -434,8 +378,6 @@ impl Drop for Canvas {
     }
 }
 
-/// Tells the canvas context the visual, its size in points (pixels at the
-/// system's DPI over 96: a visual has no window to ask) and that scale.
 fn report_visual(visuals: &Visuals, context_id: u32, size: (u32, u32)) {
     // SAFETY: a plain call.
     let scale = f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0;
@@ -448,7 +390,6 @@ fn report_visual(visuals: &Visuals, context_id: u32, size: (u32, u32)) {
     );
 }
 
-/// The window's client size in pixels (at least 1 × 1).
 fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut rect = RECT::default();
     // SAFETY: a plain call on a live window.
@@ -459,8 +400,6 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
-/// Tells the canvas context the window's handle, its size in points
-/// (pixels at the window's DPI over 96) and that scale (`getNativeSurface()`).
 fn report_native(hwnd: HWND, context_id: u32, width: u32, height: u32) {
     // SAFETY: a plain call on our live window.
     let dpi = unsafe { GetDpiForWindow(hwnd) };
@@ -474,9 +413,6 @@ fn report_native(hwnd: HWND, context_id: u32, width: u32, height: u32) {
     );
 }
 
-/// The canvas window's procedure: size changes go to [`views::resize`],
-/// hit tests fall through to NSH's window, and nothing is erased (the GPU
-/// draws every pixel).
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -502,8 +438,6 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// A hidden popup window of the canvas class (NSH re-styles it as a child
-/// and parents it).
 fn make_window() -> Option<HWND> {
     static REGISTER: Once = Once::new();
     let class = w!("NshWebGpuCanvas");

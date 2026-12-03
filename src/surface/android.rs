@@ -1,32 +1,3 @@
-//! Android: the canvas is a `FrameLayout` holding a `TextureView` (the
-//! default) or a `SurfaceView`, as react-native-webgpu's `WebGPUView`
-//! does; its `Surface`'s `ANativeWindow` becomes the `wgpu::Surface`
-//! (`SurfaceTargetUnsafe::RawHandle`, Android NDK), for Vulkan or GLES.
-//!
-//! An nshm ships no Java (the CLI builds only NSH's own classes), so the
-//! view cannot implement `SurfaceHolder.Callback` or
-//! `TextureView.SurfaceTextureListener`. Instead it follows its surface
-//! on the UI thread's `AChoreographer` (an NDK C callback each vsync while
-//! the component lives): when the surface becomes valid it makes and
-//! attaches the `wgpu::Surface` ([`super::views::attach`]), when the view's
-//! size changes it reports it ([`super::views::resize`]), when the surface
-//! goes it detaches it. Each check is a few JNI calls per frame. The
-//! difference from the callbacks: a surface destroyed by the system is
-//! detached on the next vsync rather than before `surfaceDestroyed`
-//! returns, so a present racing it fails with a surface error (the
-//! `ANativeWindow` stays referenced by the swapchain; nothing is freed
-//! under it).
-//!
-//! Props, the reference's resolved `android` props (`Canvas.tsx`
-//! `androidNativeProps`): `contextId`, `androidBackingView`
-//! (`"TextureView"` default, `"SurfaceView"`; `"HardwareBufferView"` falls
-//! back to a TextureView with a warning: it needs the reference's Java
-//! `HardwareRenderer` path), `androidOpaque`, `androidZOrderOnTop`,
-//! `androidZOrderMediaOverlay` (SurfaceView only). The backing view is
-//! made on the first vsync after the props arrive and is fixed from then
-//! on, as in the reference (a later change is logged and ignored); opacity
-//! and z-order apply live.
-
 use std::{cell::RefCell, ffi::c_void, ptr::NonNull, rc::Rc};
 
 use nsh::{
@@ -42,16 +13,11 @@ use nsh_core::{JsonValue, prelude::*};
 use super::views;
 use crate::api::canvas_context;
 
-/// The name `<Canvas>` makes its view with (`nativeComponent("webgpu.canvas")`).
 pub const COMPONENT: &str = "webgpu.canvas";
 
-/// `android.graphics.PixelFormat.OPAQUE` / `TRANSLUCENT`.
 const PIXEL_FORMAT_OPAQUE: i32 = -1;
 const PIXEL_FORMAT_TRANSLUCENT: i32 = -3;
-/// `ViewGroup.LayoutParams.MATCH_PARENT`.
 const MATCH_PARENT: i32 = -1;
-/// `Build.VERSION_CODES.Q`: TextureView's opaque flag misrenders there
-/// (the reference's `WebGPUTextureView.setOpaque`).
 const ANDROID_Q: i32 = 29;
 
 #[allow(non_camel_case_types)]
@@ -74,7 +40,6 @@ fn components(components: &Components) {
     components.register(
         COMPONENT,
         Rc::new(|context: ComponentContext| -> Box<dyn NativeComponent> {
-            // A panic here is caught by NSH, which shows an empty view.
             Box::new(
                 Canvas::new(context)
                     .unwrap_or_else(|err| panic!("webgpu.canvas: cannot make the view: {err}")),
@@ -83,45 +48,34 @@ fn components(components: &Components) {
     );
 }
 
-/// The backing view kinds (`AndroidBackingView`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backing {
     TextureView,
     SurfaceView,
 }
 
-/// What the props asked for, and what the view has made of them. UI
-/// thread only (the component and its vsync callback).
 struct State {
     alive: bool,
     android_context: GlobalRef,
     container: GlobalRef,
     context_id: u32,
-    /// The requested kind (`androidBackingView`), once the props came.
     requested: Option<Backing>,
     opaque: Option<bool>,
     z_on_top: bool,
     z_media_overlay: bool,
-    /// The backing view, once made.
     child: Option<(Backing, GlobalRef)>,
-    /// TextureView: the `SurfaceTexture` the current `Surface` was made
-    /// from, and that `Surface` (ours to release).
     texture: Option<(GlobalRef, GlobalRef)>,
-    /// The window the attached surface was made from (one reference ours).
     window: Option<NonNull<c_void>>,
-    /// The context id and size attached under.
     attached: Option<(u32, u32, u32)>,
 }
 
 impl State {
-    /// Detaches the surface and lets the window and our `Surface` go.
     fn detach(&mut self, env: &mut JNIEnv<'_>) {
         if let Some((id, _, _)) = self.attached.take() {
             canvas_context::view_gone(id);
         }
         if let Some(window) = self.window.take() {
             // SAFETY: the reference `ANativeWindow_fromSurface` gave us; the
-            // swapchain made from it holds its own.
             unsafe { ANativeWindow_release(window.as_ptr()) };
         }
         if let Some((_, surface)) = self.texture.take() {
@@ -130,7 +84,6 @@ impl State {
     }
 }
 
-/// The canvas view.
 struct Canvas {
     container: GlobalRef,
     state: Rc<RefCell<State>>,
@@ -162,8 +115,6 @@ impl Canvas {
             attached: None,
         }));
         // SAFETY: on the UI thread, which has the looper the choreographer
-        // needs; the callback's data is an `Rc` it owns until `alive` is
-        // false.
         unsafe {
             let choreographer = AChoreographer_getInstance();
             if !choreographer.is_null() {
@@ -196,7 +147,6 @@ impl NativeComponent for Canvas {
                     .unwrap_or(0);
                 if id != state.context_id {
                     state.context_id = id;
-                    // Re-attached under the new id on the next vsync.
                     state.detach(env);
                 }
             }
@@ -245,8 +195,6 @@ impl NativeComponent for Canvas {
     }
 }
 
-/// Whether the canvas composites as opaque (the reference's
-/// `resolveOpaque`, for a prop that did not come).
 fn opaque(state: &State, kind: Backing) -> bool {
     state.opaque.unwrap_or(kind == Backing::SurfaceView)
 }
@@ -329,13 +277,10 @@ fn clear_exception(env: &mut JNIEnv<'_>) {
     }
 }
 
-/// The vsync callback: follows the surface, then asks for the next vsync
-/// while the component lives.
 unsafe extern "C" fn on_frame(_frame_time_nanos: i64, data: *mut c_void) {
     // SAFETY: `data` is the `Rc` `Canvas::new` (or the last frame) gave up.
     let state = unsafe { Rc::from_raw(data as *const RefCell<State>) };
     if !state.borrow().alive {
-        // Dropping the last `Rc` the callback held.
         return;
     }
     let result = nsh::with_env(|env| {
@@ -359,8 +304,6 @@ unsafe extern "C" fn on_frame(_frame_time_nanos: i64, data: *mut c_void) {
     }
 }
 
-/// One vsync's check: makes the backing view once the props came, then
-/// attaches, resizes or detaches the surface as the view's has changed.
 fn follow(env: &mut JNIEnv<'_>, state: &mut State) {
     if state.context_id == 0 {
         return;
@@ -428,8 +371,6 @@ fn follow(env: &mut JNIEnv<'_>, state: &mut State) {
     }
 }
 
-/// Tells the canvas context the window's pointer, the view's size in dp
-/// and its density (`getNativeSurface()`).
 fn report_native(env: &mut JNIEnv<'_>, state: &State, view: &GlobalRef, width: u32, height: u32) {
     let density = (|| -> nsh::jni::errors::Result<f32> {
         let resources = env
@@ -464,7 +405,6 @@ fn report_native(env: &mut JNIEnv<'_>, state: &State, view: &GlobalRef, width: u
     );
 }
 
-/// The backing view, added to the container at its size.
 fn make_child(
     env: &mut JNIEnv<'_>,
     state: &State,
@@ -492,10 +432,6 @@ fn make_child(
     env.new_global_ref(view)
 }
 
-/// The view's valid `Surface`, if it has one now. A TextureView's is made
-/// from its `SurfaceTexture` (once per texture, kept in `state.texture`).
-/// A SurfaceView's that turned valid after being invalid is a new window:
-/// the old attachment goes first.
 fn current_surface(
     env: &mut JNIEnv<'_>,
     state: &mut State,
@@ -535,7 +471,6 @@ fn current_surface(
             {
                 return Ok(Some(surface.clone()));
             }
-            // A new SurfaceTexture: the old window is gone with the old one.
             state.detach(env);
             let surface = env.new_object(
                 "android/view/Surface",
@@ -549,7 +484,6 @@ fn current_surface(
     }
 }
 
-/// Makes the `wgpu::Surface` from `surface`'s window and attaches it.
 fn attach(env: &mut JNIEnv<'_>, state: &mut State, surface: &JObject<'_>, width: u32, height: u32) {
     // SAFETY: a live `Surface`; the window comes with a reference of ours.
     let window = unsafe { ANativeWindow_fromSurface(env.get_raw(), surface.as_raw()) };
@@ -558,8 +492,6 @@ fn attach(env: &mut JNIEnv<'_>, state: &mut State, surface: &JObject<'_>, width:
     };
     let handle = wgpu::rwh::AndroidNdkWindowHandle::new(window);
     // SAFETY: the window lives while we hold our reference, which `detach`
-    // lets go only after the surface is detached (the swapchain holds its
-    // own reference past that).
     let made = unsafe {
         crate::instance::instance().create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Android(
@@ -571,8 +503,6 @@ fn attach(env: &mut JNIEnv<'_>, state: &mut State, surface: &JObject<'_>, width:
     match made {
         Ok(made) => {
             let old = state.window.replace(window);
-            // The new surface replaces the one on the old window first
-            // (`views::attach` drops it), then the old window goes.
             views::attach(state.context_id, made, width, height);
             state.attached = Some((state.context_id, width, height));
             if let Some(old) = old {

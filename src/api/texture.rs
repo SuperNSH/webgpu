@@ -1,6 +1,3 @@
-//! `GPUTexture`: `device.createTexture`, `destroy()`. Its views are
-//! `texture_view.rs`'s.
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -11,9 +8,6 @@ use crate::{
     registry::{self, Id},
 };
 
-/// `format` if the spec names it (`GPUTextureFormat`); a `TypeError` (the
-/// WebIDL enum check) for the formats wgpu reads but WebGPU does not have:
-/// `r64uint`, `nv12`, `p010` and the ASTC HDR formats.
 pub(crate) fn spec_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFormat, NativeError> {
     use wgpu::{AstcChannel, TextureFormat as F};
     match format {
@@ -30,21 +24,15 @@ pub(crate) fn spec_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFo
     }
 }
 
-/// The usage bits WebGPU defines (`GPUTextureUsage`); wgpu's share them.
 const SPEC_USAGE: u32 = 0x1f;
 
-/// A texture in the registry.
 #[derive(Clone)]
 pub struct TextureEntry {
-    /// The texture.
     pub texture: wgpu::Texture,
-    /// Its device.
     pub device: Id,
-    /// The canvas context whose surface it is a frame of.
     pub frame_of: Option<u32>,
 }
 
-/// `GPUTextureDescriptor`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TextureDescriptor {
@@ -61,7 +49,6 @@ struct TextureDescriptor {
     usage: u32,
     #[serde(default)]
     view_formats: Vec<wgpu::TextureFormat>,
-    /// Compatibility mode only; a core device (wgpu's) ignores it.
     #[serde(default)]
     #[allow(dead_code)]
     texture_binding_view_dimension: Option<wgpu::TextureViewDimension>,
@@ -76,19 +63,16 @@ fn d2() -> wgpu::TextureDimension {
 }
 
 impl TextureEntry {
-    /// Texture `id`'s entry, for Rust callers (`None`: no such texture).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<TextureEntry>(id).ok()
     }
 }
 
-/// The native half of `GPUTexture`.
 #[module]
 pub struct WgpuTexture;
 
 #[module]
 impl WgpuTexture {
-    /// `device.createTexture(descriptor)`: the texture's id.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
@@ -127,7 +111,6 @@ impl WgpuTexture {
         })
     }
 
-    /// `texture.destroy()`.
     pub fn destroy(texture: u32) -> Result<(), String> {
         guard(|| {
             registry::get::<TextureEntry>(texture)?.texture.destroy();

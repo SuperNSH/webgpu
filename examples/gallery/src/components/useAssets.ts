@@ -1,7 +1,3 @@
-// apps/example/src/components/useAssets.ts on NSH: the reference resolves a
-// `require()`d asset to a URI and fetches it; here the asset is imported
-// as an `asset:/` URL (`?url`), which `fetch` reads.
-
 import posx from "../../assets/cubemap/posx.jpg?url";
 import negx from "../../assets/cubemap/negx.jpg?url";
 import posy from "../../assets/cubemap/posy.jpg?url";
@@ -14,7 +10,6 @@ import moon from "../../assets/moon.png?url";
 import react from "../../assets/react.png?url";
 import saturn from "../../assets/saturn.png?url";
 
-/** The example's assets, as `asset:/` URLs. */
 export const assets = { di3D, f, moon, react, saturn, cubemap: { posx, negx, posy, negy, posz, negz } };
 
 export const fetchAsset = async (url: string) => {

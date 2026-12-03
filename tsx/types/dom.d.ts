@@ -1,8 +1,3 @@
-// The DOM names @webgpu/types (./webgpu.d.ts) refers to that NSH's globals
-// do not declare. NSH has no DOM: these are empty or minimal, enough for
-// the WebGPU declarations to type check. A GPUCanvasContext's `canvas` is
-// nsh-webgpu's canvas object, which the canvas area types fully.
-
 interface EventListenerOptions {
   capture?: boolean;
 }
@@ -39,17 +34,10 @@ interface ImageBitmapOptions {
   resizeQuality?: "high" | "low" | "medium" | "pixelated";
   resizeWidth?: number;
 }
-/** The DOM's `EventListener` (NSH declares `EventListenerOrEventListenerObject` only). */
 type EventListener = (event: Event) => void;
 
-/** What `createImageBitmap` reads besides encoded bytes (react-native-webgpu's sources). */
 type ImageBitmapSource = ImageBitmap | ImageData | { arrayBuffer(): Promise<ArrayBuffer> };
 
-/**
- * `createImageBitmap`, as react-native-webgpu extends it: encoded image
- * bytes (PNG, JPEG, WebP) as an `ArrayBuffer` or a view, besides the DOM's
- * sources. nsh-webgpu installs it on `globalThis` (`installWebGPU()`).
- */
 declare function createImageBitmap(
   image: ArrayBuffer | ArrayBufferView | ImageBitmapSource,
   options?: ImageBitmapOptions,

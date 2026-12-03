@@ -84,7 +84,6 @@ async function draw(canvas: CanvasRef) {
   const device = await adapter.requestDevice();
   const format = navigator.gpu.getPreferredCanvasFormat();
 
-  // The canvas is laid out once its ref arrives: the context takes its size.
   const context = canvas.getContext("webgpu")!;
   context.canvas.width = context.canvas.clientWidth * pixelRatio();
   context.canvas.height = context.canvas.clientHeight * pixelRatio();
@@ -122,7 +121,7 @@ async function draw(canvas: CanvasRef) {
 function HelloTriangle() {
   return (
     <View style={{ flex: 1, backgroundColor: "#3498db" }}>
-      {/* The ref gets the canvas once it is mounted, and null when it unmounts. */}
+      {}
       <Canvas ref={(canvas) => canvas && void draw(canvas)} style={{ flex: 1 }} />
     </View>
   );

@@ -1,4 +1,4 @@
-export const meshWGSL = /*wgsl*/ `struct Uniforms {
+export const meshWGSL = `struct Uniforms {
   viewProjectionMatrix : mat4x4f
 }
 @group(0) @binding(0) var<uniform> uniforms : Uniforms;
@@ -29,7 +29,6 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 @group(1) @binding(1) var meshSampler: sampler;
 @group(1) @binding(2) var meshTexture: texture_2d<f32>;
 
-// Static directional lighting
 const lightDir = vec3f(1, 1, 1);
 const dirColor = vec3(1);
 const ambientColor = vec3f(0.05);
@@ -38,14 +37,13 @@ const ambientColor = vec3f(0.05);
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4f {
   let textureColor = textureSample(meshTexture, meshSampler, input.uv);
 
-  // Very simplified lighting algorithm.
   let lightColor = saturate(ambientColor + max(dot(input.normal, lightDir), 0.0) * dirColor);
 
   return vec4f(textureColor.rgb * lightColor, textureColor.a);
 }
 `;
 
-export const vertexPositionColorWGSL = /* wgsl */ `@fragment
+export const vertexPositionColorWGSL = `@fragment
 fn main(
   @location(0) fragUV: vec2f,
   @location(1) fragPosition: vec4f
@@ -54,7 +52,7 @@ fn main(
 }
 `;
 
-export const basicVertWGSL = /* wgsl */ `struct Uniforms {
+export const basicVertWGSL = `struct Uniforms {
   modelViewProjectionMatrix : mat4x4f,
 }
 @binding(0) @group(0) var<uniform> uniforms : Uniforms;
@@ -78,7 +76,7 @@ fn main(
 }
 `;
 
-export const sampleTextureMixColorWGSL = /* wgsl */ `@group(0) @binding(1) var mySampler: sampler;
+export const sampleTextureMixColorWGSL = `@group(0) @binding(1) var mySampler: sampler;
 @group(0) @binding(2) var myTexture: texture_2d<f32>;
 
 @fragment
@@ -90,7 +88,7 @@ fn main(
 }
 `;
 
-export const sampleSelfWGSL = /* wgsl */ `@binding(1) @group(0) var mySampler: sampler;
+export const sampleSelfWGSL = `@binding(1) @group(0) var mySampler: sampler;
 @binding(2) @group(0) var myTexture: texture_2d<f32>;
 
 @fragment
@@ -103,7 +101,7 @@ fn main(
   return f * texColor + (1.0 - f) * fragPosition;
 }`;
 
-export const instancedVertWGSL = /* wgsl */ `struct Uniforms {
+export const instancedVertWGSL = `struct Uniforms {
   modelViewProjectionMatrix : array<mat4x4f, 16>,
 }
 
@@ -129,7 +127,7 @@ fn main(
 }
 `;
 
-export const sampleCubemapWGSL = /* wgsl */ `@group(0) @binding(1) var mySampler: sampler;
+export const sampleCubemapWGSL = `@group(0) @binding(1) var mySampler: sampler;
 @group(0) @binding(2) var myTexture: texture_cube<f32>;
 
 @fragment
@@ -137,13 +135,7 @@ fn main(
   @location(0) fragUV: vec2f,
   @location(1) fragPosition: vec4f
 ) -> @location(0) vec4f {
-  // Our camera and the skybox cube are both centered at (0, 0, 0)
-  // so we can use the cube geometry position to get viewing vector to sample
-  // the cube texture. The magnitude of the vector doesn't matter.
   var cubemapVec = fragPosition.xyz - vec3(0.5);
-  // When viewed from the inside, cubemaps are left-handed (z away from viewer),
-  // but common camera matrix convention results in a right-handed world space
-  // (z toward viewer), so we have to flip it.
   cubemapVec.z *= -1;
   return textureSample(myTexture, mySampler, cubemapVec);
 }

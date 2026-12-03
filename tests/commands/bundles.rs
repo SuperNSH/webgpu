@@ -1,8 +1,3 @@
-//! Render bundles: recorded once, executed in passes. The reference's
-//! bundle demo (`demos/RenderBundles.spec.ts`, the asteroid field) needs
-//! samplers and bind groups (area (a)); these draw its other scenes
-//! through bundles and compare with the same snapshots.
-
 use nsh_webgpu::api::{
     command_encoder::WgpuCommandEncoder, device::WgpuDevice, queue::WgpuQueue,
     render_bundle::WgpuRenderBundle, render_bundle_encoder::WgpuRenderBundleEncoder as Bundle,
@@ -57,8 +52,6 @@ fn a_bundle_draws_the_triangle() {
 
 #[test]
 fn bundles_replay_indexed_and_vertex_buffer_draws() {
-    // demos/DrawInstanced.spec.ts "drawIndexed with an instance count",
-    // through a bundle executed twice in one pass.
     const QUAD: &str = "struct O { @builtin(position) p: vec4f, @location(0) @interpolate(flat) i: u32 };
     @vertex fn vs(@location(0) pos: vec2f, @builtin(instance_index) i: u32) -> O {
       let center = vec2f(-2.0 / 3.0 + f32(i % 3u) * (2.0 / 3.0), 2.0 / 3.0 - f32(i / 3u) * (2.0 / 3.0));
@@ -104,12 +97,10 @@ fn bundles_replay_indexed_and_vertex_buffer_draws() {
 fn an_invalid_descriptor_is_a_validation_error_and_an_invalid_bundle() {
     let device = device();
     WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
-    // No attachment at all.
     let encoder = Bundle::create(device, json!({ "colorFormats": [] })).unwrap();
     assert!(pop_error(device).is_some());
     let bundle = Bundle::finish(encoder, json!(null)).unwrap();
     assert!(!WgpuRenderBundle::is_valid(bundle).unwrap());
-    // Executing it makes the pass, and so the encoder, invalid.
     let canvas = Canvas::sized(device, 4);
     assert!(
         run_bundles(&canvas, vec![bundle])

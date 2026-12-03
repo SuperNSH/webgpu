@@ -1,8 +1,3 @@
-//! The canvas context (area: surfaces-apple), called as TSX calls it, on
-//! the machine's GPU: its configuration and frames without a view (the
-//! offscreen path a canvas takes until its view attaches), and on macOS
-//! with a real `CAMetalLayer` surface attached, as the canvas view does.
-
 use std::sync::OnceLock;
 
 use nsh_webgpu::api::{
@@ -17,8 +12,6 @@ use nsh_webgpu::api::{
 };
 use serde_json::{Value, json};
 
-/// The tests count the process's contexts and share its layers' state: one
-/// at a time.
 fn alone() -> std::sync::MutexGuard<'static, ()> {
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     ALONE.lock().unwrap_or_else(|e| e.into_inner())
@@ -44,7 +37,6 @@ fn device() -> u32 {
         .expect("requestDevice")
 }
 
-/// `GPUTextureUsage.RENDER_ATTACHMENT | COPY_SRC`.
 const USAGE: u32 = 0x10 | 0x01;
 
 fn configuration(device: u32, extra: Value, width: u32, height: u32) -> Value {
@@ -62,7 +54,6 @@ fn configuration(device: u32, extra: Value, width: u32, height: u32) -> Value {
     c
 }
 
-/// Clears `texture` to `color` and reads its pixel (x, y) back as RGBA.
 fn clear_and_read(
     device: u32,
     texture: u32,
@@ -101,7 +92,6 @@ fn clear_and_read(
     WgpuBuffer::unmap(readback).unwrap();
     let i = (y * bytes_per_row + x * 4) as usize;
     let p = &bytes[i..i + 4];
-    // The preferred format is bgra8unorm on Apple, rgba8unorm elsewhere.
     if Wgpu::preferred_canvas_format().starts_with("bgra") {
         [p[2], p[1], p[0], p[3]]
     } else {
@@ -122,19 +112,16 @@ fn context_ids_are_unique_and_destroy_drops_the_context() {
     assert_ne!(a, b);
     WgpuCanvasContext::make(a).unwrap();
     let before = canvas_context::context_count();
-    // Unmounted with no view: the context goes with its last context object.
     WgpuCanvasContext::destroy_context(a);
     assert_eq!(canvas_context::context_count(), before);
     WgpuCanvasContext::release(a);
     assert_eq!(canvas_context::context_count(), before - 1);
-    // A <Canvas> that unmounts with no context object made goes at once.
     let c = WgpuCanvasContext::allocate_context_id();
     WgpuCanvasContext::make(c).unwrap();
     WgpuCanvasContext::release(c);
     let before = canvas_context::context_count();
     WgpuCanvasContext::destroy_context(c);
     assert_eq!(canvas_context::context_count(), before - 1);
-    // A destroyed canvas's state is not made again (getContext after unmount).
     let before = canvas_context::context_count();
     assert_eq!(error_name(WgpuCanvasContext::make(c)), "InvalidStateError");
     assert_eq!(canvas_context::context_count(), before);
@@ -142,7 +129,6 @@ fn context_ids_are_unique_and_destroy_drops_the_context() {
     WgpuCanvasContext::destroy_context(d);
     assert_eq!(error_name(WgpuCanvasContext::make(d)), "InvalidStateError");
     assert_eq!(canvas_context::context_count(), before);
-    // No view: zeros for getNativeSurface.
     assert_eq!(
         WgpuCanvasContext::native_surface(b),
         json!({ "surface": "0", "width": 0.0, "height": 0.0, "scale": 0.0 })
@@ -214,9 +200,6 @@ fn frames_offscreen_until_a_view_attaches() {
     WgpuCanvasContext::destroy_context(id);
 }
 
-/// A `CAMetalLayer` surface attached as the macOS canvas view attaches its
-/// own (`surface/apple.rs`): frames come from the layer's drawables, and a
-/// frame presented before the layer attached is shown on it when it does.
 #[cfg(target_os = "macos")]
 #[test]
 fn frames_come_from_an_attached_metal_layer() {
@@ -229,7 +212,6 @@ fn frames_come_from_an_attached_metal_layer() {
     let id = WgpuCanvasContext::allocate_context_id();
     WgpuCanvasContext::make(id).unwrap();
     WgpuCanvasContext::configure(id, configuration(device, json!({}), 64, 64)).unwrap();
-    // A frame before the layer: offscreen, presented, kept.
     let offscreen = WgpuCanvasContext::get_current_texture(id, 64, 64).unwrap();
     clear_and_read(device, offscreen, 64, [0.0, 0.0, 1.0, 1.0], 0, 0);
     WgpuCanvasContext::present(id).unwrap();
@@ -246,7 +228,6 @@ fn frames_come_from_an_attached_metal_layer() {
     .expect("a surface for the layer");
     views::attach(id, surface, 64, 64);
     canvas_context::set_native(id, pointer as usize, 32.0, 32.0, 2.0);
-    // Configures the layer and shows the offscreen frame on it.
     canvas_context::surface_attached(id);
     assert!(WgpuCanvasContext::has_surface(id));
     assert_eq!(
@@ -265,13 +246,10 @@ fn frames_come_from_an_attached_metal_layer() {
         [255, 0, 0, 255]
     );
     WgpuCanvasContext::present(id).unwrap();
-    // A new drawing buffer size reconfigures the layer.
     WgpuCanvasContext::get_current_texture(id, 48, 40).unwrap();
     assert_eq!(layer.drawableSize(), CGSize::new(48.0, 40.0));
     WgpuCanvasContext::present(id).unwrap();
 
-    // The <Canvas> unmounts first, then its view goes, then its context
-    // object is collected: the context goes with the last of them.
     let before = canvas_context::context_count();
     WgpuCanvasContext::destroy_context(id);
     assert_eq!(
@@ -290,7 +268,6 @@ fn frames_come_from_an_attached_metal_layer() {
     assert_eq!(canvas_context::context_count(), before - 1);
 }
 
-/// A `CAMetalLayer` surface as the canvas view attaches it, for `id`.
 #[cfg(target_os = "macos")]
 fn attach_layer(id: u32) -> objc2::rc::Retained<objc2_quartz_core::CAMetalLayer> {
     use nsh_webgpu::surface::views;
@@ -302,7 +279,6 @@ fn attach_layer(id: u32) -> objc2::rc::Retained<objc2_quartz_core::CAMetalLayer>
     layer.setContentsScale(2.0);
     let pointer = std::ptr::from_ref(&*layer) as *mut std::ffi::c_void;
     // SAFETY: the layer is returned to the test, which keeps it past the
-    // surface (wgpu retains it too).
     let surface = unsafe {
         nsh_webgpu::instance::instance()
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(pointer))
@@ -314,10 +290,6 @@ fn attach_layer(id: u32) -> objc2::rc::Retained<objc2_quartz_core::CAMetalLayer>
     layer
 }
 
-/// A past frame's texture or view that JS has not collected does not outlive
-/// the next configuration: DX12 cannot resize a swap chain while one lives
-/// (found on Windows by the gallery's Context Edge Cases). It stays a texture
-/// or a view, a destroyed one.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_past_frame_expires_when_the_canvas_is_reconfigured() {
@@ -341,12 +313,10 @@ fn a_past_frame_expires_when_the_canvas_is_reconfigured() {
     let drawable = texture(frame);
     let held = WgpuTextureView::create(frame, json!({})).unwrap();
     WgpuCanvasContext::present(id).unwrap();
-    // The same size: nothing is reconfigured.
     WgpuCanvasContext::get_current_texture(id, 64, 64).unwrap();
     assert_eq!(size(held), 64);
     assert_eq!(texture(frame), drawable);
     WgpuCanvasContext::present(id).unwrap();
-    // Another size: it is.
     let resized = WgpuCanvasContext::get_current_texture(id, 48, 40).unwrap();
     assert_eq!(
         size(held),
@@ -362,7 +332,6 @@ fn a_past_frame_expires_when_the_canvas_is_reconfigured() {
     let current = WgpuTextureView::create(resized, json!({})).unwrap();
     assert_eq!(size(current), 48);
     WgpuCanvasContext::present(id).unwrap();
-    // configure() expires them too.
     WgpuCanvasContext::configure(id, configuration(device, json!({}), 48, 40)).unwrap();
     assert_eq!(size(current), 1);
     WgpuCanvasContext::destroy_context(id);
@@ -370,12 +339,6 @@ fn a_past_frame_expires_when_the_canvas_is_reconfigured() {
     WgpuCanvasContext::release(id);
 }
 
-/// The crash of docs/evidence/gallery/crash-*.txt: a page left while its
-/// frame was acquired from the layer and not presented. The view's teardown
-/// (`apple::detach`, from the view's `dealloc` on the main thread) used to
-/// drop the surface and then the frame's `SurfaceTexture`, and wgpu-core
-/// panicked ("Surface[..] does not exist"), which aborts inside `dealloc`.
-/// Now the frame ends first, and the context renders offscreen after.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_view_going_with_an_unpresented_frame_does_not_panic() {
@@ -388,8 +351,6 @@ fn a_view_going_with_an_unpresented_frame_does_not_panic() {
         let layer = attach_layer(id);
         let acquired = WgpuCanvasContext::get_current_texture(id, 64, 64).unwrap();
         clear_and_read(device, acquired, 64, [1.0, 0.0, 0.0, 1.0], 1, 1);
-        // Not presented. The <Canvas> unmounts (before or after its view
-        // goes, as the platforms order it), and the view goes.
         if unmount_first {
             WgpuCanvasContext::destroy_context(id);
         }
@@ -405,7 +366,6 @@ fn a_view_going_with_an_unpresented_frame_does_not_panic() {
             WgpuCanvasContext::destroy_context(id);
         }
         assert!(!WgpuCanvasContext::has_surface(id));
-        // The context keeps its configuration and renders offscreen.
         let offscreen = WgpuCanvasContext::get_current_texture(id, 64, 64).unwrap();
         assert_ne!(offscreen, acquired);
         assert_eq!(
@@ -420,9 +380,6 @@ fn a_view_going_with_an_unpresented_frame_does_not_panic() {
     }
 }
 
-/// A frame the JS thread is drawing when its view goes (the UI thread's
-/// doing, at any time) stays a texture until the frame ends: drawing it was
-/// a validation error (found by the gallery's Render After Unmount on iOS).
 #[cfg(target_os = "macos")]
 #[test]
 fn a_frame_in_flight_outlives_its_view() {
@@ -446,10 +403,6 @@ fn a_frame_in_flight_outlives_its_view() {
     drop(layer);
 }
 
-/// A view attaching (the UI thread, which shows the kept frame on it) as the
-/// JS thread draws the next one: a surface has one texture acquired at a
-/// time (Android's "Surface image is already acquired", in the gallery's
-/// Surface Churn).
 #[cfg(target_os = "macos")]
 #[test]
 fn a_view_attaches_as_frames_are_drawn() {
@@ -465,7 +418,6 @@ fn a_view_attaches_as_frames_are_drawn() {
         WgpuTextureView::create(frame, json!(null)).unwrap();
         WgpuCanvasContext::present(id).unwrap();
     };
-    // Two threads that acquire at once may wait for a drawable forever.
     let (done, waits) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if waits.recv_timeout(std::time::Duration::from_secs(60))
@@ -488,7 +440,6 @@ fn a_view_attaches_as_frames_are_drawn() {
                 drop(layer);
             });
             step.wait();
-            // At one point or another of the attach.
             while views::get(id).is_none() {
                 std::hint::spin_loop();
             }
@@ -506,9 +457,6 @@ fn a_view_attaches_as_frames_are_drawn() {
     WgpuCanvasContext::release(id);
 }
 
-/// A canvas drawn once has no next frame: one whose view attached as it was
-/// drawn is shown when it ends (the gallery's Storage Buffer Vertices was
-/// blank in a run in CI).
 #[cfg(target_os = "macos")]
 #[test]
 fn a_frame_drawn_as_its_view_attached_is_shown() {
@@ -526,7 +474,6 @@ fn a_frame_drawn_as_its_view_attached_is_shown() {
     let waits = WgpuCanvasContext::present(id).unwrap();
     assert_eq!(layer.drawableSize(), CGSize::new(64.0, 64.0), "shown on it");
     assert!(!waits);
-    // It is, so nothing is left to show.
     assert!(!WgpuCanvasContext::show_waiting(id).unwrap());
     canvas_context::view_gone(id);
     WgpuCanvasContext::destroy_context(id);
@@ -538,9 +485,7 @@ static VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 #[cfg(target_os = "macos")]
 objc2::define_class!(
-    /// A view and its window, as wgpu looks for them behind a layer (its
-    /// delegate's `window`, that one's `occlusionState`).
-    #[unsafe(super(objc2::runtime::NSObject))]
+            #[unsafe(super(objc2::runtime::NSObject))]
     #[name = "NshWebGPUTestWindow"]
     struct Window;
 
@@ -557,7 +502,6 @@ objc2::define_class!(
     }
 );
 
-/// A frame presented while its window is occluded is shown once it is not.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_frame_of_an_occluded_window_is_shown_when_it_is_visible() {
@@ -571,7 +515,6 @@ fn a_frame_of_an_occluded_window_is_shown_when_it_is_visible() {
     WgpuCanvasContext::configure(id, configuration(device, json!({}), 64, 64)).unwrap();
     let layer = attach_layer(id);
     // SAFETY: NSObject's init; a layer does not retain its delegate, which
-    // goes last.
     let window: Retained<Window> = unsafe { msg_send![Window::alloc(), init] };
     let _: () = unsafe { msg_send![&*layer, setDelegate: &*window] };
 
@@ -592,7 +535,6 @@ fn a_frame_of_an_occluded_window_is_shown_when_it_is_visible() {
         "until it shows"
     );
     assert!(!draw(), "a frame of a visible window does not wait");
-    // With no view there is nothing to wait for.
     VISIBLE.store(false, Ordering::SeqCst);
     assert!(draw());
     canvas_context::view_gone(id);
@@ -602,11 +544,6 @@ fn a_frame_of_an_occluded_window_is_shown_when_it_is_visible() {
     WgpuCanvasContext::release(id);
 }
 
-/// A canvas configured with one device and then another: a swap chain is of
-/// one device's queue, and drawing into it from another's had Windows remove
-/// the GPU device (found by the gallery's Context Edge Cases, which asks for
-/// a device per button). The surface is a composition surface handle's, as
-/// the Windows canvas view's.
 #[cfg(windows)]
 #[test]
 fn a_canvas_moves_from_one_device_to_another() {
@@ -614,7 +551,6 @@ fn a_canvas_moves_from_one_device_to_another() {
     use nsh_webgpu::surface::views;
     use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
 
-    // `COMPOSITIONOBJECT_ALL_ACCESS`.
     // SAFETY: a plain call; the handle lives as long as the process.
     let handle = unsafe { DCompositionCreateSurfaceHandle(0x3, None) }.expect("a handle");
     // SAFETY: as above.
@@ -644,7 +580,6 @@ fn a_canvas_moves_from_one_device_to_another() {
             );
             WgpuCanvasContext::present(id).unwrap();
         }
-        // A frame that is never presented.
         WgpuCanvasContext::get_current_texture(id, size, size).unwrap();
     }
     for device in [first, second] {
@@ -656,7 +591,6 @@ fn a_canvas_moves_from_one_device_to_another() {
                 .is_ok()
         );
     }
-    // The GPU device is still there for a new one.
     device();
     canvas_context::view_gone(id);
     WgpuCanvasContext::destroy_context(id);

@@ -8,22 +8,18 @@ import { GUI } from "../../components/GUI";
 import { showTextureWGSL, texturedSquareWGSL } from "./Shaders";
 
 const kMatrices: Readonly<Float32Array> = new Float32Array([
-  // Row 1: Scale by 2
   ...mat4.scale(mat4.rotationZ(Math.PI / 16), [2, 2, 1]),
   ...mat4.scale(mat4.identity(), [2, 2, 1]),
   ...mat4.scale(mat4.rotationX(-Math.PI * 0.3), [2, 2, 1]),
   ...mat4.scale(mat4.rotationX(-Math.PI * 0.42), [2, 2, 1]),
-  // Row 2: Scale by 1
   ...mat4.rotationZ(Math.PI / 16),
   ...mat4.identity(),
   ...mat4.rotationX(-Math.PI * 0.3),
   ...mat4.rotationX(-Math.PI * 0.42),
-  // Row 3: Scale by 0.9
   ...mat4.scale(mat4.rotationZ(Math.PI / 16), [0.9, 0.9, 1]),
   ...mat4.scale(mat4.identity(), [0.9, 0.9, 1]),
   ...mat4.scale(mat4.rotationX(-Math.PI * 0.3), [0.9, 0.9, 1]),
   ...mat4.scale(mat4.rotationX(-Math.PI * 0.42), [0.9, 0.9, 1]),
-  // Row 4: Scale by 0.3
   ...mat4.scale(mat4.rotationZ(Math.PI / 16), [0.3, 0.3, 1]),
   ...mat4.scale(mat4.identity(), [0.3, 0.3, 1]),
   ...mat4.scale(mat4.rotationX(-Math.PI * 0.3), [0.3, 0.3, 1]),
@@ -31,9 +27,6 @@ const kMatrices: Readonly<Float32Array> = new Float32Array([
 
 export const SamplerParameters = () => {
   const ref = useWebGPU(({ context, device, presentationFormat, canvas }) => {
-    //
-    // GUI controls
-    //
 
     const kInitConfig = {
       flangeLogSize: 1.0,
@@ -151,28 +144,12 @@ export const SamplerParameters = () => {
       }
     }
 
-    //
-    // Canvas setup
-    //
-
-    // Low-res, pixelated render target so it's easier to see fine details.
     const kCanvasSize = 200;
     const kViewportGridSize = 4;
     const kViewportGridStride = Math.floor(kCanvasSize / kViewportGridSize);
     const kViewportSize = kViewportGridStride - 2;
 
-    // The canvas buffer size is 200x200.
-    // Compute a canvas CSS size such that there's an integer number of device
-    // pixels per canvas pixel ("integer" or "pixel-perfect" scaling).
-    // Note the result may be 1 pixel off since ResizeObserver is not used.
-    //const kCanvasLayoutCSSSize = 600; // set by template styles
-    //const kCanvasLayoutDevicePixels = kCanvasLayoutCSSSize * devicePixelRatio;
-    //const kScaleFactor = Math.floor(kCanvasLayoutDevicePixels / kCanvasSize);
-    //const kCanvasDevicePixels = kScaleFactor * kCanvasSize;
-    //const kCanvasCSSSize = kCanvasDevicePixels / devicePixelRatio;
-    //canvas.style.imageRendering = "pixelated";
     canvas.width = canvas.height = kCanvasSize;
-    // canvas.style.minWidth = canvas.style.maxWidth = kCanvasCSSSize + "px";
 
     context.configure({
       device,
@@ -180,18 +157,6 @@ export const SamplerParameters = () => {
       alphaMode: "premultiplied",
     });
 
-    //
-    // Initialize test texture
-    //
-
-    // Set up a texture with 4 mip levels, each containing a differently-colored
-    // checkerboard with 1x1 pixels (so when rendered the checkerboards are
-    // different sizes). This is different from a normal mipmap where each level
-    // would look like a lower-resolution version of the previous one.
-    // Level 0 is 16x16 white/black
-    // Level 1 is 8x8 blue/black
-    // Level 2 is 4x4 yellow/black
-    // Level 3 is 2x2 pink/black
     const kTextureMipLevels = 4;
     const kTextureBaseSize = 16;
     const checkerboard = device.createTexture({
@@ -207,12 +172,12 @@ export const SamplerParameters = () => {
 
     const kColorForLevel = [
       [255, 255, 255, 255],
-      [30, 136, 229, 255], // blue
-      [255, 193, 7, 255], // yellow
-      [216, 27, 96, 255], // pink
+      [30, 136, 229, 255],
+      [255, 193, 7, 255],
+      [216, 27, 96, 255],
     ];
     for (let mipLevel = 0; mipLevel < kTextureMipLevels; ++mipLevel) {
-      const size = 2 ** (kTextureMipLevels - mipLevel); // 16, 8, 4, 2
+      const size = 2 ** (kTextureMipLevels - mipLevel);
       const data = new Uint8Array(size * size * 4);
       for (let y = 0; y < size; ++y) {
         for (let x = 0; x < size; ++x) {
@@ -229,10 +194,6 @@ export const SamplerParameters = () => {
         [size, size],
       );
     }
-
-    //
-    // "Debug" view of the actual texture contents
-    //
 
     const showTextureModule = device.createShaderModule({
       label: "Show Texture Shader Module",
@@ -254,10 +215,6 @@ export const SamplerParameters = () => {
       layout: showTexturePipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: checkerboardView }],
     });
-
-    //
-    // Pipeline for drawing the test squares
-    //
 
     const texturedSquareModule = device.createShaderModule({
       label: "Textured Square Shader Module",
@@ -284,7 +241,6 @@ export const SamplerParameters = () => {
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
       size: 128,
     });
-    // View-projection matrix set up so it doesn't transform anything at z=0.
     const kCameraDist = 3;
     const viewProj = mat4.translate(
       mat4.perspective(2 * Math.atan(1 / kCameraDist), 1, 0.1, 100),
@@ -347,7 +303,6 @@ export const SamplerParameters = () => {
       };
 
       const pass = commandEncoder.beginRenderPass(renderPassDescriptor);
-      // Draw test squares
       pass.setPipeline(texturedSquarePipeline);
       pass.setBindGroup(0, bindGroup);
       for (let i = 0; i < kViewportGridSize ** 2 - 1; ++i) {
@@ -356,7 +311,6 @@ export const SamplerParameters = () => {
         pass.setViewport(vpX, vpY, kViewportSize, kViewportSize, 0, 1);
         pass.draw(6, 1, 0, i);
       }
-      // Show texture contents
       pass.setPipeline(showTexturePipeline);
       pass.setBindGroup(0, showTextureBG);
       const kLastViewport = (kViewportGridSize - 1) * kViewportGridStride + 1;

@@ -13,11 +13,11 @@ const numParticles = 50000;
 const particlePositionOffset = 0;
 const particleColorOffset = 4 * 4;
 const particleInstanceByteSize =
-  3 * 4 + // position
-  1 * 4 + // lifetime
-  4 * 4 + // color
-  3 * 4 + // velocity
-  1 * 4 + // padding
+  3 * 4 +
+  1 * 4 +
+  4 * 4 +
+  3 * 4 +
+  1 * 4 +
   0;
 
 export function Particules() {
@@ -28,7 +28,6 @@ export function Particules() {
       context.configure({
         device,
         format: presentationFormat,
-        //toneMapping: { mode: simulationParams.toneMappingMode },
         alphaMode: "premultiplied",
       });
     }
@@ -46,18 +45,15 @@ export function Particules() {
         }),
         buffers: [
           {
-            // instanced particles buffer
             arrayStride: particleInstanceByteSize,
             stepMode: "instance",
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: particlePositionOffset,
                 format: "float32x3",
               },
               {
-                // color
                 shaderLocation: 1,
                 offset: particleColorOffset,
                 format: "float32x4",
@@ -65,12 +61,10 @@ export function Particules() {
             ],
           },
           {
-            // quad vertex buffer
-            arrayStride: 2 * 4, // vec2f
+            arrayStride: 2 * 4,
             stepMode: "vertex",
             attributes: [
               {
-                // vertex positions
                 shaderLocation: 2,
                 offset: 0,
                 format: "float32x2",
@@ -119,11 +113,11 @@ export function Particules() {
     });
 
     const uniformBufferSize =
-      4 * 4 * 4 + // modelViewProjectionMatrix : mat4x4f
-      3 * 4 + // right : vec3f
-      4 + // padding
-      3 * 4 + // up : vec3f
-      4 + // padding
+      4 * 4 * 4 +
+      3 * 4 +
+      4 +
+      3 * 4 +
+      4 +
       0;
     const uniformBuffer = device.createBuffer({
       size: uniformBufferSize,
@@ -147,7 +141,7 @@ export function Particules() {
       // @ts-expect-error
       colorAttachments: [
         {
-          view: undefined, // Assigned later
+          view: undefined,
           clearValue: [0, 0, 0, 1],
           loadOp: "clear",
           storeOp: "store",
@@ -162,11 +156,8 @@ export function Particules() {
       },
     };
 
-    //////////////////////////////////////////////////////////////////////////////
-    // Quad vertex buffer
-    //////////////////////////////////////////////////////////////////////////////
     const quadVertexBuffer = device.createBuffer({
-      size: 6 * 2 * 4, // 6x vec2f
+      size: 6 * 2 * 4,
       usage: GPUBufferUsage.VERTEX,
       mappedAtCreation: true,
     });
@@ -177,9 +168,6 @@ export function Particules() {
     new Float32Array(quadVertexBuffer.getMappedRange()).set(vertexData);
     quadVertexBuffer.unmap();
 
-    //////////////////////////////////////////////////////////////////////////////
-    // Texture
-    //////////////////////////////////////////////////////////////////////////////
     let textureWidth = 1;
     let textureHeight = 1;
     let numMipLevels = 1;
@@ -188,7 +176,6 @@ export function Particules() {
       const response = await fetchAsset(assets.react);
       const imageBitmap = await createImageBitmap(await response.blob());
 
-      // Calculate number of mip levels required to generate the probability map
       while (
         textureWidth < imageBitmap.width ||
         textureHeight < imageBitmap.height
@@ -214,12 +201,6 @@ export function Particules() {
       );
     }
 
-    //////////////////////////////////////////////////////////////////////////////
-    // Probability map generation
-    // The 0'th mip level of texture holds the color data and spawn-probability in
-    // the alpha channel. The mip levels 1..N are generated to hold spawn
-    // probabilities up to the top 1x1 mip level.
-    //////////////////////////////////////////////////////////////////////////////
     {
       const probabilityMapImportLevelPipeline = device.createComputePipeline({
         layout: "auto",
@@ -237,8 +218,8 @@ export function Particules() {
       });
 
       const probabilityMapUBOBufferSize =
-        1 * 4 + // stride
-        3 * 4 + // padding
+        1 * 4 +
+        3 * 4 +
         0;
       const probabilityMapUBOBuffer = device.createBuffer({
         size: probabilityMapUBOBufferSize,
@@ -269,22 +250,18 @@ export function Particules() {
           layout: pipeline,
           entries: [
             {
-              // ubo
               binding: 0,
               resource: { buffer: probabilityMapUBOBuffer },
             },
             {
-              // buf_in
               binding: 1,
               resource: { buffer: level & 1 ? buffer_a : buffer_b },
             },
             {
-              // buf_out
               binding: 2,
               resource: { buffer: level & 1 ? buffer_b : buffer_a },
             },
             {
-              // tex_in / tex_out
               binding: 3,
               resource: texture.createView({
                 format: "rgba8unorm",
@@ -318,9 +295,6 @@ export function Particules() {
       device.queue.submit([commandEncoder.finish()]);
     }
 
-    //////////////////////////////////////////////////////////////////////////////
-    // Simulation compute pipeline
-    //////////////////////////////////////////////////////////////////////////////
     const simulationParams = {
       simulate: true,
       deltaTime: 0.04,
@@ -329,10 +303,10 @@ export function Particules() {
     };
 
     const simulationUBOBufferSize =
-      1 * 4 + // deltaTime
-      1 * 4 + // brightnessFactor
-      3 * 4 + // padding
-      4 * 4 + // seed
+      1 * 4 +
+      1 * 4 +
+      3 * 4 +
+      4 * 4 +
       0;
     const simulationUBOBuffer = device.createBuffer({
       size: simulationUBOBufferSize,
@@ -386,11 +360,11 @@ export function Particules() {
           simulationParams.brightnessFactor,
           0.0,
           0.0,
-          0.0, // padding
+          0.0,
           Math.random() * 100,
-          Math.random() * 100, // seed.xy
+          Math.random() * 100,
           1 + Math.random(),
-          1 + Math.random(), // seed.zw
+          1 + Math.random(),
         ]),
       );
 
@@ -404,19 +378,18 @@ export function Particules() {
     uniformBuffer,
     0,
     new Float32Array([
-      // modelViewProjectionMatrix
       mvp[0], mvp[1], mvp[2], mvp[3],
       mvp[4], mvp[5], mvp[6], mvp[7],
       mvp[8], mvp[9], mvp[10], mvp[11],
       mvp[12], mvp[13], mvp[14], mvp[15],
 
-      view[0], view[4], view[8], // right
+      view[0], view[4], view[8],
 
-      0, // padding
+      0,
 
-      view[1], view[5], view[9], // up
+      view[1], view[5], view[9],
 
-      0, // padding
+      0,
     ])
   );
       const swapChainTexture = context.getCurrentTexture();

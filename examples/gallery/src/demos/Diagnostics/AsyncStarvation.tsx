@@ -1,7 +1,3 @@
-// apps/example/src/Diagnostics/AsyncStarvation.tsx on NSH. NSH has no
-// requestIdleCallback: a zero-delay timeout stands in (it also runs only once
-// the JS thread is free).
-
 import { cleanup, signal, Text, View } from "nsh";
 import { cancelAnimationFrame, requestAnimationFrame } from "nsh-webgpu";
 
@@ -41,7 +37,6 @@ export const AsyncStarvation = () => {
 
       status.set("Testing async operation impact on the event loop…");
 
-      // Use requestAnimationFrame which is more consistent across platforms
       rafId = requestAnimationFrame(() => {
         rafFired = true;
         if (!cancelled) {
@@ -49,8 +44,6 @@ export const AsyncStarvation = () => {
         }
       });
 
-      // Also test with requestIdleCallback, which only fires once the JS
-      // thread is free
       idleId = requestIdleCallback(() => {
         idleFired = true;
       });
@@ -90,7 +83,6 @@ export const AsyncStarvation = () => {
           primitive: { topology: "triangle-list" },
         });
       } finally {
-        // Clean up callbacks
         if (rafId !== null) {
           cancelAnimationFrame(rafId);
         }
@@ -105,7 +97,6 @@ export const AsyncStarvation = () => {
 
       const elapsed = Date.now() - start;
 
-      // Check if our callbacks fired during the async operation
       if (rafFired && idleFired) {
         testPassed.set(true);
         result.set(

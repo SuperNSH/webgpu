@@ -1,22 +1,3 @@
-//! wgpu 29: a vertex buffer layout with no attributes before a used one
-//! shifts the used one's slot.
-//!
-//! The pipeline's `vertex.buffers` is `[slot 0: no attributes, slot 1: one
-//! attribute at @location(0)]`. Slot 0 is bound to a buffer of red, slot 1
-//! to a buffer of green. The attribute belongs to slot 1, so the triangle
-//! must be green. wgpu-core leaves slot 0 out of the HAL pipeline
-//! (`device/resource.rs`, `create_render_pipeline`: `if
-//! vb_state.attributes.is_empty() { continue; }`) without renumbering the
-//! slots after it, so the HAL's buffer 0 is slot 1's layout, fed from the
-//! buffer bound at slot 0: the triangle comes out red.
-//!
-//! WebGPU allows such a hole (`GPUVertexState.buffers` is
-//! `sequence<GPUVertexBufferLayout?>`; a null entry or one with no
-//! attributes keeps the slot numbers of the entries after it). The control
-//! draw puts the green buffer's layout at slot 0 alone and is green.
-//!
-//! `cargo run`: prints the pixel of each draw; exits 1 when the bug shows.
-
 const SHADER: &str = "
 struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f };
 @vertex fn vs(@builtin(vertex_index) i: u32, @location(0) color: vec4f) -> Out {
@@ -69,16 +50,13 @@ fn main() {
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &color_attribute,
     };
-    // WebGPU's `null` slot: no attributes.
     let hole = wgpu::VertexBufferLayout {
         array_stride: 0,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &[],
     };
 
-    // Control: the green layout alone at slot 0.
     let control = draw(&device, &queue, &[used.clone()], &[&green]);
-    // The bug: a hole at slot 0, the green layout at slot 1.
     let with_hole = draw(&device, &queue, &[hole, used], &[&red, &green]);
 
     println!("control   (slot 0 = green layout):             {control:?}");
@@ -93,8 +71,6 @@ fn main() {
     }
 }
 
-/// Draws a full-target triangle with `layouts`, `buffers[i]` bound at slot
-/// `i`; the centre pixel as RGBA8.
 fn draw(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

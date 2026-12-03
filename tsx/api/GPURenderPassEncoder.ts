@@ -1,6 +1,3 @@
-// GPURenderPassEncoder: records draws natively until end(), which replays
-// them into the command encoder (src/api/render_pass_encoder.rs).
-
 import { call, WgpuRenderPassEncoder } from "../internal/native";
 import { HANDLE, handleOf, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -12,18 +9,15 @@ import { bytesOf } from "./GPUQueue";
 import type { GPURenderBundle } from "./GPURenderBundle";
 import type { GPURenderPipeline } from "./GPURenderPipeline";
 
-/** Records the draws of one render pass. */
 export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPassEncoder {
   declare readonly __brand: "GPURenderPassEncoder";
 
-  /** The pipeline the next draws use. */
   setPipeline(pipeline: GPURenderPipeline): undefined {
     const p = handleOf(pipeline, "GPURenderPipeline");
     call(() => WgpuRenderPassEncoder.setPipeline(this[HANDLE], p));
     return undefined;
   }
 
-  /** Draws `vertexCount` vertices, `instanceCount` times. */
   draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): undefined {
     const args = [
       u32(vertexCount, "vertexCount"),
@@ -35,7 +29,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** Draws indexed vertices. */
   drawIndexed(
     indexCount: number,
     instanceCount?: number,
@@ -54,7 +47,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** Draws with arguments from a buffer. */
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
     const b = handleOf(indirectBuffer, "GPUBuffer");
     const o = u64(indirectOffset, "indirectOffset");
@@ -62,7 +54,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** Draws indexed with arguments from a buffer. */
   drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
     const b = handleOf(indirectBuffer, "GPUBuffer");
     const o = u64(indirectOffset, "indirectOffset");
@@ -70,7 +61,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** Binds a bind group (`null` unbinds), with its dynamic offsets. */
   setBindGroup(
     index: number,
     bindGroup: GPUBindGroup | null | undefined,
@@ -85,7 +75,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** The index buffer. */
   setIndexBuffer(buffer: GPUBuffer, indexFormat: GPUIndexFormat, offset?: number, size?: number): undefined {
     const b = handleOf(buffer, "GPUBuffer");
     const o = optU64(offset, "offset");
@@ -94,7 +83,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** A vertex buffer (`null` unbinds the slot). */
   setVertexBuffer(slot: number, buffer: GPUBuffer | null | undefined, offset?: number, size?: number): undefined {
     const sl = u32(slot, "slot");
     const b = buffer === null || buffer === undefined ? null : handleOf(buffer, "GPUBuffer");
@@ -104,7 +92,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** Sets immediate data: `size` elements of `data` from `dataOffset`. */
   setImmediates(rangeOffset: number, data: GPUAllowSharedBufferSource, dataOffset?: number, dataSize?: number): undefined {
     const o = u32(rangeOffset, "rangeOffset");
     const bytes = bytesOf(data, optU64(dataOffset, "dataOffset"), optU64(dataSize, "size"), "setImmediates");
@@ -112,7 +99,6 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** The viewport. */
   setViewport(x: number, y: number, width: number, height: number, minDepth: number, maxDepth: number): undefined {
     const args = [
       f32(x, "x"),
@@ -126,66 +112,56 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     return undefined;
   }
 
-  /** The scissor rectangle. */
   setScissorRect(x: number, y: number, width: number, height: number): undefined {
     const args = [u32(x, "x"), u32(y, "y"), u32(width, "width"), u32(height, "height")] as const;
     call(() => WgpuRenderPassEncoder.setScissorRect(this[HANDLE], ...args));
     return undefined;
   }
 
-  /** The blend constant. */
   setBlendConstant(color: GPUColor): undefined {
     const c = wire(color);
     call(() => WgpuRenderPassEncoder.setBlendConstant(this[HANDLE], c));
     return undefined;
   }
 
-  /** The stencil reference. */
   setStencilReference(reference: number): undefined {
     const r = u32(reference, "reference");
     call(() => WgpuRenderPassEncoder.setStencilReference(this[HANDLE], r));
     return undefined;
   }
 
-  /** Starts occlusion query `queryIndex` of the pass's occlusion query set. */
   beginOcclusionQuery(queryIndex: number): undefined {
     const q = u32(queryIndex, "queryIndex");
     call(() => WgpuRenderPassEncoder.beginOcclusionQuery(this[HANDLE], q));
     return undefined;
   }
 
-  /** Ends the occlusion query. */
   endOcclusionQuery(): undefined {
     call(() => WgpuRenderPassEncoder.endOcclusionQuery(this[HANDLE]));
     return undefined;
   }
 
-  /** Runs render bundles. */
   executeBundles(bundles: Iterable<GPURenderBundle>): undefined {
     const ids = Array.from(bundles, (b) => handleOf(b, "GPURenderBundle"));
     call(() => WgpuRenderPassEncoder.executeBundles(this[HANDLE], ids));
     return undefined;
   }
 
-  /** Opens a debug group. */
   pushDebugGroup(groupLabel: string): undefined {
     call(() => WgpuRenderPassEncoder.pushDebugGroup(this[HANDLE], String(groupLabel)));
     return undefined;
   }
 
-  /** Closes the debug group. */
   popDebugGroup(): undefined {
     call(() => WgpuRenderPassEncoder.popDebugGroup(this[HANDLE]));
     return undefined;
   }
 
-  /** Marks a point for debuggers. */
   insertDebugMarker(markerLabel: string): undefined {
     call(() => WgpuRenderPassEncoder.insertDebugMarker(this[HANDLE], String(markerLabel)));
     return undefined;
   }
 
-  /** Ends the pass: its commands go into the encoder, which is unlocked. */
   end(): undefined {
     call(() => WgpuRenderPassEncoder.end(this[HANDLE]));
     return undefined;

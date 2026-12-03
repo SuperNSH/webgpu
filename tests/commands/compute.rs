@@ -1,6 +1,3 @@
-//! `ComputeShader.spec.ts` (matrix multiplication) through the public
-//! API, with area (a)'s layouts, pipelines and bind groups.
-
 use nsh_webgpu::api::{
     bind_group::WgpuBindGroup, bind_group_layout::WgpuBindGroupLayout,
     command_encoder::WgpuCommandEncoder, compute_pass_encoder::WgpuComputePassEncoder as Pass,
@@ -36,7 +33,6 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
   resultMatrix.numbers[index] = result;
 }";
 
-/// A 16 x 16 matrix in the shader's layout (size, then numbers).
 fn matrix(seed: u32) -> Vec<f32> {
     let mut m = vec![16.0, 16.0];
     let mut x = seed;

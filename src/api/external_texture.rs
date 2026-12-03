@@ -1,16 +1,3 @@
-//! `GPUExternalTexture`: `device.importExternalTexture`.
-//!
-//! The spec's sources (`HTMLVideoElement`, `VideoFrame`) do not exist in
-//! NSH, and react-native-webgpu's `NativeBuffer` source is the
-//! react-parity area's. What wgpu can do is react-native-webgpu's other
-//! source, a `GPUTexture` (`rgba8unorm` or `bgra8unorm`, with
-//! `TEXTURE_BINDING`): wgpu 29's `ExternalTexture` with one RGBA plane,
-//! with react-native-webgpu's `cropOrigin`/`cropSize`, `mirrored` and
-//! `rotation` (clockwise, after the mirror) baked into its sample and load
-//! transforms, and `colorSpace: "display-p3"` into its gamut conversion.
-//! It needs wgpu's `EXTERNAL_TEXTURE` feature on the device; without it,
-//! importing is `ERR_WEBGPU_UNSUPPORTED`.
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -21,23 +8,16 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A `GPUExternalTexture` in the registry.
 #[derive(Clone)]
 pub struct ExternalTextureEntry {
-    /// The wgpu object, for a bind group's `externalTexture` entry
-    /// (`wgpu::BindingResource::ExternalTexture`).
     pub external_texture: wgpu::ExternalTexture,
-    /// Its device.
     pub device: Id,
 }
 
-/// `GPUOrigin2D` / `GPUExtent2D`: `[a, b]` or a dictionary.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum Pair {
     Seq(Vec<u32>),
-    // Before `Origin`, whose members all default (it would take any
-    // dictionary).
     Extent {
         width: u32,
         #[serde(default = "one")]
@@ -72,8 +52,6 @@ impl Pair {
     }
 }
 
-/// `GPUExternalTextureDescriptor` with react-native-webgpu's extensions;
-/// `source` a `GPUTexture`'s id.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Descriptor {
@@ -90,7 +68,6 @@ struct Descriptor {
     crop_size: Option<Pair>,
 }
 
-/// The 3x2 column-major affine matrix of `f` (`p = c0 * u + c1 * v + c2`).
 fn affine(f: impl Fn(f32, f32) -> (f32, f32)) -> [f32; 6] {
     let (tx, ty) = f(0.0, 0.0);
     let (ux, uy) = f(1.0, 0.0);
@@ -105,14 +82,11 @@ const SRGB: wgpu::ExternalTextureTransferFunction = wgpu::ExternalTextureTransfe
     k: 12.92,
 };
 
-/// The native half of `GPUExternalTexture`.
 #[module]
 pub struct WgpuExternalTexture;
 
 #[module]
 impl WgpuExternalTexture {
-    /// `device.importExternalTexture(descriptor)` with a `GPUTexture`
-    /// source: the external texture's id.
     pub fn import(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
@@ -134,9 +108,6 @@ impl WgpuExternalTexture {
                 None => (tw.saturating_sub(ox), th.saturating_sub(oy)),
             };
             let rotation = desc.rotation.unwrap_or(0.0);
-            // The plane's format and usage are wgpu's to validate (a
-            // validation error); a crop outside the source throws, as
-            // react-native-webgpu's does.
             if ox > tw || oy > th || cw > tw - ox || ch > th - oy || cw == 0 || ch == 0 {
                 return Err(NativeError::operation(format!(
                     "importExternalTexture: the crop ({ox}, {oy}) + {cw} x {ch} is outside the {tw} x {th} source or empty"
@@ -153,8 +124,6 @@ impl WgpuExternalTexture {
             } else {
                 (cw, ch)
             };
-            // Output (u, v) in [0, 1]² back to the source plane: undo the
-            // rotation, then the mirror, then crop.
             let mirrored = desc.mirrored;
             let (ox, oy, cw_f, ch_f, tw_f, th_f) = (
                 ox as f32, oy as f32, cw as f32, ch as f32, tw as f32, th as f32,
@@ -185,7 +154,6 @@ impl WgpuExternalTexture {
                 }
             };
             let (gamut, src_tf, dst_tf) = if p3 {
-                // Linear sRGB to linear Display P3, column-major.
                 (
                     [
                         0.822_462_1,
@@ -234,9 +202,6 @@ impl WgpuExternalTexture {
         })
     }
 
-    /// `externalTexture.destroy()` (react-native-webgpu's extension):
-    /// releases the plane; idempotent. Sampling it afterwards is a
-    /// validation error at submit.
     pub fn destroy(external_texture: u32) -> Result<(), String> {
         guard(|| {
             let entry = registry::get::<ExternalTextureEntry>(external_texture)?;
@@ -245,8 +210,6 @@ impl WgpuExternalTexture {
         })
     }
 
-    /// Whether `device` can import external textures (wgpu's
-    /// `EXTERNAL_TEXTURE` feature).
     pub fn supported(device: u32) -> Result<bool, String> {
         guard(|| {
             Ok(DeviceEntry::get(device)?
@@ -257,9 +220,6 @@ impl WgpuExternalTexture {
     }
 }
 
-/// The transforms, read back with `textureLoad` of a `texture_external`
-/// in a compute shader (bind groups made by wgpu directly: area (a)'s do
-/// not take external textures yet).
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -291,9 +251,6 @@ mod tests {
     const BLUE: [u8; 4] = [0, 0, 255, 255];
     const WHITE: [u8; 4] = [255, 255, 255, 255];
 
-    /// The external texture `desc` makes of a 2 x 2 (red, green / blue,
-    /// white) texture: its size and texels, row by row.
-    /// An external texture's size and texels.
     type Loaded = ((u32, u32), Vec<[u8; 4]>);
 
     fn load(desc: serde_json::Value) -> Option<Loaded> {
@@ -420,7 +377,6 @@ mod tests {
             load(json!({ "mirrored": true })).unwrap(),
             ((2, 2), vec![GREEN, RED, WHITE, BLUE])
         );
-        // Clockwise: the bottom-left texel comes to the top-left.
         assert_eq!(
             load(json!({ "rotation": 90 })).unwrap(),
             ((2, 2), vec![BLUE, RED, WHITE, GREEN])

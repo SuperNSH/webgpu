@@ -35,19 +35,16 @@ export const RenderBundles = () => {
               arrayStride: SphereLayout.vertexStride,
               attributes: [
                 {
-                  // position
                   shaderLocation: 0,
                   offset: SphereLayout.positionsOffset,
                   format: "float32x3",
                 },
                 {
-                  // normal
                   shaderLocation: 1,
                   offset: SphereLayout.normalOffset,
                   format: "float32x3",
                 },
                 {
-                  // uv
                   shaderLocation: 2,
                   offset: SphereLayout.uvOffset,
                   format: "float32x2",
@@ -67,14 +64,9 @@ export const RenderBundles = () => {
         primitive: {
           topology: "triangle-list",
 
-          // Backface culling since the sphere is solid piece of geometry.
-          // Faces pointing away from the camera will be occluded by faces
-          // pointing toward the camera.
           cullMode: "back",
         },
 
-        // Enable depth testing so that the fragment closest to the camera
-        // is rendered in front.
         depthStencil: {
           depthWriteEnabled: true,
           depthCompare: "less",
@@ -88,14 +80,12 @@ export const RenderBundles = () => {
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
 
-      const uniformBufferSize = 4 * 16; // 4x4 matrix
+      const uniformBufferSize = 4 * 16;
       const uniformBuffer = device.createBuffer({
         size: uniformBufferSize,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
 
-      // Fetch the images and upload them into a GPUTexture.
-      // Fetch the images and upload them into a GPUTexture.
       let planetTexture: GPUTexture;
       {
         const response = await fetchAsset(assets.saturn);
@@ -141,7 +131,6 @@ export const RenderBundles = () => {
         minFilter: "linear",
       });
 
-      // Helper functions to create the required meshes and bind groups for each sphere.
       function createSphereRenderable(
         radius: number,
         widthSegments = 32,
@@ -155,7 +144,6 @@ export const RenderBundles = () => {
           randomness,
         );
 
-        // Create a vertex buffer from the sphere data.
         const vertices = device.createBuffer({
           size: sphereMesh.vertices.byteLength,
           usage: GPUBufferUsage.VERTEX,
@@ -184,7 +172,7 @@ export const RenderBundles = () => {
         texture: GPUTexture,
         transform: Float32Array,
       ): GPUBindGroup {
-        const uniformBufferSize = 4 * 16; // 4x4 matrix
+        const uniformBufferSize = 4 * 16;
         const uniformBuffer = device.createBuffer({
           size: uniformBufferSize,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -219,7 +207,6 @@ export const RenderBundles = () => {
       const transform = mat4.create();
       mat4.identity(transform);
 
-      // Create one large central planet surrounded by a large ring of asteroids
       const planet = createSphereRenderable(1.0);
       planet.bindGroup = createSphereBindGroup(planetTexture, transform);
 
@@ -235,7 +222,6 @@ export const RenderBundles = () => {
 
       function ensureEnoughAsteroids() {
         for (let i = renderables.length; i <= settings.asteroidCount; ++i) {
-          // Place copies of the asteroid in a ring.
           const radius = Math.random() * 1.7 + 1.25;
           const angle = Math.random() * Math.PI * 2;
           const x = Math.sin(angle) * radius;
@@ -258,7 +244,7 @@ export const RenderBundles = () => {
         // @ts-expect-error
         colorAttachments: [
           {
-            view: undefined, // Assigned later
+            view: undefined,
 
             clearValue: [0, 0, 0, 1],
             loadOp: "clear",
@@ -299,10 +285,8 @@ export const RenderBundles = () => {
         const viewMatrix = mat4.identity();
         mat4.translate(viewMatrix, vec3.fromValues(0, 0, -4), viewMatrix);
         const now = Date.now() / 1000;
-        // Tilt the view matrix so the planet looks like it's off-axis.
         mat4.rotateZ(viewMatrix, Math.PI * 0.1, viewMatrix);
         mat4.rotateX(viewMatrix, Math.PI * 0.1, viewMatrix);
-        // Rotate the view matrix slowly so the planet appears to spin.
         mat4.rotateY(viewMatrix, now * 0.05, viewMatrix);
 
         mat4.multiply(projectionMatrix, viewMatrix, modelViewProjectionMatrix);
@@ -310,20 +294,12 @@ export const RenderBundles = () => {
         return modelViewProjectionMatrix;
       }
 
-      // Render bundles function as partial, limited render passes, so we can use the
-      // same code both to render the scene normally and to build the render bundle.
       function renderScene(
         passEncoder: GPURenderPassEncoder | GPURenderBundleEncoder,
       ) {
         passEncoder.setPipeline(pipeline);
         passEncoder.setBindGroup(0, frameBindGroup);
 
-        // Loop through every renderable object and draw them individually.
-        // (Because many of these meshes are repeated, with only the transforms
-        // differing, instancing would be highly effective here. This sample
-        // intentionally avoids using instancing in order to emulate a more complex
-        // scene, which helps demonstrate the potential time savings a render bundle
-        // can provide.)
         let count = 0;
         for (const renderable of renderables) {
           passEncoder.setBindGroup(1, renderable.bindGroup!);
@@ -337,17 +313,6 @@ export const RenderBundles = () => {
         }
       }
 
-      // The render bundle can be encoded once and re-used as many times as needed.
-      // Because it encodes all of the commands needed to render at the GPU level,
-      // those commands will not need to execute the associated JavaScript code upon
-      // execution or be re-validated, which can represent a significant time savings.
-      //
-      // However, because render bundles are immutable once created, they are only
-      // appropriate for rendering content where the same commands will be executed
-      // every time, with the only changes being the contents of the buffers and
-      // textures used. Cases where the executed commands differ from frame-to-frame,
-      // such as when using frustrum or occlusion culling, will not benefit from
-      // using render bundles as much.
       const renderBundleEncoder = device.createRenderBundleEncoder({
         colorFormats: [presentationFormat],
         depthStencilFormat: "depth24plus",

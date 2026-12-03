@@ -1,26 +1,3 @@
-//! Linux: the canvas is a `gtk::Picture` showing frames rendered offscreen
-//! ([`super::offscreen`]).
-//!
-//! A `wgpu::Surface` needs a native window or Wayland surface of its own,
-//! and a GTK 4 widget has neither: GTK 4 dropped child windows, and only a
-//! toplevel's `GdkSurface` maps to an X11 window or `wl_surface`, which GTK
-//! itself renders the whole window into (with GL or Vulkan), so a swapchain
-//! there would fight GTK's renderer. Wayland subsurfaces are GTK's own
-//! business (`GtkGraphicsOffload` takes dmabuf textures, not a surface we
-//! could hand wgpu). So the canvas context renders into a texture, and
-//! `present()` reads it back off the JS thread and hands the pixels to the
-//! picture as a `gdk::MemoryTexture`, on the GTK main loop.
-//!
-//! Cost: one GPU→CPU copy and one CPU→GPU upload per presented frame (a
-//! 1080p frame is 8 MB each way); a frame presented while the last one is
-//! still being read back is dropped. A dmabuf export (Vulkan external
-//! memory into `GdkDmabufTextureBuilder`) would make it zero-copy; wgpu 29
-//! has no API for exporting a texture's memory.
-//!
-//! The view's props: `contextId`. Its size in pixels (allocation × scale
-//! factor) follows the widget on GTK's frame clock and goes to
-//! [`super::offscreen::resize`], so the next frame's texture has it.
-
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 use nsh_core::{JsonValue, prelude::*};
@@ -32,13 +9,10 @@ use nsh_platform_linux::{
 use super::offscreen::{self, Frame};
 use crate::api::canvas_context;
 
-/// The name `<Canvas>` makes its view with (`nativeComponent("webgpu.canvas")`).
 pub const COMPONENT: &str = "webgpu.canvas";
 
 thread_local! {
-    /// The pictures on screen, by context id (GTK main thread only): where
-    /// a presented frame, posted from the readback thread, goes.
-    static PICTURES: RefCell<BTreeMap<u32, gtk::Picture>> = const { RefCell::new(BTreeMap::new()) };
+            static PICTURES: RefCell<BTreeMap<u32, gtk::Picture>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 #[native_components(linux)]
@@ -51,7 +25,6 @@ fn components(components: &Components) {
     );
 }
 
-/// The canvas view.
 struct Canvas {
     picture: gtk::Picture,
     context_id: Rc<RefCell<u32>>,
@@ -67,8 +40,6 @@ impl Canvas {
         picture.set_hexpand(true);
         picture.set_vexpand(true);
         let context_id = Rc::new(RefCell::new(0_u32));
-        // The widget's size in pixels, checked on each frame of GTK's clock
-        // (GTK 4 has no size signal on a plain widget).
         let id = Rc::clone(&context_id);
         let last = RefCell::new((0_u32, 0_u32));
         let tick = picture.add_tick_callback(move |widget, _clock| {
@@ -141,8 +112,6 @@ impl Drop for Canvas {
     }
 }
 
-/// Tells the canvas context the view's size in points and its scale
-/// (`getNativeSurface()`; no pointer: a picture has no native surface).
 fn report(id: u32, widget: &gtk::Widget) {
     canvas_context::set_native(
         id,
@@ -153,7 +122,6 @@ fn report(id: u32, widget: &gtk::Widget) {
     );
 }
 
-/// The widget's size in device pixels (at least 1 × 1).
 fn pixel_size(widget: &gtk::Widget) -> (u32, u32) {
     let scale = widget.scale_factor().max(1);
     (
@@ -162,8 +130,6 @@ fn pixel_size(widget: &gtk::Widget) -> (u32, u32) {
     )
 }
 
-/// Hands `frame` (from the readback thread) to context `id`'s picture on
-/// the GTK main loop.
 fn post(id: u32, frame: Frame) {
     glib::MainContext::default().invoke(move || {
         let Some(picture) = PICTURES.with(|p| p.borrow().get(&id).cloned()) else {
@@ -175,11 +141,8 @@ fn post(id: u32, frame: Frame) {
     });
 }
 
-/// The frame as a texture GTK can draw; `None` for formats GDK has no
-/// memory format for.
 fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
     use wgpu::TextureFormat as F;
-    // An opaque canvas's alpha is ignored, as `alphaMode: "opaque"` says.
     let (format, bpp) = match frame.format {
         F::Rgba8Unorm | F::Rgba8UnormSrgb if frame.opaque => (gdk::MemoryFormat::R8g8b8x8, 4),
         F::Bgra8Unorm | F::Bgra8UnormSrgb if frame.opaque => (gdk::MemoryFormat::B8g8r8x8, 4),

@@ -1,12 +1,7 @@
-// The <Canvas> warnings the reference gives in development: opened as an
-// Android app by canvas-lifecycle.test.tsx, which reads what
-// console.warn printed as texts.
-
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type AndroidCanvasProps, Canvas } from "nsh-webgpu";
 
-// What console.warn printed, shown as texts for the test.
 const warnings = signal<string[]>([]);
 const warn = console.warn;
 console.warn = (...args: unknown[]) => {

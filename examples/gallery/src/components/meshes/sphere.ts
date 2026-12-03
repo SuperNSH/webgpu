@@ -12,7 +12,6 @@ export const SphereLayout = {
   uvOffset: 6 * 4,
 };
 
-// Borrowed and simplified from https://github.com/mrdoob/three.js/blob/master/src/geometries/SphereGeometry.js
 export function createSphereMesh(
   radius: number,
   widthSegments = 32,
@@ -32,12 +31,10 @@ export function createSphereMesh(
   let index = 0;
   const grid = [];
 
-  // generate vertices, normals and uvs
   for (let iy = 0; iy <= heightSegments; iy++) {
     const verticesRow = [];
     const v = iy / heightSegments;
 
-    // special case for the poles
     let uOffset = 0;
     if (iy === 0) {
       uOffset = 0.5 / widthSegments;
@@ -48,13 +45,11 @@ export function createSphereMesh(
     for (let ix = 0; ix <= widthSegments; ix++) {
       const u = ix / widthSegments;
 
-      // Poles should just use the same position all the way around.
       if (ix == widthSegments) {
         vec3.copy(firstVertex, vertex);
       } else if (ix == 0 || (iy != 0 && iy !== heightSegments)) {
         const rr = radius + (Math.random() - 0.5) * 2 * randomness * radius;
 
-        // vertex
         vertex[0] = -rr * Math.cos(u * Math.PI * 2) * Math.sin(v * Math.PI);
         vertex[1] = rr * Math.cos(v * Math.PI);
         vertex[2] = rr * Math.sin(u * Math.PI * 2) * Math.sin(v * Math.PI);
@@ -66,12 +61,10 @@ export function createSphereMesh(
 
       vertices.push(...vertex);
 
-      // normal
       vec3.copy(vertex, normal);
       vec3.normalize(normal, normal);
       vertices.push(...normal);
 
-      // uv
       vertices.push(u + uOffset, 1 - v);
       verticesRow.push(index++);
     }
@@ -79,7 +72,6 @@ export function createSphereMesh(
     grid.push(verticesRow);
   }
 
-  // indices
   for (let iy = 0; iy < heightSegments; iy++) {
     for (let ix = 0; ix < widthSegments; ix++) {
       const a = grid[iy][ix + 1];

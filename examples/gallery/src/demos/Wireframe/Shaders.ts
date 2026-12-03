@@ -1,4 +1,4 @@
-export const solidColorLitWGSL = /*wgsl*/ `struct Uniforms {
+export const solidColorLitWGSL = `struct Uniforms {
   worldViewProjectionMatrix: mat4x4f,
   worldMatrix: mat4x4f,
   color: vec4f,
@@ -29,7 +29,7 @@ struct VSOut {
   return vec4f(uni.color.rgb * light, uni.color.a);
 }`;
 
-export const wireframeWGSL = /*wgsl*/ `struct Uniforms {
+export const wireframeWGSL = `struct Uniforms {
   worldViewProjectionMatrix: mat4x4f,
   worldMatrix: mat4x4f,
   color: vec4f,
@@ -51,27 +51,10 @@ struct VSOut {
 @group(0) @binding(3) var<uniform> line: LineUniforms;
 
 @vertex fn vsIndexedU32(@builtin(vertex_index) vNdx: u32) -> VSOut {
-  // indices make a triangle so for every 3 indices we need to output
-  // 6 values
   let triNdx = vNdx / 6;
-  // 0 1 0 1 0 1  0 1 0 1 0 1  vNdx % 2
-  // 0 0 1 1 2 2  3 3 4 4 5 5  vNdx / 2
-  // 0 1 1 2 2 3  3 4 4 5 5 6  vNdx % 2 + vNdx / 2
-  // 0 1 1 2 2 0  0 1 1 2 2 0  (vNdx % 2 + vNdx / 2) % 3
   let vertNdx = (vNdx % 2 + vNdx / 2) % 3;
   let index = indices[triNdx * 3 + vertNdx];
 
-  // note:
-  //
-  // * if your indices are U16 you could use this
-  //
-  //    let indexNdx = triNdx * 3 + vertNdx;
-  //    let twoIndices = indices[indexNdx / 2];  // indices is u32 but we want u16
-  //    let index = (twoIndices >> ((indexNdx & 1) * 16)) & 0xFFFF;
-  //
-  // * if you're not using indices you could use this
-  //
-  //    let index = triNdx * 3 + vertNdx;
 
   let pNdx = index * line.stride;
   let position = vec4f(positions[pNdx], positions[pNdx + 1], positions[pNdx + 2], 1);
@@ -96,16 +79,6 @@ struct BarycentricCoordinateBasedVSOutput {
   let vertNdx = vNdx % 3;
   let index = indices[vNdx];
 
-  // note:
-  //
-  // * if your indices are U16 you could use this
-  //
-  //    let twoIndices = indices[vNdx / 2];  // indices is u32 but we want u16
-  //    let index = (twoIndices >> ((vNdx & 1) * 16)) & 0xFFFF;
-  //
-  // * if you're not using indices you could use this
-  //
-  //    let index = vNdx;
 
   let pNdx = index * line.stride;
   let position = vec4f(positions[pNdx], positions[pNdx + 1], positions[pNdx + 2], 1);
@@ -113,7 +86,6 @@ struct BarycentricCoordinateBasedVSOutput {
   var vsOut: BarycentricCoordinateBasedVSOutput;
   vsOut.position = uni.worldViewProjectionMatrix * position;
 
-  // emit a barycentric coordinate
   vsOut.barycenticCoord = vec3f(0);
   vsOut.barycenticCoord[vertNdx] = 1.0;
   return vsOut;

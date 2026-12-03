@@ -1,8 +1,3 @@
-//! The encoder's state machine as the spec has it: a pass locks it, a
-//! call on a locked encoder invalidates it, a call on an ended one or an
-//! ended pass is a validation error, `finish()` of an invalid encoder is a
-//! validation error and an invalid command buffer.
-
 use nsh_webgpu::api::{
     command_encoder::WgpuCommandEncoder as Encoder, compute_pass_encoder::WgpuComputePassEncoder,
     device::WgpuDevice, queue::WgpuQueue, render_pass_encoder::WgpuRenderPassEncoder as Pass,
@@ -29,7 +24,6 @@ fn finishing_with_a_pass_open_is_a_validation_error() {
     .unwrap();
     let (commands, error) = scoped(device, || Encoder::finish(encoder, json!(null)).unwrap());
     assert!(error.unwrap().contains("a pass is still open"));
-    // The command buffer is invalid: submitting it is an error too.
     let (_, error) = scoped(device, || {
         WgpuQueue::submit(device, vec![commands]).unwrap()
     });
@@ -47,13 +41,11 @@ fn a_call_on_a_locked_encoder_invalidates_it() {
         json!({ "colorAttachments": [canvas.attachment([0.0; 4])] }),
     )
     .unwrap();
-    // No error yet: the encoder is invalid, not reported...
     let (_, error) = scoped(device, || {
         Encoder::clear_buffer(encoder, buffer, None, None).unwrap()
     });
     assert_eq!(error, None);
     Pass::end(pass).unwrap();
-    // ...until finish().
     let (_, error) = scoped(device, || Encoder::finish(encoder, json!(null)).unwrap());
     assert!(
         error
@@ -89,7 +81,6 @@ fn calls_after_end_and_after_finish_are_validation_errors() {
     assert!(error.unwrap().contains("draw: the render pass has ended"));
     let (_, error) = scoped(device, || Pass::end(pass).unwrap());
     assert!(error.unwrap().contains("already ended"));
-    // The encoder itself is fine.
     let (commands, error) = scoped(device, || Encoder::finish(encoder, json!(null)).unwrap());
     assert_eq!(error, None);
     let (_, error) = scoped(device, || {
@@ -130,8 +121,6 @@ fn an_invalid_pass_invalidates_its_encoder() {
         json!({ "colorAttachments": [canvas.attachment([0.0; 4])] }),
     )
     .unwrap();
-    // Past the buffer's end: wgpu would panic on the slice; it is the
-    // spec's validation error at finish here.
     Pass::set_vertex_buffer(pass, 0, Some(vertices), Some(8.0), Some(16.0)).unwrap();
     Pass::end(pass).unwrap();
     let (_, error) = scoped(device, || Encoder::finish(encoder, json!(null)).unwrap());
@@ -140,7 +129,6 @@ fn an_invalid_pass_invalidates_its_encoder() {
 
 #[test]
 fn enforce_range_offsets_are_type_errors() {
-    // EnforceRange.spec.ts "GPUSize64 as a direct argument".
     let device = device();
     let buffer = buffer_with(device, usage::COPY_SRC, &[0; 16]);
     let encoder = Encoder::create(device, json!(null)).unwrap();

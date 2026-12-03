@@ -1,7 +1,3 @@
-//! `GPUComputePipeline`: `device.createComputePipeline`,
-//! `createComputePipelineAsync` (compiled on a blocking thread, as
-//! `createRenderPipelineAsync` is) and `getBindGroupLayout`.
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 use serde_json::json;
@@ -20,23 +16,18 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A compute pipeline in the registry.
 #[derive(Clone)]
 pub struct ComputePipelineEntry {
-    /// The pipeline.
     pub pipeline: wgpu::ComputePipeline,
-    /// Its device.
     pub device: Id,
 }
 
 impl ComputePipelineEntry {
-    /// Pipeline `id`'s entry, for Rust callers (`None`: no such pipeline).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<ComputePipelineEntry>(id).ok()
     }
 }
 
-/// `GPUComputePipelineDescriptor`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComputePipelineDescriptor {
@@ -46,8 +37,6 @@ struct ComputePipelineDescriptor {
     compute: Stage,
 }
 
-/// A compute pipeline's descriptor with the objects it names looked up,
-/// `Send` to a blocking thread.
 struct Prepared {
     device: wgpu::Device,
     desc: ComputePipelineDescriptor,
@@ -55,7 +44,6 @@ struct Prepared {
     module: wgpu::ShaderModule,
 }
 
-/// Reads `descriptor` for `device` (JS thread).
 fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> {
     let entry = DeviceEntry::get(device)?;
     let desc: ComputePipelineDescriptor = parse("GPUComputePipelineDescriptor", descriptor)?;
@@ -70,10 +58,6 @@ fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> 
 }
 
 impl Prepared {
-    /// Compiles the pipeline (on any thread). An invalid descriptor (a
-    /// missing entry point, a layout that does not match the shader, an
-    /// unknown override constant) is a validation error and an invalid
-    /// pipeline.
     fn build(&self) -> wgpu::ComputePipeline {
         let constants = self.desc.compute.constants();
         self.device
@@ -91,16 +75,11 @@ impl Prepared {
     }
 }
 
-/// The native half of `GPUComputePipeline`.
 #[module]
 pub struct WgpuComputePipeline;
 
 #[module]
 impl WgpuComputePipeline {
-    /// `device.createComputePipeline(descriptor)`: the pipeline's id. An
-    /// invalid descriptor (a missing entry point, a layout that does not
-    /// match the shader, an unknown override constant) is a validation
-    /// error and an invalid pipeline.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let pipeline = prepare(device, descriptor)?.build();
@@ -108,10 +87,6 @@ impl WgpuComputePipeline {
         })
     }
 
-    /// `device.createComputePipelineAsync(descriptor)`: read on the JS
-    /// thread (a `TypeError` rejects), compiled on a blocking thread in
-    /// error scopes of its own. `{ id }`, or `{ error: { reason, message } }`
-    /// (TSX rejects with a `GPUPipelineError`).
     pub async fn create_async(device: u32, descriptor: JsonValue) -> Result<JsonValue, String> {
         let prepared = guard(|| prepare(device, descriptor))?;
         let compiled = blocking(move || in_pipeline_scopes(&prepared.device, || prepared.build()))
@@ -125,8 +100,6 @@ impl WgpuComputePipeline {
         })
     }
 
-    /// `pipeline.getBindGroupLayout(index)`: the layout's id (a new id each
-    /// call). An index past the layout is a validation error.
     pub fn get_bind_group_layout(pipeline: u32, index: u32) -> Result<u32, String> {
         guard(|| {
             let entry = registry::get::<ComputePipelineEntry>(pipeline)?;

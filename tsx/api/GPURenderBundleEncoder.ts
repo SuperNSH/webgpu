@@ -1,6 +1,3 @@
-// GPURenderBundleEncoder: records draws natively; finish() replays them
-// into a wgpu render bundle (src/api/render_bundle_encoder.rs).
-
 import { call, WgpuRenderBundleEncoder } from "../internal/native";
 import { HANDLE, handleOf, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -13,24 +10,20 @@ import { bytesOf } from "./GPUQueue";
 import { GPURenderBundle } from "./GPURenderBundle";
 import type { GPURenderPipeline } from "./GPURenderPipeline";
 
-/** Records draws into a render bundle. */
 export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderBundleEncoder {
   declare readonly __brand: "GPURenderBundleEncoder";
 
-  /** Ends recording: the bundle. */
   finish(descriptor?: GPURenderBundleDescriptor): GPURenderBundle {
     const id = call(() => WgpuRenderBundleEncoder.finish(this[HANDLE], wire(descriptor ?? {})));
     return new GPURenderBundle(INTERNAL, id, descriptor?.label);
   }
 
-  /** The pipeline the next draws use. */
   setPipeline(pipeline: GPURenderPipeline): undefined {
     const p = handleOf(pipeline, "GPURenderPipeline");
     call(() => WgpuRenderBundleEncoder.setPipeline(this[HANDLE], p));
     return undefined;
   }
 
-  /** The index buffer. */
   setIndexBuffer(buffer: GPUBuffer, indexFormat: GPUIndexFormat, offset?: number, size?: number): undefined {
     const b = handleOf(buffer, "GPUBuffer");
     const o = optU64(offset, "offset");
@@ -39,7 +32,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** A vertex buffer (`null` unbinds the slot). */
   setVertexBuffer(slot: number, buffer: GPUBuffer | null | undefined, offset?: number, size?: number): undefined {
     const sl = u32(slot, "slot");
     const b = buffer === null || buffer === undefined ? null : handleOf(buffer, "GPUBuffer");
@@ -49,7 +41,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** Draws vertices. */
   draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): undefined {
     const args = [
       u32(vertexCount, "vertexCount"),
@@ -61,7 +52,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** Draws indexed vertices. */
   drawIndexed(
     indexCount: number,
     instanceCount?: number,
@@ -80,7 +70,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** Draws with arguments from a buffer. */
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
     const b = handleOf(indirectBuffer, "GPUBuffer");
     const o = u64(indirectOffset, "indirectOffset");
@@ -88,7 +77,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** Draws indexed with arguments from a buffer. */
   drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
     const b = handleOf(indirectBuffer, "GPUBuffer");
     const o = u64(indirectOffset, "indirectOffset");
@@ -96,7 +84,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** Binds a bind group (`null` unbinds), with its dynamic offsets. */
   setBindGroup(
     index: number,
     bindGroup: GPUBindGroup | null | undefined,
@@ -111,7 +98,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /** Sets immediate data: `size` elements of `data` from `dataOffset`. */
   setImmediates(rangeOffset: number, data: GPUAllowSharedBufferSource, dataOffset?: number, dataSize?: number): undefined {
     const o = u32(rangeOffset, "rangeOffset");
     const bytes = bytesOf(data, optU64(dataOffset, "dataOffset"), optU64(dataSize, "size"), "setImmediates");
@@ -119,21 +105,15 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     return undefined;
   }
 
-  /**
-   * Opens a debug group. wgpu's render bundles have no debug groups, so
-   * the group is not recorded (docs/parity/commands.md).
-   */
   pushDebugGroup(groupLabel: string): undefined {
     void String(groupLabel);
     return undefined;
   }
 
-  /** Closes the debug group (not recorded, see pushDebugGroup). */
   popDebugGroup(): undefined {
     return undefined;
   }
 
-  /** Marks a point for debuggers (not recorded, see pushDebugGroup). */
   insertDebugMarker(markerLabel: string): undefined {
     void String(markerLabel);
     return undefined;
@@ -144,7 +124,6 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
   }
 }
 
-/** `device.createRenderBundleEncoder(descriptor)`. */
 export function createRenderBundleEncoder(
   device: GPUDevice,
   descriptor: GPURenderBundleEncoderDescriptor,

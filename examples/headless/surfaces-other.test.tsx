@@ -1,10 +1,3 @@
-// Area surfaces-other in TSX: the web canvas (tsx/surface/web.tsx), headless.
-// Off the web it stands down (no browser GPU, no canvas, no context); with
-// `platform: "web"` its view is a view named after the context
-// (`rnwgpu-canvas-<id>`, where the browser's `<canvas>` goes). The browser
-// itself is examples/canvas-web, run with `nsh run --target web`
-// (docs/parity/surfaces-other.md "Web").
-
 import { describe, expect, open, test } from "nsh/test";
 import {
   allocateContextIdWeb,
@@ -45,6 +38,5 @@ test("on the web the canvas view is a view named after its context, filling its 
   expect(app.count("id:rnwgpu-canvas-1")).toBe(1);
   const layout = app.layout("id:rnwgpu-canvas-1");
   expect(layout !== null && layout.width > 300 && layout.height > 300).toBe(true);
-  // Headless has no DOM: the `<canvas>` never comes, so drawing never starts.
   expect(app.texts()).toContain("waiting for the canvas");
 });

@@ -1,12 +1,9 @@
-//! Buffer mapping: copy-in/copy-out through `getMappedRange` and `unmap`.
-
 use nsh_webgpu::api::{buffer::WgpuBuffer, command_encoder::WgpuCommandEncoder, queue::WgpuQueue};
 use nsh_webgpu::bytes::Bytes;
 use serde_json::json;
 
 use crate::common::{device, wait};
 
-/// `GPUBufferUsage`.
 const MAP_READ: u32 = 0x1;
 const MAP_WRITE: u32 = 0x2;
 const COPY_SRC: u32 = 0x4;
@@ -21,7 +18,6 @@ fn bytes_written_to_a_mapped_range_reach_the_buffer_on_unmap() {
     )
     .unwrap();
     assert_eq!(WgpuBuffer::map_state(source).unwrap(), "mapped");
-    // mappedAtCreation starts zeroed.
     assert_eq!(
         WgpuBuffer::get_mapped_range(source, None, None).unwrap(),
         vec![0; 16]
@@ -44,7 +40,6 @@ fn bytes_written_to_a_mapped_range_reach_the_buffer_on_unmap() {
     assert_eq!(WgpuBuffer::map_state(target).unwrap(), "pending");
     wait(ticket).unwrap();
     assert_eq!(WgpuBuffer::map_state(target).unwrap(), "mapped");
-    // Only the mapped range, and only aligned sub-ranges of it.
     assert_eq!(
         WgpuBuffer::get_mapped_range(target, Some(8.0), None).unwrap(),
         (9..=16).collect::<Vec<u8>>()
@@ -114,7 +109,6 @@ fn ranges_whose_end_overflows_u64_are_rejected_not_wrapped() {
     let device = device();
     let buffer =
         WgpuBuffer::create(device, json!({ "size": 16, "usage": MAP_READ | COPY_DST })).unwrap();
-    // 2^63 + 2^63 wraps to 0 in u64.
     let half = 9_223_372_036_854_775_808.0;
     let ticket = WgpuBuffer::map_async(buffer, 1, Some(half), Some(half)).unwrap();
     let error = wait(ticket).unwrap_err();

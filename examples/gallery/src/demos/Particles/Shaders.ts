@@ -1,6 +1,4 @@
-export const particleWGSL = /* wgsl */ `////////////////////////////////////////////////////////////////////////////////
-// Utilities
-////////////////////////////////////////////////////////////////////////////////
+export const particleWGSL = `////////////////////////////////////////////////////////////////////////////////
 var<private> rand_seed : vec2f;
 
 fn init_rand(invocation_id : u32, seed : vec4f) {
@@ -15,9 +13,6 @@ fn rand() -> f32 {
   return rand_seed.y;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Vertex shader
-////////////////////////////////////////////////////////////////////////////////
 struct RenderParams {
   modelViewProjectionMatrix : mat4x4f,
   right : vec3f,
@@ -48,20 +43,13 @@ fn vs_main(in : VertexInput) -> VertexOutput {
   return out;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Fragment shader
-////////////////////////////////////////////////////////////////////////////////
 @fragment
 fn fs_main(in : VertexOutput) -> @location(0) vec4f {
   var color = in.color;
-  // Apply a circular particle alpha mask
   color.a = color.a * max(1.0 - length(in.quad_pos), 0.0);
   return color;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// Simulation Compute shader
-////////////////////////////////////////////////////////////////////////////////
 struct SimulationParams {
   deltaTime : f32,
   brightnessFactor : f32,
@@ -91,31 +79,16 @@ fn simulate(@builtin(global_invocation_id) global_invocation_id : vec3u) {
 
   var particle = data.particles[idx];
 
-  // Apply gravity
   particle.velocity.z = particle.velocity.z - sim_params.deltaTime * 0.5;
 
-  // Basic velocity integration
   particle.position = particle.position + sim_params.deltaTime * particle.velocity;
 
-  // Age each particle. Fade out before vanishing.
   particle.lifetime = particle.lifetime - sim_params.deltaTime;
   particle.color.a = smoothstep(0.0, 0.5, particle.lifetime);
 
-  // If the lifetime has gone negative, then the particle is dead and should be
-  // respawned.
   if (particle.lifetime < 0.0) {
-    // Use the probability map to find where the particle should be spawned.
-    // Starting with the 1x1 mip level.
     var coord : vec2i;
     for (var level = u32(textureNumLevels(texture) - 1); level > 0; level--) {
-      // Load the probability value from the mip-level
-      // Generate a random number and using the probabilty values, pick the
-      // next texel in the next largest mip level:
-      //
-      // 0.0    probabilites.r    probabilites.g    probabilites.b   1.0
-      //  |              |              |              |              |
-      //  |   TOP-LEFT   |  TOP-RIGHT   | BOTTOM-LEFT  | BOTTOM_RIGHT |
-      //
       let probabilites = textureLoad(texture, coord, level);
       let value = vec4f(rand());
       let mask = (value >= vec4f(0.0, probabilites.xyz)) & (value < probabilites);
@@ -135,12 +108,11 @@ fn simulate(@builtin(global_invocation_id) global_invocation_id : vec3u) {
     particle.lifetime = 0.5 + rand() * 3.0;
   }
 
-  // Store the new particle value
   data.particles[idx] = particle;
 }
 `;
 
-export const probabilityMapWGSL = /* wgsl */ `struct UBO {
+export const probabilityMapWGSL = `struct UBO {
   width : u32,
 }
 
@@ -155,12 +127,6 @@ struct Buffer {
 @binding(3) @group(0) var tex_out : texture_storage_2d<rgba8unorm, write>;
 
 
-////////////////////////////////////////////////////////////////////////////////
-// import_level
-//
-// Loads the alpha channel from a texel of the source image, and writes it to
-// the buf_out.weights.
-////////////////////////////////////////////////////////////////////////////////
 @compute @workgroup_size(64)
 fn import_level(@builtin(global_invocation_id) coord : vec3u) {
   _ = &buf_in;
@@ -168,14 +134,6 @@ fn import_level(@builtin(global_invocation_id) coord : vec3u) {
   buf_out.weights[offset] = textureLoad(tex_in, vec2i(coord.xy), 0).w;
 }
 
-////////////////////////////////////////////////////////////////////////////////
-// export_level
-//
-// Loads 4 f32 weight values from buf_in.weights, and stores summed value into
-// buf_out.weights, along with the calculated 'probabilty' vec4 values into the
-// mip level of tex_out. See simulate() in particle.wgsl to understand the
-// probability logic.
-////////////////////////////////////////////////////////////////////////////////
 @compute @workgroup_size(64)
 fn export_level(@builtin(global_invocation_id) coord : vec3u) {
   if (all(coord.xy < vec2u(textureDimensions(tex_out)))) {

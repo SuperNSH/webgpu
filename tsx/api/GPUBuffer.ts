@@ -1,10 +1,3 @@
-// GPUBuffer: createBuffer, mapping, destroy.
-//
-// Mapping is copy-in/copy-out: getMappedRange returns a fresh ArrayBuffer
-// holding a copy of the mapped bytes; unmap() writes each range back to
-// the buffer when it was mapped for writing (mappedAtCreation or
-// GPUMapMode.WRITE), then detaches the ArrayBuffers as the spec does.
-
 import { call, callAsync, Wgpu, WgpuBuffer } from "../internal/native";
 import { HANDLE, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -14,28 +7,23 @@ import type { GPUDevice } from "./GPUDevice";
 export { enforceRange, optionalRange, U32_MAX, U64_MAX, withIntegers } from "../internal/range";
 import { enforceRange, optionalRange, U32_MAX, U64_MAX, withIntegers } from "../internal/range";
 
-/** A range getMappedRange gave out. */
 interface MappedRange {
   offset: number;
   size: number;
   buffer: ArrayBuffer;
 }
 
-/** Detaches `buffer` (byteLength 0), where the engine can. */
 function detach(buffer: ArrayBuffer): void {
   const transfer = (buffer as ArrayBuffer & { transfer?: () => ArrayBuffer }).transfer;
   if (typeof transfer === "function") {
     try {
       transfer.call(buffer);
     } catch {
-      // Detached already.
     }
   }
 }
 
-/** A block of GPU memory. */
 export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
-  /** The class name (react-native-webgpu's `__brand`). */
   get __brand(): "GPUBuffer" {
     return "GPUBuffer";
   }
@@ -55,27 +43,18 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
     this.#writable = !!descriptor.mappedAtCreation;
   }
 
-  /** Its size in bytes. */
   get size(): number {
     return this.#size;
   }
 
-  /** Its `GPUBufferUsage` flags. */
   get usage(): number {
     return this.#usage;
   }
 
-  /** `"unmapped"`, `"pending"` (mapAsync is waiting) or `"mapped"`. */
   get mapState(): GPUBufferMapState {
     return this.#state;
   }
 
-  /**
-   * Maps `[offset, offset + size)` for `mode` (GPUMapMode.READ or WRITE)
-   * once the GPU is done with the buffer. Rejects with an OperationError
-   * when the buffer is not unmapped or the map is invalid, an AbortError
-   * when unmap() or destroy() comes first.
-   */
   async mapAsync(mode: number, offset?: number, size?: number): Promise<undefined> {
     mode = enforceRange(mode, "mapAsync mode", U32_MAX);
     offset = optionalRange(offset, "mapAsync offset");
@@ -101,13 +80,6 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
     return undefined;
   }
 
-  /**
-   * A copy of the mapped bytes `[offset, offset + size)` as an ArrayBuffer.
-   * Writes to it reach the buffer on unmap() when it is mapped for
-   * writing. Throws an OperationError when the buffer is not mapped, or the
-   * range overlaps one given out before, is outside the mapping or is
-   * misaligned.
-   */
   getMappedRange(offset?: number, size?: number): ArrayBuffer {
     if (this.#state !== "mapped") {
       throw new DOMException("getMappedRange: the buffer is not mapped", "OperationError");
@@ -127,7 +99,6 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
     return buffer;
   }
 
-  /** Ends the mapping: the GPU can use the buffer again. */
   unmap(): undefined {
     const ranges = this.#ranges;
     this.#ranges = [];
@@ -145,7 +116,6 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
     return undefined;
   }
 
-  /** Frees its memory; unmaps it first. */
   destroy(): undefined {
     if (this.#state !== "unmapped") this.unmap();
     call(() => WgpuBuffer.destroy(this[HANDLE]));
@@ -157,7 +127,6 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
   }
 }
 
-/** `device.createBuffer(descriptor)`. */
 export function createBuffer(device: GPUDevice, descriptor: GPUBufferDescriptor): GPUBuffer {
   if (descriptor === undefined || descriptor === null) throw new TypeError("createBuffer: a descriptor is required");
   descriptor = withIntegers(descriptor, "GPUBufferDescriptor", [

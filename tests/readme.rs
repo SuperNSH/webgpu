@@ -1,7 +1,3 @@
-//! The README's example is `examples/headless/samples/readme.app.tsx`, byte
-//! for byte: that file is type-checked and mounted by `nsh test` in
-//! `examples/headless` (`samples.test.tsx`), so the README shows tested code.
-
 #[test]
 fn the_readme_example_is_the_tested_sample() {
     let root = env!("CARGO_MANIFEST_DIR");

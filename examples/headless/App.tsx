@@ -1,6 +1,3 @@
-// Renders the reference's Triangle offscreen through nsh-webgpu and shows
-// what it read back: the headless check of the TSX classes on the GPU.
-
 import { mount, signal, Text, View } from "nsh";
 import { pixel, redCount, renderTriangle } from "./triangle";
 

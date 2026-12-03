@@ -18,18 +18,16 @@ import {
   vertexWGSL,
 } from "./Shaders";
 
-// Two planes close to each other for depth precision test
-const geometryVertexSize = 4 * 8; // Byte size of one geometry vertex.
+const geometryVertexSize = 4 * 8;
 const geometryPositionOffset = 0;
-const geometryColorOffset = 4 * 4; // Byte offset of geometry vertex color attribute.
+const geometryColorOffset = 4 * 4;
 const geometryDrawCount = 6 * 2;
 
-const d = 0.0001; // half distance between two planes
-const o = 0.5; // half x offset to shift planes so they are only partially overlaping
+const d = 0.0001;
+const o = 0.5;
 
 // prettier-ignore
 export const geometryVertexArray = new Float32Array([
-  // float4 position, float4 color
   -1 - o, -1, d, 1, 1, 0, 0, 1,
   1 - o, -1, d, 1, 1, 0, 0, 1,
   -1 - o, 1, d, 1, 1, 0, 0, 1,
@@ -48,8 +46,8 @@ export const geometryVertexArray = new Float32Array([
 const xCount = 1;
 const yCount = 5;
 const numInstances = xCount * yCount;
-const matrixFloatCount = 16; // 4x4 matrix
-const matrixStride = 4 * matrixFloatCount; // 64;
+const matrixFloatCount = 16;
+const matrixStride = 4 * matrixFloatCount;
 
 const depthRangeRemapMatrix = mat4.identity();
 depthRangeRemapMatrix[10] = -1;
@@ -100,7 +98,6 @@ export const ReversedZ = () => {
       ],
     });
 
-    // Model, view, projection matrices
     const uniformBindGroupLayout = device.createBindGroupLayout({
       entries: [
         {
@@ -124,8 +121,6 @@ export const ReversedZ = () => {
       bindGroupLayouts: [uniformBindGroupLayout],
     });
 
-    // depthPrePass is used to render scene to the depth texture
-    // this is not needed if you just want to use reversed z to render a scene
     const depthPrePassRenderPipelineDescriptorBase = {
       layout: depthPrePassRenderPipelineLayout,
       vertex: {
@@ -137,7 +132,6 @@ export const ReversedZ = () => {
             arrayStride: geometryVertexSize,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: geometryPositionOffset,
                 format: "float32x4",
@@ -157,8 +151,6 @@ export const ReversedZ = () => {
       },
     } as GPURenderPipelineDescriptor;
 
-    // we need the depthCompare to fit the depth buffer mode we are using.
-    // this is the same for other passes
     const depthPrePassPipelines: GPURenderPipeline[] = [];
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-expect-error
@@ -173,8 +165,6 @@ export const ReversedZ = () => {
     depthPrePassPipelines[DepthBufferMode.Reversed] =
       device.createRenderPipeline(depthPrePassRenderPipelineDescriptorBase);
 
-    // precisionPass is to draw precision error as color of depth value stored in depth buffer
-    // compared to that directly calcualated in the shader
     const precisionPassRenderPipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [uniformBindGroupLayout, depthTextureBindGroupLayout],
     });
@@ -189,7 +179,6 @@ export const ReversedZ = () => {
             arrayStride: geometryVertexSize,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: geometryPositionOffset,
                 format: "float32x4",
@@ -234,7 +223,6 @@ export const ReversedZ = () => {
   precisionPassRenderPipelineDescriptorBase
 );
 
-    // colorPass is the regular render pass to render the scene
     const colorPassRenderPiplineLayout = device.createPipelineLayout({
       bindGroupLayouts: [uniformBindGroupLayout],
     });
@@ -249,13 +237,11 @@ export const ReversedZ = () => {
             arrayStride: geometryVertexSize,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: geometryPositionOffset,
                 format: "float32x4",
               },
               {
-                // color
                 shaderLocation: 1,
                 offset: geometryColorOffset,
                 format: "float32x4",
@@ -300,9 +286,6 @@ export const ReversedZ = () => {
       colorPassRenderPipelineDescriptorBase,
     );
 
-    // textureQuadPass is draw a full screen quad of depth texture
-    // to see the difference of depth value using reversed z compared to default depth buffer usage
-    // 0.0 will be the furthest and 1.0 will be the closest
     const textureQuadPassPiplineLayout = device.createPipelineLayout({
       bindGroupLayouts: [depthTextureBindGroupLayout],
     });
@@ -354,16 +337,11 @@ export const ReversedZ = () => {
       },
     };
 
-    // drawPassDescriptor and drawPassLoadDescriptor are used for drawing
-    // the scene twice using different depth buffer mode on splitted viewport
-    // of the same canvas
-    // see the difference of the loadOp of the colorAttachments
     const drawPassDescriptor: GPURenderPassDescriptor = {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error
       colorAttachments: [
         {
-          // view is acquired and set in render loop.
           view: undefined,
 
           clearValue: [0.0, 0.0, 0.5, 1.0],
@@ -384,7 +362,6 @@ export const ReversedZ = () => {
       // @ts-expect-error
       colorAttachments: [
         {
-          // attachment is acquired and set in render loop.
           view: undefined,
 
           loadOp: "load",
@@ -406,7 +383,6 @@ export const ReversedZ = () => {
       // @ts-expect-error
       colorAttachments: [
         {
-          // view is acquired and set in render loop.
           view: undefined,
 
           clearValue: [0.0, 0.0, 0.5, 1.0],
@@ -420,7 +396,6 @@ export const ReversedZ = () => {
       // @ts-expect-error
       colorAttachments: [
         {
-          // view is acquired and set in render loop.
           view: undefined,
 
           loadOp: "load",
@@ -450,11 +425,11 @@ export const ReversedZ = () => {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     const cameraMatrixBuffer = device.createBuffer({
-      size: 4 * 16, // 4x4 matrix
+      size: 4 * 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     const cameraMatrixReversedDepthBuffer = device.createBuffer({
-      size: 4 * 16, // 4x4 matrix
+      size: 4 * 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -524,8 +499,6 @@ export const ReversedZ = () => {
     const viewMatrix = mat4.translation(vec3.fromValues(0, 0, -12));
 
     const aspect = (0.5 * canvas.width) / canvas.height;
-    // wgpu-matrix perspective doesn't handle zFar === Infinity now.
-    // https://github.com/greggman/wgpu-matrix/issues/9
     const projectionMatrix = mat4.perspective(
       (2 * Math.PI) / 5,
       aspect,
@@ -534,7 +507,6 @@ export const ReversedZ = () => {
     );
 
     const viewProjectionMatrix = mat4.multiply(projectionMatrix, viewMatrix);
-    // to use 1/z we just multiple depthRangeRemapMatrix to our default camera view projection matrix
     const reversedRangeViewProjectionMatrix = mat4.multiply(
       depthRangeRemapMatrix,
       viewProjectionMatrix,
@@ -658,7 +630,6 @@ export const ReversedZ = () => {
           }
         }
       } else {
-        // depth texture quad
         for (const m of depthBufferModes) {
           {
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment

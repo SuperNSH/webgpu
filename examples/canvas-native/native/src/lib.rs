@@ -1,12 +1,3 @@
-//! The canvas example's own crate: `CanvasDemo.draw(contextId, frame)`
-//! renders a triangle over a clear color that cycles with `frame` into the
-//! `webgpu.canvas` view of context `contextId`, straight on the
-//! `wgpu::Surface` the platform view attached (`nsh_webgpu::surface::views`)
-//! or, on Linux, through the offscreen target its picture shows
-//! (`nsh_webgpu::surface::offscreen`). It stands in for `GPUCanvasContext`
-//! (area surfaces-apple) so the platform views can be seen on screen on
-//! their own.
-
 use std::sync::{Mutex, OnceLock};
 
 use nsh_core::prelude::*;
@@ -28,7 +19,6 @@ fn fs() -> @location(0) vec4f {
   return vec4f(1.0, 0.0, 0.0, 1.0);
 }";
 
-/// The GPU objects the demo draws with.
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -47,8 +37,6 @@ fn gpu(surface: &wgpu::Surface<'_>) -> Result<std::sync::MutexGuard<'static, Opt
         .unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         let instance = nsh_webgpu::instance::instance();
-        // The adapters that can present to the surface, Vulkan / DX12 / Metal
-        // before GL (what wgpu's default `request_adapter` does not promise).
         let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         let listed: Vec<String> = all
             .iter()
@@ -163,14 +151,11 @@ fn encode(gpu: &Gpu, view: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline, 
     gpu.queue.submit([encoder.finish()]);
 }
 
-/// Draws the demo into a canvas view.
 #[module]
 pub struct CanvasDemo;
 
 #[module]
 impl CanvasDemo {
-    /// Draws frame `frame` into context `context`'s view; what happened, as
-    /// text for the screen (`"waiting"` until the view attached a surface).
     pub fn draw(context: u32, frame: u32) -> Result<String, String> {
         let Some(view) = views::get(context) else {
             return Ok(format!("context {context}: waiting for the surface"));

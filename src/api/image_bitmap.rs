@@ -1,17 +1,3 @@
-//! `createImageBitmap`: decoded images for `copyExternalImageToTexture`.
-//!
-//! react-native-webgpu decodes encoded bytes (an `ArrayBuffer` or a view;
-//! a `Blob` on the web) with the platform's decoder into RGBA8 and keeps
-//! them premultiplied unless `premultiplyAlpha: "none"`. Here the `image`
-//! crate decodes PNG, JPEG and WebP, and the spec's other options are
-//! applied too (react-native-webgpu ignores them; its reference clients
-//! implement them): the crop rectangle, `resizeWidth`/`resizeHeight`
-//! (bilinear, `"pixelated"` nearest), `imageOrientation: "flipY"`, in the
-//! spec's order (crop, resize, orientation, alpha). `colorSpaceConversion`
-//! is accepted and ignored (no ICC profiles: the bytes as encoded).
-//!
-//! An `ImageData` (straight RGBA8 from TSX) makes a bitmap the same way.
-
 use std::sync::Arc;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -27,22 +13,14 @@ use crate::{
     registry::{self, Id},
 };
 
-/// An `ImageBitmap` in the registry: RGBA8 rows, top to bottom.
 #[derive(Clone)]
 pub struct ImageBitmapEntry {
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
-    /// `width * height * 4` bytes.
     pub pixels: Arc<Vec<u8>>,
-    /// Whether the color channels are premultiplied by alpha.
     pub premultiplied: bool,
 }
 
-/// Converts RGBA8 `data` between straight and premultiplied alpha in
-/// place, with react-native-webgpu's integer rounding
-/// (`ImageBitmap.h` `convertAlpha`), so results are bit-exact with it.
 pub fn convert_alpha(data: &mut [u8], source_premultiplied: bool, destination_premultiplied: bool) {
     if source_premultiplied == destination_premultiplied {
         return;
@@ -62,11 +40,9 @@ pub fn convert_alpha(data: &mut [u8], source_premultiplied: bool, destination_pr
     }
 }
 
-/// `ImageBitmapOptions`, plus the crop rectangle of the 6-argument form.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Options {
-    /// `[sx, sy, sw, sh]`.
     crop: Option<[f64; 4]>,
     #[serde(default)]
     premultiply_alpha: Option<String>,
@@ -76,13 +52,11 @@ struct Options {
     resize_height: Option<f64>,
     #[serde(default)]
     resize_quality: Option<String>,
-    /// Accepted, ignored (no color management).
     #[serde(default)]
     #[allow(dead_code)]
     color_space_conversion: Option<String>,
 }
 
-/// An RGBA8 image, straight alpha.
 struct Image {
     width: u32,
     height: u32,
@@ -97,8 +71,6 @@ fn range_error(message: impl Into<String>) -> NativeError {
     NativeError::new(ErrorName::RangeError, message)
 }
 
-/// The crop rectangle as the spec reads it: a negative width or height
-/// extends left or up; pixels outside the image are transparent black.
 fn crop(image: &Image, [sx, sy, sw, sh]: [f64; 4]) -> Result<Image, NativeError> {
     if sw == 0.0 || sh == 0.0 {
         return Err(range_error(
@@ -136,8 +108,6 @@ fn crop(image: &Image, [sx, sy, sw, sh]: [f64; 4]) -> Result<Image, NativeError>
     })
 }
 
-/// Bilinear resampling with edge clamp (the reference node client's
-/// `resize`), or nearest for `"pixelated"`.
 fn resize(image: &Image, width: u32, height: u32, nearest: bool) -> Image {
     let (sw, sh) = (image.width as usize, image.height as usize);
     let mut data = vec![0u8; width as usize * height as usize * 4];
@@ -189,7 +159,6 @@ fn flip_vertically(image: &mut Image) {
     }
 }
 
-/// `[EnforceRange] unsigned long` for a resize dimension.
 fn dimension(name: &str, value: f64) -> Result<u32, NativeError> {
     if !value.is_finite() || value.trunc() < 0.0 || value.trunc() > f64::from(u32::MAX) {
         return Err(NativeError::type_error(format!(
@@ -199,7 +168,6 @@ fn dimension(name: &str, value: f64) -> Result<u32, NativeError> {
     Ok(value.trunc() as u32)
 }
 
-/// Applies `options` to straight `image` in the spec's order; the bitmap.
 fn finish(mut image: Image, options: &Options) -> Result<ImageBitmapEntry, NativeError> {
     if let Some(rect) = options.crop {
         image = crop(&image, rect)?;
@@ -249,7 +217,6 @@ fn finish(mut image: Image, options: &Options) -> Result<ImageBitmapEntry, Nativ
     })
 }
 
-/// Decodes encoded image `bytes` (PNG, JPEG, WebP) with `options`.
 pub fn decode_bitmap(bytes: &[u8], options: JsonValue) -> Result<ImageBitmapEntry, NativeError> {
     let options: Options = parse("ImageBitmapOptions", options)?;
     let decoded = image::load_from_memory(bytes)
@@ -274,15 +241,11 @@ fn described(id: Id, entry: &ImageBitmapEntry) -> JsonValue {
     json!({ "id": id, "width": entry.width, "height": entry.height, "premultiplied": entry.premultiplied })
 }
 
-/// The native half of `ImageBitmap`.
 #[module]
 pub struct WgpuImageBitmap;
 
 #[module]
 impl WgpuImageBitmap {
-    /// `createImageBitmap(bytes, options)`: decodes off the JS thread;
-    /// `{ id, width, height, premultiplied }`. Bytes that do not decode
-    /// reject with an `InvalidStateError`.
     pub async fn decode(bytes: Bytes, options: JsonValue) -> Result<JsonValue, String> {
         let entry = blocking(move || decode_bitmap(&bytes.0, options))
             .await
@@ -291,8 +254,6 @@ impl WgpuImageBitmap {
         Ok(described(id, &entry))
     }
 
-    /// `createImageBitmap(imageData, options)`: straight RGBA8 `pixels`,
-    /// `width` × `height`; `{ id, width, height, premultiplied }`.
     pub fn from_pixels(
         pixels: Bytes,
         width: u32,
@@ -320,12 +281,10 @@ impl WgpuImageBitmap {
         })
     }
 
-    /// The bitmap's pixels, RGBA8 rows (premultiplied when it is).
     pub fn pixels(bitmap: u32) -> Result<Vec<u8>, String> {
         guard(|| Ok(registry::get::<ImageBitmapEntry>(bitmap)?.pixels.to_vec()))
     }
 
-    /// `bitmap.close()`: its pixels go.
     pub fn close(bitmap: u32) {
         if registry::get::<ImageBitmapEntry>(bitmap).is_ok() {
             registry::release(bitmap);

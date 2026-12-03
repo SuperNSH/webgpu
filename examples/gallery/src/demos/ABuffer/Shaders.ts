@@ -1,4 +1,4 @@
-export const opaqueWGSL = /*wgsl*/ `struct Uniforms {
+export const opaqueWGSL = `struct Uniforms {
   modelViewProjectionMatrix: mat4x4f,
 };
 
@@ -13,7 +13,6 @@ struct VertexOutput {
 fn main_vs(@location(0) position: vec4f, @builtin(instance_index) instance: u32) -> VertexOutput {
   var output: VertexOutput;
 
-  // distribute instances into a staggered 4x4 grid
   const gridWidth = 125.0;
   const cellSize = gridWidth / 4.0;
   let row = instance / 2u;
@@ -44,7 +43,7 @@ fn main_fs(@location(0) @interpolate(flat) instance: u32) -> @location(0) vec4f 
 }
 `;
 
-export const translucentWGSL = /*wgsl*/ `struct Uniforms {
+export const translucentWGSL = `struct Uniforms {
   modelViewProjectionMatrix: mat4x4f,
   maxStorableFragments: u32,
   targetWidth: u32,
@@ -84,7 +83,6 @@ struct VertexOutput {
 fn main_vs(@location(0) position: vec4f, @builtin(instance_index) instance: u32) -> VertexOutput {
   var output: VertexOutput;
 
-  // distribute instances into a staggered 4x4 grid
   const gridWidth = 125.0;
   const cellSize = gridWidth / 4.0;
   let row = instance / 2u;
@@ -115,19 +113,14 @@ fn main_fs(@builtin(position) position: vec4f, @location(0) @interpolate(flat) i
   let fragCoords = vec2i(position.xy);
   let opaqueDepth = textureLoad(opaqueDepthTexture, fragCoords, 0);
 
-  // reject fragments behind opaque objects
   if position.z >= opaqueDepth {
     discard;
   }
 
-  // The index in the heads buffer corresponding to the head data for the fragment at
-  // the current location.
   let headsIndex = u32(fragCoords.y - sliceInfo.sliceStartY) * uniforms.targetWidth + u32(fragCoords.x);
 
-  // The index in the linkedList buffer at which to store the new fragment
   let fragIndex = atomicAdd(&heads.numFragments, 1u);
 
-  // If we run out of space to store the fragments, we just lose them
   if fragIndex < uniforms.maxStorableFragments {
     let lastHead = atomicExchange(&heads.data[headsIndex], fragIndex);
     linkedList.data[fragIndex].depth = position.z;
@@ -137,7 +130,7 @@ fn main_fs(@builtin(position) position: vec4f, @location(0) @interpolate(flat) i
 }
 `;
 
-export const compositeWGSL = /*wgsl*/ `struct Uniforms {
+export const compositeWGSL = `struct Uniforms {
   modelViewProjectionMatrix: mat4x4f,
   maxStorableFragments: u32,
   targetWidth: u32,
@@ -167,7 +160,6 @@ struct LinkedList {
 @binding(2) @group(0) var<storage, read_write> linkedList: LinkedList;
 @binding(3) @group(0) var<uniform> sliceInfo: SliceInfo;
 
-// Output a full screen quad
 @vertex
 fn main_vs(@builtin(vertex_index) vertIndex: u32) -> @builtin(position) vec4f {
   const position = array<vec2f, 6>(
@@ -187,7 +179,6 @@ fn main_fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let fragCoords = vec2i(position.xy);
   let headsIndex = u32(fragCoords.y - sliceInfo.sliceStartY) * uniforms.targetWidth + u32(fragCoords.x);
 
-  // The maximum layers we can process for any pixel
   const maxLayers = 12u;
 
   var layers: array<LinkedListElement, maxLayers>;
@@ -195,7 +186,6 @@ fn main_fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   var numLayers = 0u;
   var elementIndex = heads.data[headsIndex];
 
-  // copy the list elements into an array up to the maximum amount of layers
   while elementIndex != 0xFFFFFFFFu && numLayers < maxLayers {
     layers[numLayers] = linkedList.data[elementIndex];
     numLayers++;
@@ -206,7 +196,6 @@ fn main_fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
     discard;
   }
   
-  // sort the fragments by depth
   for (var i = 1u; i < numLayers; i++) {
     let toInsert = layers[i];
     var j = i;
@@ -219,10 +208,8 @@ fn main_fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
     layers[j] = toInsert;
   }
 
-  // pre-multiply alpha for the first layer
   var color = vec4(layers[0].color.a * layers[0].color.rgb, layers[0].color.a);
 
-  // blend the remaining layers
   for (var i = 1u; i < numLayers; i++) {
     let mixed = mix(color.rgb, layers[i].color.rgb, layers[i].color.aaa);
     color = vec4(mixed, color.a);

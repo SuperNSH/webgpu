@@ -1,8 +1,3 @@
-//! The reference's Triangle (`apps/example/src/Triangle/HelloTriangle.tsx`),
-//! offscreen: the same shaders, pipeline and pass, into a texture of the
-//! preferred canvas format instead of the canvas, read back through a
-//! buffer.
-
 use nsh_webgpu::api::{
     buffer::WgpuBuffer, command_encoder::WgpuCommandEncoder, gpu::Wgpu, queue::WgpuQueue,
     render_pass_encoder::WgpuRenderPassEncoder, render_pipeline::WgpuRenderPipeline,
@@ -12,7 +7,6 @@ use serde_json::json;
 
 use crate::common::{device, wait};
 
-/// `triangle.ts` of the reference.
 const TRIANGLE_VERT_WGSL: &str = "@vertex
 fn main(
   @builtin(vertex_index) VertexIndex : u32
@@ -32,13 +26,9 @@ fn main() -> @location(0) vec4f {
 }";
 
 const SIZE: u32 = 64;
-/// `GPUTextureUsage.RENDER_ATTACHMENT | COPY_SRC`.
 const TEXTURE_USAGE: u32 = 0x10 | 0x01;
-/// `GPUBufferUsage.COPY_DST | MAP_READ`.
 const READBACK_USAGE: u32 = 0x08 | 0x01;
 
-/// Renders the triangle into a `SIZE`² texture of `format`; its pixels,
-/// 4 bytes each, rows packed.
 pub(crate) fn render_triangle(format: &str) -> Vec<u8> {
     let device = device();
     let vertex = WgpuShaderModule::create(device, json!({ "code": TRIANGLE_VERT_WGSL })).unwrap();
@@ -102,7 +92,6 @@ pub(crate) fn render_triangle(format: &str) -> Vec<u8> {
     pixels
 }
 
-/// The pixel at `(x, y)` as RGBA, from `bgra8unorm` or `rgba8unorm` bytes.
 fn rgba(pixels: &[u8], format: &str, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * SIZE + x) * 4) as usize;
     let p = &pixels[i..i + 4];
@@ -120,12 +109,9 @@ fn the_reference_triangle_renders_offscreen() {
     assert_eq!(pixels.len(), (SIZE * SIZE * 4) as usize);
     const RED: [u8; 4] = [255, 0, 0, 255];
     const CLEAR: [u8; 4] = [0, 0, 0, 0];
-    // Inside: the centre, and near each corner of the triangle
-    // ((0, .5), (-.5, -.5), (.5, -.5) in clip space: y grows down here).
     for (x, y) in [(32, 32), (32, 20), (20, 46), (44, 46)] {
         assert_eq!(rgba(&pixels, &format, x, y), RED, "inside at ({x}, {y})");
     }
-    // Outside: the corners, beside the apex, below the base.
     for (x, y) in [
         (0, 0),
         (63, 0),
@@ -140,9 +126,7 @@ fn the_reference_triangle_renders_offscreen() {
     let red = (0..SIZE * SIZE)
         .filter(|i| rgba(&pixels, &format, i % SIZE, i / SIZE) == RED)
         .count();
-    // Half of the 32 × 32 bounding box of the triangle, give or take its edges.
     assert!((480..=560).contains(&red), "{red} red pixels");
-    // The picture, for docs/evidence (NSH_WEBGPU_EVIDENCE=<dir>).
     if let Ok(dir) = std::env::var("NSH_WEBGPU_EVIDENCE") {
         let mut image = image::RgbaImage::new(SIZE, SIZE);
         for (x, y, p) in image.enumerate_pixels_mut() {

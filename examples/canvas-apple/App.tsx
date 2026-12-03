@@ -1,20 +1,13 @@
-// The canvas on screen: the reference's Triangle (one frame) and Cube (a
-// requestAnimationFrame loop) side by side, each in a <Canvas> whose drawing
-// buffer is its layout size times the pixel ratio, as the reference's
-// example sizes it.
-
 import { cleanup, mount, pixelRatio, platform, signal, Text, View } from "nsh";
 import { Canvas, type CanvasRef } from "nsh-webgpu";
 import { copyOut, logPng } from "./capture";
 import { drawTriangle, runCube, type Tap } from "./scenes";
 
-/** The cube frame whose canvas texture is captured. */
 const CAPTURED_FRAME = 60;
 
 function App() {
   const status = signal("starting");
   const cubeStatus = signal("cube: waiting");
-  // Each canvas hands over its ref once it is mounted and laid out.
   const mounted = (): [Promise<CanvasRef>, (ref: CanvasRef | null) => void] => {
     let resolve: (ref: CanvasRef) => void = () => {};
     const ready = new Promise<CanvasRef>((r) => {
@@ -37,17 +30,12 @@ function App() {
     const t = triangle.getContext("webgpu")!;
     t.canvas.width = t.canvas.clientWidth * pixelRatio();
     t.canvas.height = t.canvas.clientHeight * pixelRatio();
-    // Each canvas's texture is captured once, before it is presented, and
-    // logged as a PNG (capture.ts), with whether a view's surface had it.
     const capture =
       (name: string, ref: CanvasRef): Tap =>
       (encoder, texture) => {
         const surface = ref.getNativeSurface().surface !== 0n ? "surface" : "offscreen";
-        // Android's GL surfaces cannot be copied from (no COPY_SRC): the
-        // copy would invalidate the frame's commands, so nothing is captured.
         if (surface === "surface" && platform.os === "android") return;
         const read = copyOut(device, encoder, texture);
-        // Read once the frame is submitted (the tap runs before submit()).
         setTimeout(() => read().then((image) => logPng(`${name}-${surface}`, image)), 0);
       };
     drawTriangle(device, t, format, capture("triangle", triangle));

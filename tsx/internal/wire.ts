@@ -1,9 +1,5 @@
-// A descriptor as it crosses to Rust: a plain object (src/convert.rs).
-// GPU objects become their ids, iterables arrays, `undefined` members go.
-
 import { HANDLE, isHandled } from "./object";
 
-/** `value` with every GPU object replaced by its id. */
 export function wire(value: unknown): unknown {
   if (value === null || value === undefined || typeof value !== "object") return value;
   if (isHandled(value)) return value[HANDLE];

@@ -1,5 +1,3 @@
-// apps/example/src/Diagnostics/ViewFormatsUseAfterFree.tsx on NSH.
-
 import { cleanup, pixelRatio } from "nsh";
 import type { RNCanvasContext } from "nsh-webgpu";
 import { Canvas, requestAnimationFrame } from "nsh-webgpu";
@@ -8,17 +6,6 @@ import { ActionButton } from "../../ui";
 
 import { DiagnosticScreen, drawClearFrame, initGPU, useDiagnosticLog } from "./surfaceLifecycle";
 
-// configure() copies the wgpu::SurfaceConfiguration into SurfaceInfo, but the
-// viewFormats array inside it is owned by the Convertor that only lives for
-// the duration of the configure() call. The stored configuration keeps a
-// pointer into that freed memory. Any later reconfigure re-reads it:
-// - a canvas resize (this screen's button),
-// - a device rotation,
-// - the offscreen/onscreen transitions on background/foreground.
-//
-// The button churns the native heap first (shader module allocations) to
-// poison the freed allocation, then shrinks canvas.width by one pixel so the
-// next getCurrentTexture() triggers the reconfigure path.
 export const ViewFormatsUseAfterFree = () => {
   const { log, append } = useDiagnosticLog();
   let gpu: { device: GPUDevice; context: RNCanvasContext } | null = null;
@@ -34,8 +21,6 @@ export const ViewFormatsUseAfterFree = () => {
       return;
     }
     const { device, context } = gpu;
-    // Churn the native heap so the freed viewFormats allocation gets reused
-    // before the reconfigure reads it.
     for (let i = 0; i < 32; i++) {
       device.createShaderModule({
         code: `/* ${"poison".repeat(256 + i)} */

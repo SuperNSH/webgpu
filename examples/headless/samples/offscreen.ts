@@ -18,6 +18,5 @@ export async function offscreen(device: GPUDevice, pipeline: GPURenderPipeline) 
   device.queue.submit([encoder.finish()]);
 
   const image = await canvas.getImageData();
-  // image.data: width * height * 4 bytes in `image.format` order (bgra8unorm on Apple).
   return image;
 }

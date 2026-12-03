@@ -1,6 +1,3 @@
-//! `GPUBindGroupLayout`: `device.createBindGroupLayout`; pipelines'
-//! `getBindGroupLayout` makes entries too.
-
 use std::num::NonZeroU64;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -13,29 +10,21 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A bind group layout in the registry.
 #[derive(Clone)]
 pub struct BindGroupLayoutEntry {
-    /// The layout.
     pub layout: wgpu::BindGroupLayout,
-    /// Its device.
     pub device: Id,
-    /// `false` for the spec's invalid layout (its descriptor failed
-    /// validation): what uses it is invalid too.
     pub valid: bool,
 }
 
 impl BindGroupLayoutEntry {
-    /// Layout `id`'s entry, for Rust callers (`None`: no such layout).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<BindGroupLayoutEntry>(id).ok()
     }
 }
 
-/// `GPUShaderStage` bits.
 const SPEC_STAGES: u32 = 0x7;
 
-/// `GPUBufferBindingType`.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum BufferBindingType {
@@ -45,7 +34,6 @@ enum BufferBindingType {
     ReadOnlyStorage,
 }
 
-/// `GPUBufferBindingLayout`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct BufferLayout {
@@ -55,7 +43,6 @@ struct BufferLayout {
     min_binding_size: u64,
 }
 
-/// `GPUSamplerBindingLayout`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct SamplerLayout {
@@ -63,7 +50,6 @@ struct SamplerLayout {
     ty: Option<wgpu::SamplerBindingType>,
 }
 
-/// `GPUTextureSampleType`.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum SampleType {
@@ -75,7 +61,6 @@ enum SampleType {
     Uint,
 }
 
-/// `GPUTextureBindingLayout`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct TextureLayout {
@@ -84,8 +69,6 @@ struct TextureLayout {
     multisampled: bool,
 }
 
-/// `GPUStorageTextureAccess`: the spec's three (wgpu's `atomic` is
-/// native-only).
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum StorageAccess {
@@ -95,7 +78,6 @@ enum StorageAccess {
     ReadWrite,
 }
 
-/// `GPUStorageTextureBindingLayout`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StorageTextureLayout {
@@ -105,11 +87,9 @@ struct StorageTextureLayout {
     view_dimension: Option<wgpu::TextureViewDimension>,
 }
 
-/// `GPUExternalTextureBindingLayout` (no members).
 #[derive(Debug, Default, Deserialize)]
 struct ExternalTextureLayout {}
 
-/// `GPUBindGroupLayoutEntry`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LayoutEntry {
@@ -122,7 +102,6 @@ struct LayoutEntry {
     external_texture: Option<ExternalTextureLayout>,
 }
 
-/// `GPUBindGroupLayoutDescriptor`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LayoutDescriptor {
@@ -132,7 +111,6 @@ struct LayoutDescriptor {
 }
 
 impl LayoutEntry {
-    /// As wgpu's, or why the spec finds it invalid (a validation error).
     fn to_wgpu(
         &self,
     ) -> Result<Result<wgpu::BindGroupLayoutEntry, String>, crate::error::NativeError> {
@@ -210,16 +188,11 @@ impl LayoutEntry {
     }
 }
 
-/// The native half of `GPUBindGroupLayout`.
 #[module]
 pub struct WgpuBindGroupLayout;
 
 #[module]
 impl WgpuBindGroupLayout {
-    /// `device.createBindGroupLayout(descriptor)`: the layout's id. An
-    /// entry the spec finds invalid is a validation error and an invalid
-    /// layout, as wgpu's own checks (duplicate bindings, limits, features
-    /// such as `externalTexture`'s) are.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;

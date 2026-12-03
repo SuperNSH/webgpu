@@ -1,7 +1,3 @@
-//! `GPURenderPipeline`: `device.createRenderPipeline`,
-//! `createRenderPipelineAsync` (compiled on a blocking thread) and
-//! `getBindGroupLayout`.
-
 use std::collections::BTreeMap;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -21,35 +17,26 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A render pipeline in the registry.
 #[derive(Clone)]
 pub struct RenderPipelineEntry {
-    /// The pipeline.
     pub pipeline: wgpu::RenderPipeline,
-    /// Its device.
     pub device: Id,
 }
 
 impl RenderPipelineEntry {
-    /// Pipeline `id`'s entry, for Rust callers (`None`: no such pipeline).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<RenderPipelineEntry>(id).ok()
     }
 }
 
-/// `layout`: `"auto"` or a pipeline layout's id. Shared with compute
-/// pipelines.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum LayoutRef {
-    /// `"auto"`.
     Auto(String),
-    /// A `GPUPipelineLayout`.
     Layout(Id),
 }
 
 impl LayoutRef {
-    /// The layout, `None` for `"auto"`.
     pub(crate) fn resolve(&self) -> Result<Option<wgpu::PipelineLayout>, NativeError> {
         match self {
             LayoutRef::Auto(s) if s == "auto" => Ok(None),
@@ -61,7 +48,6 @@ impl LayoutRef {
     }
 }
 
-/// `GPUProgrammableStage`'s members: module, entry point, constants.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Stage {
@@ -71,17 +57,14 @@ pub(crate) struct Stage {
     pub(crate) constants: BTreeMap<String, f64>,
 }
 
-/// A stage's module and its pipeline-overridable constants.
 pub(crate) type ResolvedStage<'a> = (wgpu::ShaderModule, Vec<(&'a str, f64)>);
 
 impl Stage {
-    /// The module and constants as wgpu takes them.
     pub(crate) fn resolve(&self) -> Result<ResolvedStage<'_>, NativeError> {
         let module = registry::get::<ShaderModuleEntry>(self.module)?.module;
         Ok((module, self.constants()))
     }
 
-    /// The pipeline-overridable constants as wgpu takes them.
     pub(crate) fn constants(&self) -> Vec<(&str, f64)> {
         self.constants
             .iter()
@@ -116,7 +99,6 @@ struct VertexState {
     buffers: Vec<Option<VertexBufferLayout>>,
 }
 
-/// `cullMode`: `"none"`, `"front"`, `"back"`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum CullMode {
@@ -287,7 +269,6 @@ struct FragmentState {
     targets: Vec<Option<ColorTargetState>>,
 }
 
-/// `GPURenderPipelineDescriptor`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RenderPipelineDescriptor {
@@ -303,8 +284,6 @@ struct RenderPipelineDescriptor {
     fragment: Option<FragmentState>,
 }
 
-/// A render pipeline's descriptor with the objects it names looked up:
-/// what compiling it needs, `Send` to a blocking thread.
 struct Prepared {
     device: wgpu::Device,
     desc: RenderPipelineDescriptor,
@@ -313,8 +292,6 @@ struct Prepared {
     fragment_module: Option<wgpu::ShaderModule>,
 }
 
-/// Reads `descriptor` for `device` (JS thread): a `TypeError` for one that
-/// does not convert or names an object of the wrong kind.
 fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> {
     let entry = DeviceEntry::get(device)?;
     let desc: RenderPipelineDescriptor = parse("GPURenderPipelineDescriptor", descriptor)?;
@@ -334,8 +311,6 @@ fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> 
 }
 
 impl Prepared {
-    /// Compiles the pipeline (on any thread). An invalid descriptor is a
-    /// validation error of the device and an invalid pipeline.
     fn build(&self) -> wgpu::RenderPipeline {
         let desc = &self.desc;
         let layout = &self.layout;
@@ -358,7 +333,6 @@ impl Prepared {
                 })
             })
             .collect();
-        // A hole in `buffers` is a slot with no attributes and stride 0.
         let buffers: Vec<wgpu::VertexBufferLayout<'_>> = desc
             .vertex
             .buffers
@@ -463,14 +437,11 @@ impl Prepared {
     }
 }
 
-/// The native half of `GPURenderPipeline`.
 #[module]
 pub struct WgpuRenderPipeline;
 
 #[module]
 impl WgpuRenderPipeline {
-    /// `device.createRenderPipeline(descriptor)`: the pipeline's id. An
-    /// invalid descriptor is a validation error and an invalid pipeline.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let prepared = prepare(device, descriptor)?;
@@ -479,12 +450,6 @@ impl WgpuRenderPipeline {
         })
     }
 
-    /// `device.createRenderPipelineAsync(descriptor)`: the descriptor is
-    /// read on the JS thread (a `TypeError` rejects), the pipeline compiled
-    /// on a blocking thread in error scopes of its own, so the JS thread
-    /// keeps running meanwhile. `{ id }`, or `{ error: { reason, message } }`
-    /// for an invalid pipeline (TSX rejects with a `GPUPipelineError`; no
-    /// error reaches the device's scopes or `uncapturederror`).
     pub async fn create_async(device: u32, descriptor: JsonValue) -> Result<JsonValue, String> {
         let prepared = guard(|| prepare(device, descriptor))?;
         let compiled = blocking(move || in_pipeline_scopes(&prepared.device, || prepared.build()))
@@ -498,8 +463,6 @@ impl WgpuRenderPipeline {
         })
     }
 
-    /// `pipeline.getBindGroupLayout(index)`: the layout's id (a new id each
-    /// call, as a new object each call in Dawn).
     pub fn get_bind_group_layout(pipeline: u32, index: u32) -> Result<u32, String> {
         guard(|| {
             let entry = registry::get::<RenderPipelineEntry>(pipeline)?;

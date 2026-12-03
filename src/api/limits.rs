@@ -1,33 +1,14 @@
-//! `GPUSupportedLimits`: wgpu's limits by their WebGPU names. The table
-//! lists the limits the spec defines, in its order; wgpu's other limits
-//! (mesh shaders, ray tracing, binding arrays) have no spec name.
-//!
-//! Three kinds of spec limit have no wgpu field of their own:
-//!
-//! - `maxBindGroupsPlusVertexBuffers`: wgpu enforces bind groups and vertex
-//!   buffers apart, so the combined limit is their sum.
-//! - `max{Storage{Buffers,Textures}}In{Vertex,Fragment}Stage`: wgpu's
-//!   per-shader-stage limit applies to each stage, so each is the matching
-//!   `max*PerShaderStage`.
-//!
-//! `requestDevice`'s `requiredLimits` accepts them (a value the adapter
-//! cannot give is an `OperationError`) and changes nothing: the device's
-//! own limits already give them.
-
 use std::collections::BTreeMap;
 
 use crate::error::NativeError;
 
-/// Whether a limit is a minimum (an alignment: smaller is better) rather
-/// than a maximum.
 fn is_alignment(name: &str) -> bool {
     name.starts_with("min")
 }
 
 macro_rules! limits {
     ($($name:literal => $field:ident),* $(,)?) => {
-        /// The spec's limits of `limits`, by name.
-        pub(crate) fn to_map(limits: &wgpu::Limits) -> BTreeMap<String, f64> {
+                pub(crate) fn to_map(limits: &wgpu::Limits) -> BTreeMap<String, f64> {
             let mut map = BTreeMap::from([$(($name.to_owned(), limits.$field as f64)),*]);
             for (name, value) in derived(limits) {
                 map.insert(name.to_owned(), value);
@@ -35,14 +16,7 @@ macro_rules! limits {
             map
         }
 
-        /// `base` with the `required` limits set (`requestDevice`'s
-        /// `requiredLimits`; TSX drops `undefined` members first). As the
-        /// spec says: a value worse than the default keeps the default; an
-        /// alignment that is not a power of two, or a name the spec does
-        /// not define, is an `OperationError`; a negative or non-finite
-        /// value a `TypeError` (`[EnforceRange] GPUSize64`). A value better
-        /// than the adapter's is wgpu's to refuse (`OperationError`).
-        pub(crate) fn apply(
+                                                                pub(crate) fn apply(
             mut base: wgpu::Limits,
             required: &BTreeMap<String, f64>,
         ) -> Result<wgpu::Limits, NativeError> {
@@ -115,7 +89,6 @@ limits! {
     "maxImmediateSize" => max_immediate_size,
 }
 
-/// The spec limits wgpu has no field for (module docs).
 pub(crate) const DERIVED: &[&str] = &[
     "maxBindGroupsPlusVertexBuffers",
     "maxStorageBuffersInVertexStage",
@@ -124,7 +97,6 @@ pub(crate) const DERIVED: &[&str] = &[
     "maxStorageTexturesInFragmentStage",
 ];
 
-/// The values of [`DERIVED`] for `limits`.
 fn derived(limits: &wgpu::Limits) -> [(&'static str, f64); 5] {
     let buffers = limits.max_storage_buffers_per_shader_stage as f64;
     let textures = limits.max_storage_textures_per_shader_stage as f64;
@@ -147,8 +119,6 @@ mod tests {
     #[test]
     fn every_spec_limit_has_a_value() {
         let map = to_map(&wgpu::Limits::default());
-        // The 31 of GPUSupportedLimits in react-native-webgpu, maxImmediateSize
-        // and the four per-stage storage limits.
         assert_eq!(map.len(), 36);
         assert_eq!(map["maxBindGroupsPlusVertexBuffers"], 12.0);
         assert_eq!(map["maxStorageBuffersInVertexStage"], 8.0);

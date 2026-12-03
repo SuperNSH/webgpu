@@ -5,7 +5,7 @@ import { mat4 } from "../../lib/wgpu-matrix";
 
 import { useWebGPU } from "../../harness/useWebGPU";
 
-const solidColorLitWGSL = /*wgsl*/ `struct Uniforms {
+const solidColorLitWGSL = `struct Uniforms {
   worldViewProjectionMatrix: mat4x4f,
   worldMatrix: mat4x4f,
   color: vec4f,
@@ -78,10 +78,10 @@ export function OcclusionQuery() {
         module,
         buffers: [
           {
-            arrayStride: 6 * 4, // 3x2 floats, 4 bytes each
+            arrayStride: 6 * 4,
             attributes: [
-              { shaderLocation: 0, offset: 0, format: "float32x3" }, // position
-              { shaderLocation: 1, offset: 12, format: "float32x3" }, // normal
+              { shaderLocation: 0, offset: 0, format: "float32x3" },
+              { shaderLocation: 1, offset: 12, format: "float32x3" },
             ],
           },
         ],
@@ -147,7 +147,6 @@ export function OcclusionQuery() {
 
     const resolveBuf = device.createBuffer({
       label: "resolveBuffer",
-      // Query results are 64bit unsigned integers.
       size: objectInfos.length * BigUint64Array.BYTES_PER_ELEMENT,
       usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
     });
@@ -179,7 +178,6 @@ export function OcclusionQuery() {
 
     // prettier-ignore
     const vertexData = new Float32Array([
-// position       normal
  1,  1, -1,     1,  0,  0,
  1,  1,  1,     1,  0,  0,
  1, -1,  1,     1,  0,  0,
@@ -207,12 +205,12 @@ export function OcclusionQuery() {
 ]);
     // prettier-ignore
     const indices = new Uint16Array([
- 0,  1,  2,  0,  2,  3, // +x face
- 4,  5,  6,  4,  6,  7, // -x face
- 8,  9, 10,  8, 10, 11, // +y face
-12, 13, 14, 12, 14, 15, // -y face
-16, 17, 18, 16, 18, 19, // +z face
-20, 21, 22, 20, 22, 23, // -z face
+ 0,  1,  2,  0,  2,  3,
+ 4,  5,  6,  4,  6,  7,
+ 8,  9, 10,  8, 10, 11,
+12, 13, 14, 12, 14, 15,
+16, 17, 18, 16, 18, 19,
+20, 21, 22, 20, 22, 23,
 ]);
 
     const vertexBuf = createBufferWithData(
@@ -232,7 +230,7 @@ export function OcclusionQuery() {
       // @ts-expect-error
       colorAttachments: [
         {
-          view: undefined, // Assigned later
+          view: undefined,
           clearValue: { r: 0.5, g: 0.5, b: 0.5, a: 1.0 },
           loadOp: "clear",
           storeOp: "store",
@@ -240,7 +238,7 @@ export function OcclusionQuery() {
       ],
       depthStencilAttachment: {
         // @ts-expect-error
-        view: undefined, // Assigned later
+        view: undefined,
         depthClearValue: 1.0,
         depthLoadOp: "clear",
         depthStoreOp: "store",
@@ -257,9 +255,8 @@ export function OcclusionQuery() {
 
     let time = 0;
     let then = 0;
-    //let visible = "";
     function render(now: number) {
-      now *= 0.001; // convert to seconds
+      now *= 0.001;
       const deltaTime = now - then;
       then = now;
 
@@ -293,7 +290,7 @@ export function OcclusionQuery() {
       ) {
         depthTexture?.destroy();
         depthTexture = device.createTexture({
-          size: canvasTexture, // canvasTexture has width, height, and depthOrArrayLayers properties
+          size: canvasTexture,
           format: depthFormat,
           usage: GPUTextureUsage.RENDER_ATTACHMENT,
         });
@@ -354,7 +351,6 @@ export function OcclusionQuery() {
             .map(({ id }) => id)
             .join("");
           setVisible(v);
-          // console.log({ visible });
           resultBuf.unmap();
         });
       }

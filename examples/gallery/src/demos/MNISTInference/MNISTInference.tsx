@@ -1,12 +1,3 @@
-// apps/example/src/MNISTInference/MNISTInference.tsx without
-// react-native-skia, gesture-handler, reanimated and worklets: the drawing
-// pad is a WebGPU canvas (the same picture: the rgb(239, 239, 248) fill,
-// the rgb(209, 209, 209) 28x28 grid, the drawn pixels scaled up nearest),
-// strokes come from touch events and are rasterized into the 28x28 alpha
-// image the reference reads back from its Skia surface (a 1-pixel-wide
-// anti-aliased stroke), and the guess shows as text under the pad. The
-// network (Lib.ts) is the reference's, on raw WebGPU compute.
-
 import { signal, Text, View, windowSize } from "nsh";
 import { Canvas } from "nsh-webgpu";
 import { StyleSheet } from "../../components/StyleSheet";
@@ -16,7 +7,7 @@ import { ActionButton } from "../../ui";
 import type { Network } from "./Lib";
 import { centerData, createDemo, SIZE } from "./Lib";
 
-const padWGSL = /* wgsl */ `
+const padWGSL = `
 struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
@@ -30,7 +21,6 @@ fn vs(@builtin(vertex_index) i: u32) -> VertexOutput {
 }
 
 struct Pad {
-  // Device pixels per cell.
   cell: f32,
 }
 
@@ -43,18 +33,15 @@ fn fs(in: VertexOutput) -> @location(0) vec4f {
   let cell = min(vec2u(in.uv * size), vec2u(${SIZE - 1}u));
   let fill = vec3f(239.0, 239.0, 248.0) / 255.0;
   let line = vec3f(209.0, 209.0, 209.0) / 255.0;
-  // The grid: a 1-point line on each cell edge.
   let local = fract(in.uv * size) * pad.cell;
   let onLine = min(local.x, local.y) < 1.0;
   var color = select(fill, line, onLine);
-  // The drawn image over it, black with the stroke's coverage.
   let alpha = pixels[cell.y * ${SIZE}u + cell.x];
   color = mix(color, vec3f(0.0), alpha);
   return vec4f(color, 1.0);
 }
 `;
 
-/** Coverage of a 1-cell-wide stroke from `a` to `b` (cell units), max-blended into `image`. */
 function strokeSegment(image: Float32Array, a: [number, number], b: [number, number]) {
   const minX = Math.max(0, Math.floor(Math.min(a[0], b[0]) - 1));
   const maxX = Math.min(SIZE - 1, Math.ceil(Math.max(a[0], b[0]) + 1));

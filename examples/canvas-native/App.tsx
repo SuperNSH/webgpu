@@ -1,12 +1,6 @@
-// The `webgpu.canvas` platform view on screen (Android, Windows, Linux):
-// the view nsh-webgpu registers, given a context id as `<Canvas>` gives it,
-// drawn into by the example's own crate (`CanvasDemo.draw`) straight on
-// the surface the view attached. A triangle over a clear color that cycles.
-
 import { mount, nativeComponent, signal, Text, View } from "nsh";
 import { CanvasDemo } from "canvas/native";
 
-// As `<Canvas>` declares the view (props: the reference's resolved ones).
 const WebGPUView = nativeComponent<{
   contextId: number;
   androidBackingView?: "TextureView" | "SurfaceView" | "HardwareBufferView";

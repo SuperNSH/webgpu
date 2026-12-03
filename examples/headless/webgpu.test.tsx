@@ -1,6 +1,3 @@
-// The spec classes directly, in the test runner (no app): their shapes,
-// errors and mapping, on this machine's GPU.
-
 import { describe, expect, test } from "nsh/test";
 import {
   GPUAdapter,
@@ -94,7 +91,6 @@ describe("GPUDevice", () => {
     let handled = 0;
     d.onuncapturederror = () => handled++;
     d.createBuffer({ size: 4, usage: 0 });
-    // The event is a task of its own, after this one.
     for (let i = 0; i < 50 && heard.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
     expect(heard).toEqual(["GPUValidationError"]);
     expect(handled).toBe(1);
@@ -112,13 +108,11 @@ describe("GPUDevice", () => {
     expect(failed instanceof GPUPipelineError).toBe(true);
     expect(failed instanceof DOMException).toBe(true);
     expect(failed!.reason).toBe("validation");
-    // The scopes it opened are closed: none is left.
     await expect(d.popErrorScope()).rejects.toMatchObject({ name: "OperationError" });
   });
 
   test("create*PipelineAsync compile off the JS thread", async () => {
     const d = await device();
-    // Long enough to compile that the JS thread gets turns meanwhile.
     const steps = Array.from({ length: 600 }, (_, i) => `x = sin(x * ${i + 1}.0) + cos(x + ${i}.0);`).join("\n");
     const code = `
       fn work(seed: f32) -> f32 { var x = seed; ${steps} return x; }
@@ -151,7 +145,6 @@ describe("GPUDevice", () => {
     console.log(`JS turns while compiling: render ${render}, compute ${compute}`);
     expect(render > 0).toBe(true);
     expect(compute > 0).toBe(true);
-    // A pipeline made this way works as one made synchronously.
     const pipeline = await d.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "cs" } });
     expect(pipeline.getBindGroupLayout(0) instanceof GPUBindGroupLayout).toBe(true);
   });
@@ -172,10 +165,8 @@ describe("GPUDevice", () => {
       d.destroy();
       d.destroy();
       expect((await d.lost).reason).toBe("destroyed");
-      // Its id and listeners went with destroy(), not with the collector.
       expect(Wgpu.alive(idOf(d))).toBe(false);
     }
-    // A destroyed device's objects find it still: no exception, as in the spec.
     const d = await device();
     const buffer = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST });
     d.destroy();
@@ -188,10 +179,8 @@ describe("GPUDevice", () => {
   test("a device the app drops is collected and released", async () => {
     const handle = Symbol.for("nsh-webgpu.handle");
     const before = WgpuDevice.liveCount();
-    // Made in a function of their own, so no frame of this test holds one.
     const make = async (): Promise<number> => {
       const d = await device();
-      // Listeners of its own do not keep it alive.
       d.onuncapturederror = () => {};
       d.addEventListener("uncapturederror", () => {});
       return (d as unknown as Record<symbol, number>)[handle];
@@ -200,8 +189,6 @@ describe("GPUDevice", () => {
     for (let i = 0; i < 20; i++) ids.push(await make());
     expect(WgpuDevice.liveCount()).toBe(before + 20);
     const alive = () => ids.filter((id) => Wgpu.alive(id)).length;
-    // QuickJS collects cycles when its heap grows: grow it until it did and
-    // the finalizers ran.
     for (let round = 0; round < 200 && alive() > 0; round++) {
       const heap: object[] = [];
       for (let j = 0; j < 64; j++) heap.push(new ArrayBuffer(64 * 1024), { j });

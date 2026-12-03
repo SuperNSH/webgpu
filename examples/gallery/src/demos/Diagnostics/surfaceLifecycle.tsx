@@ -1,15 +1,5 @@
-// apps/example/src/Diagnostics/surfaceLifecycle.tsx on NSH: the shared
-// plumbing of the surface lifecycle repros (a GPU with its errors logged, a
-// trivial animated clear, the on-screen log), and the screens' common
-// layout (description, controls, canvas, log) as a component.
-
 import { type JSX, Scroll, signal, Text, View } from "nsh";
 import type { RNCanvasContext } from "nsh-webgpu";
-
-// Shared plumbing for the surface lifecycle repros. Each screen renders a
-// trivial animated clear so that getCurrentTexture()/submit()/present() run
-// every frame; validation errors are surfaced through the uncapturederror
-// event so lifecycle holes that do not hard-crash still show up in the log.
 
 export interface DiagnosticGPU {
   device: GPUDevice;
@@ -61,7 +51,6 @@ export const useDiagnosticLog = () => {
   return { log, append };
 };
 
-/** A diagnostic screen: its description, its controls, its canvas (or what replaces it) and the log. */
 export function DiagnosticScreen(props: {
   description: string;
   controls?: JSX.Element;

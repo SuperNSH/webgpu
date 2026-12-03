@@ -14,7 +14,6 @@ import { useWebGPU } from "../../harness/useWebGPU";
 
 import { basicVertWGSL, sampleSelfWGSL } from "./Shaders";
 
-// The reference sizes the canvas to the window's width once; here it follows it.
 const size = () => windowSize().width;
 
 export const FractalCube = () => {
@@ -23,13 +22,10 @@ export const FractalCube = () => {
       device,
       format: presentationFormat,
 
-      // Specify we want both RENDER_ATTACHMENT and COPY_SRC since we
-      // will copy out of the swapchain texture.
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       alphaMode: "premultiplied",
     });
 
-    // Create a vertex buffer from the cube data.
     const verticesBuffer = device.createBuffer({
       size: cubeVertexArray.byteLength,
       usage: GPUBufferUsage.VERTEX,
@@ -49,13 +45,11 @@ export const FractalCube = () => {
             arrayStride: cubeVertexSize,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: cubePositionOffset,
                 format: "float32x4",
               },
               {
-                // uv
                 shaderLocation: 1,
                 offset: cubeUVOffset,
                 format: "float32x2",
@@ -77,14 +71,9 @@ export const FractalCube = () => {
       primitive: {
         topology: "triangle-list",
 
-        // Backface culling since the cube is solid piece of geometry.
-        // Faces pointing away from the camera will be occluded by faces
-        // pointing toward the camera.
         cullMode: "back",
       },
 
-      // Enable depth testing so that the fragment closest to the camera
-      // is rendered in front.
       depthStencil: {
         depthWriteEnabled: true,
         depthCompare: "less",
@@ -98,21 +87,18 @@ export const FractalCube = () => {
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
 
-    const uniformBufferSize = 4 * 16; // 4x4 matrix
+    const uniformBufferSize = 4 * 16;
     const uniformBuffer = device.createBuffer({
       size: uniformBufferSize,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    // We will copy the frame's rendering results into this texture and
-    // sample it on the next frame.
     const cubeTexture = device.createTexture({
       size: [canvas.width, canvas.height],
       format: presentationFormat,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
 
-    // Create a sampler with linear filtering for smooth interpolation.
     const sampler = device.createSampler({
       magFilter: "linear",
       minFilter: "linear",
@@ -142,7 +128,7 @@ export const FractalCube = () => {
       // @ts-expect-error
       colorAttachments: [
         {
-          view: undefined, // Assigned later
+          view: undefined,
 
           clearValue: [0.5, 0.5, 0.5, 1.0],
           loadOp: "clear",
@@ -206,7 +192,6 @@ export const FractalCube = () => {
       passEncoder.draw(cubeVertexCount);
       passEncoder.end();
 
-      // Copy the rendering results from the swapchain into |cubeTexture|.
       commandEncoder.copyTextureToTexture(
         {
           texture: swapChainTexture,

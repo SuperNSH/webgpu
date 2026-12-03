@@ -1,20 +1,3 @@
-//! `GPUCommandEncoder`: `device.createCommandEncoder`, its passes, copies,
-//! clears, query resolves, debug groups and `finish()`.
-//!
-//! **Passes record, the encoder replays.** A wgpu pass borrows its encoder
-//! mutably until it is dropped, and its resources for its lifetime; the JS
-//! API hands out a pass object and lets the program call it whenever it
-//! likes. So a pass here is a list of commands (`render_pass_encoder.rs`,
-//! `compute_pass_encoder.rs`) holding owned wgpu handles (resolved from ids
-//! when each call is made, so a JS object collected before `end()` changes
-//! nothing). `end()` begins the wgpu pass on the encoder, replays the list
-//! and drops the pass, all in one call. The encoder follows the spec's
-//! state machine itself: "open", "locked" while a pass records, "ended"
-//! after `finish()`; a call on a locked encoder invalidates it, a call on
-//! an ended one is a validation error, and an invalid encoder's `finish()`
-//! reports its first problem and gives an invalid command buffer. See
-//! `docs/parity/commands.md`.
-
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -29,32 +12,20 @@ use crate::{
     registry::{self, Id},
 };
 
-/// The spec's states of an encoder (`[[state]]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EncoderState {
-    /// Commands may be encoded.
     Open,
-    /// A pass is recording.
     Locked,
-    /// `finish()` was called.
     Ended,
 }
 
-/// A command encoder in the registry.
 pub struct CommandEncoderEntry {
-    /// The encoder; `None` once finished.
     pub encoder: Option<wgpu::CommandEncoder>,
-    /// Its device.
     pub device: Id,
-    /// The spec's state.
     pub(crate) state: EncoderState,
-    /// Why it is invalid (the first problem), if it is.
     pub(crate) invalid: Option<String>,
 }
 
-/// `name` as WebIDL `[EnforceRange] unsigned long long` converts it: a
-/// `TypeError` for NaN, an infinity, a negative number or one past 2^53,
-/// else truncated toward zero.
 pub(crate) fn enforce_u64(name: &str, value: f64) -> Result<u64, NativeError> {
     const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
     if !value.is_finite() || value.trunc() < 0.0 || value.trunc() > MAX_SAFE {
@@ -65,14 +36,10 @@ pub(crate) fn enforce_u64(name: &str, value: f64) -> Result<u64, NativeError> {
     Ok(value.trunc() as u64)
 }
 
-/// A label as wgpu takes it (`None` for `""`).
 pub(crate) fn label(label: &str) -> Option<&str> {
     Some(label).filter(|l| !l.is_empty())
 }
 
-/// What a call on encoder `id` may do: run (open), nothing (it was
-/// locked: it is invalid now), or nothing with a validation error (ended,
-/// reported here). `what` names the call. Returns the device too.
 fn admit(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
     let (device, state) = registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
         if e.state == EncoderState::Locked {
@@ -90,7 +57,6 @@ fn admit(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
     Ok((device, state == EncoderState::Open))
 }
 
-/// Runs `f` on encoder `id` when it is open (see [`admit`]).
 pub(crate) fn with_encoder<R>(
     id: Id,
     what: &str,
@@ -103,15 +69,12 @@ pub(crate) fn with_encoder<R>(
     registry::with_mut::<CommandEncoderEntry, _>(id, |e| e.encoder.as_mut().map(f))
 }
 
-/// Makes encoder `id` invalid with `reason` (its first problem stays).
 pub(crate) fn invalidate(id: Id, reason: String) -> Result<(), NativeError> {
     registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
         e.invalid.get_or_insert(reason);
     })
 }
 
-/// Begins a pass on encoder `id`: locks it. `Ok((device, valid))`, the
-/// pass invalid when the encoder was not open.
 pub(crate) fn lock(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
     let (device, open) = admit(id, what)?;
     if open {
@@ -120,9 +83,6 @@ pub(crate) fn lock(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
     Ok((device, open))
 }
 
-/// Ends a pass of encoder `id`: unlocks it and, unless the pass is
-/// invalid (`error`: the encoder becomes invalid), replays it with
-/// `replay`. A pass whose encoder was finished meanwhile records nothing.
 pub(crate) fn unlock(
     id: Id,
     error: Option<String>,
@@ -152,7 +112,6 @@ struct CommandEncoderDescriptor {
     label: String,
 }
 
-/// `GPULoadOp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum LoadOp {
@@ -160,7 +119,6 @@ enum LoadOp {
     Clear,
 }
 
-/// `GPURenderPassColorAttachment`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ColorAttachment {
@@ -172,7 +130,6 @@ struct ColorAttachment {
     store_op: wgpu::StoreOp,
 }
 
-/// `GPURenderPassDepthStencilAttachment`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DepthStencilAttachment {
@@ -190,7 +147,6 @@ struct DepthStencilAttachment {
     stencil_read_only: bool,
 }
 
-/// `GPURenderPassTimestampWrites` / `GPUComputePassTimestampWrites`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TimestampWrites {
@@ -199,8 +155,6 @@ pub(crate) struct TimestampWrites {
     end_of_pass_write_index: Option<u32>,
 }
 
-/// Why query set `set` cannot be used by `what` (a validation error):
-/// invalid, destroyed, or not of type `ty`.
 pub(crate) fn query_set_problem(set: &QuerySetEntry, ty: &str, what: &str) -> Option<String> {
     let right_type = match ty {
         "occlusion" => matches!(set.ty, wgpu::QueryType::Occlusion),
@@ -217,7 +171,6 @@ pub(crate) fn query_set_problem(set: &QuerySetEntry, ty: &str, what: &str) -> Op
     }
 }
 
-/// Timestamp writes with the query set resolved.
 pub(crate) struct OwnedTimestampWrites {
     pub(crate) query_set: wgpu::QuerySet,
     pub(crate) beginning: Option<u32>,
@@ -225,7 +178,6 @@ pub(crate) struct OwnedTimestampWrites {
 }
 
 impl TimestampWrites {
-    /// The writes with their set resolved, and why the set cannot be used.
     pub(crate) fn resolve(&self) -> Result<(OwnedTimestampWrites, Option<String>), NativeError> {
         let set = registry::get::<QuerySetEntry>(self.query_set)?;
         let problem = query_set_problem(&set, "timestamp", "timestampWrites");
@@ -240,7 +192,6 @@ impl TimestampWrites {
     }
 }
 
-/// `GPURenderPassDescriptor`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RenderPassDescriptor {
@@ -250,13 +201,11 @@ struct RenderPassDescriptor {
     depth_stencil_attachment: Option<DepthStencilAttachment>,
     occlusion_query_set: Option<Id>,
     timestamp_writes: Option<TimestampWrites>,
-    /// Accepted; wgpu has no draw-count limit to check it against.
     #[serde(default)]
     #[allow(dead_code)]
     max_draw_count: Option<f64>,
 }
 
-/// `GPUComputePassDescriptor`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComputePassDescriptor {
@@ -265,7 +214,6 @@ struct ComputePassDescriptor {
     timestamp_writes: Option<TimestampWrites>,
 }
 
-/// A color attachment with its views resolved.
 pub(crate) struct OwnedColorAttachment {
     view: wgpu::TextureView,
     depth_slice: Option<u32>,
@@ -273,26 +221,21 @@ pub(crate) struct OwnedColorAttachment {
     ops: wgpu::Operations<wgpu::Color>,
 }
 
-/// A depth-stencil attachment with its view resolved.
 pub(crate) struct OwnedDepthStencil {
     view: wgpu::TextureView,
     depth_ops: Option<wgpu::Operations<f32>>,
     stencil_ops: Option<wgpu::Operations<u32>>,
 }
 
-/// A render pass descriptor with every id resolved: what `end()` begins
-/// the wgpu pass with.
 pub(crate) struct OwnedRenderPass {
     label: String,
     colors: Vec<Option<OwnedColorAttachment>>,
     depth_stencil: Option<OwnedDepthStencil>,
-    /// The occlusion query set (`beginOcclusionQuery` checks it again).
     pub(crate) occlusion: Option<QuerySetEntry>,
     timestamp_writes: Option<OwnedTimestampWrites>,
 }
 
 impl OwnedRenderPass {
-    /// A placeholder left in an ended pass's entry.
     pub(crate) fn empty() -> Self {
         Self {
             label: String::new(),
@@ -303,7 +246,6 @@ impl OwnedRenderPass {
         }
     }
 
-    /// Begins the wgpu pass on `encoder` and runs `f` in it.
     pub(crate) fn run(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -345,14 +287,12 @@ impl OwnedRenderPass {
     }
 }
 
-/// A compute pass descriptor with its query set resolved.
 pub(crate) struct OwnedComputePass {
     label: String,
     timestamp_writes: Option<OwnedTimestampWrites>,
 }
 
 impl OwnedComputePass {
-    /// Begins the wgpu pass on `encoder` and runs `f` in it.
     pub(crate) fn run(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -376,10 +316,6 @@ fn view(id: Id) -> Result<wgpu::TextureView, NativeError> {
     Ok(registry::get::<TextureViewEntry>(id)?.view)
 }
 
-/// One aspect's ops of a depth-stencil attachment, as the spec validates
-/// them: none for a read-only aspect or one the format lacks (both ops
-/// must be absent then), both for the others. `Err` is why the pass is
-/// invalid.
 fn aspect_ops<V: Copy>(
     name: &str,
     has_aspect: bool,
@@ -412,8 +348,6 @@ fn aspect_ops<V: Copy>(
 }
 
 impl RenderPassDescriptor {
-    /// The descriptor with its ids resolved; `Ok(Err(reason))` when the
-    /// spec makes the pass invalid.
     fn resolve(self) -> Result<(OwnedRenderPass, Option<String>), NativeError> {
         let mut error = None;
         let mut colors = Vec::with_capacity(self.color_attachments.len());
@@ -522,7 +456,6 @@ fn texture(id: Id) -> Result<wgpu::Texture, NativeError> {
     Ok(registry::get::<TextureEntry>(id)?.texture)
 }
 
-/// A `GPUTexelCopyTextureInfo` as wgpu's, borrowing `texture`.
 fn texture_info<'t>(
     info: &TexelCopyTextureInfo,
     texture: &'t wgpu::Texture,
@@ -535,13 +468,11 @@ fn texture_info<'t>(
     })
 }
 
-/// The native half of `GPUCommandEncoder`.
 #[module]
 pub struct WgpuCommandEncoder;
 
 #[module]
 impl WgpuCommandEncoder {
-    /// `device.createCommandEncoder(descriptor)`: the encoder's id.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
@@ -560,8 +491,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.beginRenderPass(descriptor)`: the pass's id. The encoder
-    /// is locked until the pass ends.
     pub fn begin_render_pass(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let desc: RenderPassDescriptor = parse("GPURenderPassDescriptor", descriptor)?;
@@ -578,8 +507,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.beginComputePass(descriptor)`: the pass's id. The encoder
-    /// is locked until the pass ends.
     pub fn begin_compute_pass(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let desc: ComputePassDescriptor = parse("GPUComputePassDescriptor", descriptor)?;
@@ -609,11 +536,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.copyBufferToBuffer(source, sourceOffset, destination,
-    /// destinationOffset, size)`; `size` `null` copies to the source's end.
-    /// Offsets and size are `[EnforceRange]` (a `TypeError` when negative);
-    /// their alignment (4 bytes) and range are validated by wgpu and make
-    /// the encoder invalid.
     pub fn copy_buffer_to_buffer(
         encoder: u32,
         source: u32,
@@ -640,7 +562,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.copyBufferToTexture(source, destination, copySize)`.
     pub fn copy_buffer_to_texture(
         encoder: u32,
         source: JsonValue,
@@ -671,7 +592,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.copyTextureToBuffer(source, destination, copySize)`.
     pub fn copy_texture_to_buffer(
         encoder: u32,
         source: JsonValue,
@@ -702,7 +622,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.copyTextureToTexture(source, destination, copySize)`.
     pub fn copy_texture_to_texture(
         encoder: u32,
         source: JsonValue,
@@ -724,8 +643,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.clearBuffer(buffer, offset, size)`: zeroes the range
-    /// (`size` `null`: to the end). Both must be multiples of 4.
     pub fn clear_buffer(
         encoder: u32,
         buffer_id: u32,
@@ -757,8 +674,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.resolveQuerySet(querySet, firstQuery, queryCount,
-    /// destination, destinationOffset)`.
     pub fn resolve_query_set(
         encoder: u32,
         query_set: u32,
@@ -806,7 +721,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.pushDebugGroup(groupLabel)`.
     pub fn push_debug_group(encoder: u32, group_label: String) -> Result<(), String> {
         guard(|| {
             with_encoder(encoder, "pushDebugGroup", |e| {
@@ -816,7 +730,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.popDebugGroup()`.
     pub fn pop_debug_group(encoder: u32) -> Result<(), String> {
         guard(|| {
             with_encoder(encoder, "popDebugGroup", |e| e.pop_debug_group())?;
@@ -824,7 +737,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.insertDebugMarker(markerLabel)`.
     pub fn insert_debug_marker(encoder: u32, marker_label: String) -> Result<(), String> {
         guard(|| {
             with_encoder(encoder, "insertDebugMarker", |e| {
@@ -834,9 +746,6 @@ impl WgpuCommandEncoder {
         })
     }
 
-    /// `encoder.finish(descriptor)`: the command buffer's id. An invalid
-    /// encoder (a pass left open, a bad pass or copy) reports a validation
-    /// error and gives an invalid command buffer, as does finishing twice.
     pub fn finish(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let _: CommandEncoderDescriptor = parse("GPUCommandBufferDescriptor", descriptor)?;
@@ -869,8 +778,6 @@ impl WgpuCommandEncoder {
     }
 }
 
-/// Makes encoder `id` invalid for `reason` when it is open (a locked or
-/// ended encoder gets what [`admit`] gives it instead).
 fn invalidate_open(id: Id, what: &str, reason: String) -> Result<(), NativeError> {
     let (_, open) = admit(id, what)?;
     if open {
@@ -879,8 +786,6 @@ fn invalidate_open(id: Id, what: &str, reason: String) -> Result<(), NativeError
     Ok(())
 }
 
-/// Why a `copyBufferToBuffer` is invalid where wgpu would panic or
-/// mis-report: alignment and range, as the spec checks them.
 fn buffer_copy_problem(
     src: &wgpu::Buffer,
     src_offset: u64,
@@ -910,8 +815,6 @@ fn buffer_copy_problem(
     None
 }
 
-/// Why a buffer-texture copy's layout is invalid: `bytesPerRow` must be a
-/// multiple of 256 (`COPY_BYTES_PER_ROW_ALIGNMENT`).
 fn row_alignment_problem(layout: &crate::convert::TexelCopyBufferLayout) -> Option<String> {
     layout
         .bytes_per_row

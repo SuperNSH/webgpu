@@ -1,7 +1,3 @@
-// react-native's `StyleSheet.create` for the ported demos' style objects:
-// NSH's `style` takes the same keys (flex, backgroundColor, width, ...), so
-// the objects stay as the reference wrote them, type checked by NSH.
-
 import type { TextStyle, ViewStyle } from "nsh";
 
 export const StyleSheet = {

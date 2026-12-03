@@ -1,7 +1,3 @@
-//! `GPUQuerySet`: occlusion and timestamp sets, their limits and
-//! `destroy()`. The occlusion query runs through wgpu directly (the pass
-//! commands are another area's).
-
 use nsh_webgpu::api::{
     adapter::WgpuAdapter,
     buffer::{BufferEntry, WgpuBuffer},
@@ -32,7 +28,6 @@ fn query_sets_and_their_validation() {
     });
     assert!(error.is_some());
     assert!(!QuerySetEntry::lookup(big).unwrap().valid);
-    // This device asked for no features: timestamps are invalid.
     let (_, error) = validation_error(device, || {
         WgpuQuerySet::create(device, json!({ "type": "timestamp", "count": 2 })).unwrap()
     });
@@ -75,7 +70,6 @@ fn timestamp_sets_where_the_adapter_has_the_feature() {
     assert_eq!(error, None);
 }
 
-/// An occlusion query counts the triangle's samples.
 #[test]
 fn an_occlusion_query_counts_samples() {
     let device = device();
@@ -95,7 +89,6 @@ fn an_occlusion_query_counts_samples() {
     )
     .unwrap();
     let set = WgpuQuerySet::create(device, json!({ "type": "occlusion", "count": 2 })).unwrap();
-    // QUERY_RESOLVE | COPY_SRC, and a readback.
     let resolved = WgpuBuffer::create(device, json!({ "size": 16, "usage": 0x200 | 0x4 })).unwrap();
     let readback = WgpuBuffer::create(device, json!({ "size": 16, "usage": 0x1 | 0x8 })).unwrap();
     let (d, _) = crate::common::wgpu(device);

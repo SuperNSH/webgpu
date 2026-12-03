@@ -24,7 +24,6 @@ function Page() {
   );
 }
 
-// <Page /> in place of <Screen /> below is laid out.
 function Screen() {
   return <Page />;
 }

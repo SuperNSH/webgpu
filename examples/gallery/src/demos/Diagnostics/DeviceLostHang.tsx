@@ -1,8 +1,3 @@
-// apps/example/src/Diagnostics/DeviceLostHang.tsx on NSH: the reference
-// forces a loss with Dawn's test-only `forceLossForTesting`, which wgpu does
-// not have, so, as the reference does in a build without the helper, the
-// screen says it is unavailable.
-
 import { cleanup, signal, Text, View } from "nsh";
 
 export const DeviceLostHang = () => {
@@ -66,8 +61,6 @@ export const DeviceLostHang = () => {
         try {
           forceLoss.call(device);
         } catch {
-          // nsh-webgpu keeps the name and throws ERR_WEBGPU_UNSUPPORTED (wgpu
-          // cannot lose a device on request): the same as Dawn without the helper.
           resolved = true;
           result.set(
             "forceLossForTesting is unavailable in this build. Recompile with the test helper to reproduce the issue.",

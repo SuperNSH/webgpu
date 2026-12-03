@@ -1,5 +1,3 @@
-// GPUComputePipeline: createComputePipeline(Async), getBindGroupLayout.
-
 import { call, callAsync, WgpuComputePipeline } from "../internal/native";
 import { HANDLE, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -9,14 +7,11 @@ import { enforceRange, U32_MAX } from "./GPUBuffer";
 import type { GPUDevice } from "./GPUDevice";
 import { type AsyncPipeline, pipelineId } from "./GPURenderPipeline";
 
-/** A compute pipeline. */
 export class GPUComputePipeline extends ObjectBase implements SpecGPUComputePipeline {
-  /** The class name (react-native-webgpu's `__brand`). */
   get __brand(): "GPUComputePipeline" {
     return "GPUComputePipeline";
   }
 
-  /** The layout of bind group `index` (of an `"auto"` layout, or the one given). */
   getBindGroupLayout(index: number): GPUBindGroupLayout {
     index = enforceRange(index, "getBindGroupLayout index", U32_MAX);
     const id = call(() => WgpuComputePipeline.getBindGroupLayout(this[HANDLE], index));
@@ -28,7 +23,6 @@ export class GPUComputePipeline extends ObjectBase implements SpecGPUComputePipe
   }
 }
 
-/** `device.createComputePipeline(descriptor)`. */
 export function createComputePipeline(
   device: GPUDevice,
   descriptor: GPUComputePipelineDescriptor,
@@ -40,11 +34,6 @@ export function createComputePipeline(
   return new GPUComputePipeline(INTERNAL, id, descriptor.label);
 }
 
-/**
- * `device.createComputePipelineAsync(descriptor)`: compiled off the JS
- * thread, in error scopes of its own; rejects with a GPUPipelineError when
- * the pipeline is invalid, a TypeError when the descriptor does not convert.
- */
 export async function createComputePipelineAsync(
   device: GPUDevice,
   descriptor: GPUComputePipelineDescriptor,

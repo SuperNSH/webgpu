@@ -1,6 +1,3 @@
-// The flag constants, with the spec's values (wgpu's bits are the same).
-
-/** `GPUBufferUsage`. */
 export const GPUBufferUsage = Object.freeze({
   MAP_READ: 0x0001,
   MAP_WRITE: 0x0002,
@@ -14,7 +11,6 @@ export const GPUBufferUsage = Object.freeze({
   QUERY_RESOLVE: 0x0200,
 } as const);
 
-/** `GPUTextureUsage`. */
 export const GPUTextureUsage = Object.freeze({
   COPY_SRC: 0x01,
   COPY_DST: 0x02,
@@ -23,20 +19,17 @@ export const GPUTextureUsage = Object.freeze({
   RENDER_ATTACHMENT: 0x10,
 } as const);
 
-/** `GPUShaderStage`. */
 export const GPUShaderStage = Object.freeze({
   VERTEX: 0x1,
   FRAGMENT: 0x2,
   COMPUTE: 0x4,
 } as const);
 
-/** `GPUMapMode`. */
 export const GPUMapMode = Object.freeze({
   READ: 0x0001,
   WRITE: 0x0002,
 } as const);
 
-/** `GPUColorWrite`. */
 export const GPUColorWrite = Object.freeze({
   RED: 0x1,
   GREEN: 0x2,

@@ -1,20 +1,9 @@
-// apps/example/src/Diagnostics/BackgroundDetach.tsx on NSH: AppState is
-// NSH's `lifecycle()`.
-
 import { cleanup, effect, lifecycle, signal } from "nsh";
 import { Canvas, requestAnimationFrame } from "nsh-webgpu";
 import { SettingRow } from "../../ui";
 
 import { DiagnosticScreen, drawClearFrame, initGPU, useDiagnosticLog } from "./surfaceLifecycle";
 
-// Backgrounding the app destroys the native surface while the JS context
-// stays alive. This screen renders continuously; background the app, wait a
-// second, and come back. Primarily an Android repro (iOS keeps the
-// CAMetalLayer alive in the background).
-//
-// Flipping the switch while rendering tears down the current native view the
-// same way backgrounding does, so it reproduces the TextureView teardown
-// without leaving the app.
 export const BackgroundDetach = () => {
   const { log, append } = useDiagnosticLog();
   const surfaceView = signal(false);

@@ -1,10 +1,5 @@
-// PNG in and out, for the probe (harness/probe.ts): encoding a canvas
-// capture for the logs (the evidence), decoding a reference snapshot to
-// compare with (8-bit, non-interlaced) or a window's picture (16-bit on Linux).
-
 import { deflateSync, inflateSync } from "zlib";
 
-/** An RGBA image, rows top to bottom, no padding. */
 export interface Image {
   width: number;
   height: number;
@@ -37,7 +32,6 @@ function chunk(type: string, data: Uint8Array): Uint8Array {
   return out;
 }
 
-/** `image` as PNG bytes. */
 export function encodePng(image: Image): Uint8Array {
   const { width, height, rgba } = image;
   const header = new Uint8Array(13);
@@ -65,7 +59,6 @@ export function encodePng(image: Image): Uint8Array {
   return out;
 }
 
-/** Decodes a non-interlaced PNG of 8 or 16 bits (gray, RGB, gray + alpha or RGBA), to 8 bits. */
 export function decodePng(bytes: Uint8Array): Image {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 8;
@@ -128,7 +121,6 @@ export function decodePng(bytes: Uint8Array): Image {
   }
   const rgba = new Uint8Array(width * height * 4);
   for (let i = 0; i < width * height; i++) {
-    // The first byte of a 16-bit value is its high one.
     const s = i * size;
     const gray = channels < 3;
     rgba[i * 4] = pixels[s];
@@ -139,7 +131,6 @@ export function decodePng(bytes: Uint8Array): Image {
   return { width, height, rgba };
 }
 
-/** `image` scaled down (nearest) so its longer side is at most `max`. */
 export function shrink(image: Image, max: number): Image {
   const scale = Math.max(image.width, image.height) / max;
   if (scale <= 1) return image;
@@ -157,7 +148,6 @@ export function shrink(image: Image, max: number): Image {
   return { width, height, rgba };
 }
 
-/** Bytes as base64. */
 export function base64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {

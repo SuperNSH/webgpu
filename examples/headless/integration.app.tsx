@@ -1,13 +1,7 @@
-// The integration checks that need an app of their own (phase 3): `<Canvas>`
-// and `installWebGPU()` on the platform the test opens it as. On the web the
-// canvas is the browser's (`./surface/web`) and `navigator.gpu` is left to
-// the browser; elsewhere it is nsh-webgpu's.
-
 import { mount, platform, Text, View } from "nsh";
 import { Canvas, GPU, useCanvasRef } from "nsh-webgpu";
 
 function App() {
-  // Set once the canvas is mounted and laid out (a signal: the texts follow).
   const canvas = useCanvasRef();
   const gpu = (globalThis as { navigator?: { gpu?: unknown } }).navigator?.gpu;
   return (

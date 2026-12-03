@@ -1,4 +1,4 @@
-export const vertexShadowWGSL = /* wgsl */ `struct Scene {
+export const vertexShadowWGSL = `struct Scene {
   lightViewProjMatrix: mat4x4f,
   cameraViewProjMatrix: mat4x4f,
   lightPos: vec3f,
@@ -19,7 +19,7 @@ fn main(
 }
 `;
 
-export const vertexWGSL = /* wgsl */ `struct Scene {
+export const vertexWGSL = `struct Scene {
   lightViewProjMatrix: mat4x4f,
   cameraViewProjMatrix: mat4x4f,
   lightPos: vec3f,
@@ -47,11 +47,8 @@ fn main(
 ) -> VertexOutput {
   var output : VertexOutput;
 
-  // XY is in (-1, 1) space, Z is in (0, 1) space
   let posFromLight = scene.lightViewProjMatrix * model.modelMatrix * vec4(position, 1.0);
 
-  // Convert XY to (0, 1)
-  // Y is flipped because texture coords are Y-down.
   output.shadowPos = vec3(
     posFromLight.xy * vec2(0.5, -0.5) + vec2(0.5),
     posFromLight.z
@@ -63,7 +60,7 @@ fn main(
   return output;
 }`;
 
-export const fragmentWGSL = /* wgsl */ `override shadowDepthTextureSize: f32 = 1024.0;
+export const fragmentWGSL = `override shadowDepthTextureSize: f32 = 1024.0;
 
 struct Scene {
   lightViewProjMatrix : mat4x4f,
@@ -86,8 +83,6 @@ const ambientFactor = 0.2;
 
 @fragment
 fn main(input : FragmentInput) -> @location(0) vec4f {
-  // Percentage-closer filtering. Sample texels in the region
-  // to smooth the result.
   var visibility = 0.0;
   let oneOverShadowDepthTextureSize = 1.0 / shadowDepthTextureSize;
   for (var y = -1; y <= 1; y++) {
@@ -109,7 +104,7 @@ fn main(input : FragmentInput) -> @location(0) vec4f {
 }
 `;
 
-export const vertexWriteGBuffers = /* wgsl */ `struct Uniforms {
+export const vertexWriteGBuffers = `struct Uniforms {
   modelMatrix : mat4x4f,
   normalModelMatrix : mat4x4f,
 }
@@ -140,10 +135,9 @@ fn main(
   return output;
 }`;
 
-export const fragmentWriteGBuffers = /* wgsl */ `struct GBufferOutput {
+export const fragmentWriteGBuffers = `struct GBufferOutput {
   @location(0) normal : vec4f,
 
-  // Textures: diffuse color, specular color, smoothness, emissive etc. could go here
   @location(1) albedo : vec4f,
 }
 
@@ -152,7 +146,6 @@ fn main(
   @location(0) fragNormal: vec3f,
   @location(1) fragUV : vec2f
 ) -> GBufferOutput {
-  // faking some kind of checkerboard texture
   let uv = floor(30.0 * fragUV);
   let c = 0.2 + 0.5 * ((uv.x + uv.y) - 2.0 * floor((uv.x + uv.y) / 2.0));
 
@@ -164,7 +157,7 @@ fn main(
 }
 `;
 
-export const vertexTextureQuad = /* wgsl */ `@vertex
+export const vertexTextureQuad = `@vertex
 fn main(
   @builtin(vertex_index) VertexIndex : u32
 ) -> @builtin(position) vec4f {
@@ -177,7 +170,7 @@ fn main(
 }
 `;
 
-export const fragmentGBuffersDebugView = /* wgsl */ `@group(0) @binding(0) var gBufferNormal: texture_2d<f32>;
+export const fragmentGBuffersDebugView = `@group(0) @binding(0) var gBufferNormal: texture_2d<f32>;
 @group(0) @binding(1) var gBufferAlbedo: texture_2d<f32>;
 @group(0) @binding(2) var gBufferDepth: texture_depth_2d;
 
@@ -196,7 +189,6 @@ fn main(
       vec2i(floor(coord.xy)),
       0
     );
-    // remap depth into something a bit more visible
     let depth = (1.0 - rawDepth) * 50.0;
     result = vec4(depth);
   } else if (c.x < 0.66667) {
@@ -219,7 +211,7 @@ fn main(
 }
 `;
 
-export const fragmentDeferredRendering = /* wgsl */ `@group(0) @binding(0) var gBufferNormal: texture_2d<f32>;
+export const fragmentDeferredRendering = `@group(0) @binding(0) var gBufferNormal: texture_2d<f32>;
 @group(0) @binding(1) var gBufferAlbedo: texture_2d<f32>;
 @group(0) @binding(2) var gBufferDepth: texture_depth_2d;
 
@@ -244,7 +236,6 @@ struct Camera {
 @group(1) @binding(2) var<uniform> camera: Camera;
 
 fn world_from_screen_coord(coord : vec2f, depth_sample: f32) -> vec3f {
-  // reconstruct world-space position from the screen coordinate.
   let posClip = vec4(coord.x * 2.0 - 1.0, (1.0 - coord.y) * 2.0 - 1.0, depth_sample, 1.0);
   let posWorldW = camera.invViewProjectionMatrix * posClip;
   let posWorld = posWorldW.xyz / posWorldW.www;
@@ -263,7 +254,6 @@ fn main(
     0
   );
 
-  // Don't light the sky.
   if (depth >= 1.0) {
     discard;
   }
@@ -296,14 +286,13 @@ fn main(
     );
   }
 
-  // some manual ambient
   result += vec3(0.2);
 
   return vec4(result, 1.0);
 }
 `;
 
-export const lightUpdate = /* wgsl */ `struct LightData {
+export const lightUpdate = `struct LightData {
   position : vec4f,
   color : vec3f,
   radius : f32,

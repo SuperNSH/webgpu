@@ -1,8 +1,3 @@
-// apps/example/src/ComputeToys/ComputeToy.tsx on NSH: state as signals,
-// the effects run once the canvas exists, and the pan gesture
-// (react-native-gesture-handler) is the view's touch events. The page's
-// probe watches the engine's device and captures a frame before present.
-
 import { cleanup, platform, resource, View, windowSize } from "nsh";
 import type { CanvasRef, RNCanvasContext } from "nsh-webgpu";
 import { Canvas, cancelAnimationFrame, requestAnimationFrame } from "nsh-webgpu";
@@ -17,7 +12,6 @@ export interface ComputeToy {
   uniforms: Record<string, number>;
 }
 
-// Use a CORS proxy for web to bypass CORS restrictions
 const getCorsProxyUrl = (url: string) => {
   return Platform.OS === "web"
     ? `https://corsproxy.io/?${encodeURIComponent(url)}`
@@ -34,13 +28,11 @@ export const useComputeToy = (toyId: number) =>
         `https://compute.toys/view/${toyId}/json`,
       );
 
-      // Execute both fetch requests in parallel
       const [shaderResponse, uniformsResponse] = await Promise.all([
         fetch(shaderURL),
         fetch(uniformsURL),
       ]);
 
-      // Process the responses in parallel
       const [shader, uniformsJSON] = await Promise.all([
         shaderResponse.text(),
         uniformsResponse.json(),
@@ -62,7 +54,6 @@ export const ComputeToy = (props: ComputeToyProps) => {
   const { shader, uniforms } = props.toy;
   const probe = useProbe();
   const mouse = { value: { pos: { x: 0, y: 0 }, click: false } };
-  // The reference reads useWindowDimensions() once per render; here once.
   const { width, height } = windowSize();
   let engine: ComputeEngine | null = null;
   const animationRef: { current: number | null } = { current: null };
@@ -76,39 +67,31 @@ export const ComputeToy = (props: ComputeToyProps) => {
     }
   });
 
-  // Animation/render loop
   const renderLoop = (timestamp: number) => {
     if (!engine || gone) {
       return;
     }
 
-    // Calculate time delta
     const delta = lastTimeRef.current ? (timestamp - lastTimeRef.current) / 1000 : 0;
     lastTimeRef.current = timestamp;
 
-    // Update time uniforms
     engine.setTimeElapsed(timestamp / 1000);
     engine.setTimeDelta(delta);
     if (mouse) {
       engine.setMousePos(mouse.value.pos.x, mouse.value.pos.y);
       engine.setMouseClick(mouse.value.click);
     }
-    // Render frame
 
     engine.render();
-    // Schedule next frame
     animationRef.current = requestAnimationFrame(renderLoop);
   };
 
-  // Initialize WebGPU and the compute engine
   const ref = useCanvas(async (canvasRef) => {
-    // Create the compute engine
     await ComputeEngine.create();
     const eng = ComputeEngine.getInstance();
     const device = (eng as unknown as { device: GPUDevice }).device;
     probe.watch(device);
 
-    // The canvas as the engine sees it, with the probe in its context.
     const probed: CanvasRef = {
       getContextId: () => canvasRef.getContextId(),
       getNativeSurface: () => canvasRef.getNativeSurface(),
@@ -125,17 +108,12 @@ export const ComputeToy = (props: ComputeToyProps) => {
       },
     };
 
-    // Set the canvas surface
     eng.setSurface(probed);
 
-    // Set the canvas size based on your CANVAS constants
-    // TODO: use PixelRatio.get()?
     eng.resize(width, height, 1);
 
-    // Initialize render state
     eng.reset();
 
-    // Set callbacks for shader compilation
     eng.onSuccess((entryPoints) => {
       console.log("Shader compiled successfully with entry points:", entryPoints);
     });
@@ -144,7 +122,6 @@ export const ComputeToy = (props: ComputeToyProps) => {
       console.error(`Shader error at ${row}:${col} - ${message}`);
     });
     eng.setCustomFloats(Object.keys(uniforms), new Float32Array(Object.values(uniforms)));
-    // Process and compile the shader
     const preprocessed = await eng.preprocess(shader);
     if (preprocessed) {
       await eng.compile(preprocessed);

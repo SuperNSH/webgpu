@@ -105,16 +105,14 @@ export const Wireframe = () => {
         module: litModule,
         buffers: [
           {
-            arrayStride: 6 * 4, // position, normal
+            arrayStride: 6 * 4,
             attributes: [
               {
-                // position
                 shaderLocation: 0,
                 offset: 0,
                 format: "float32x3",
               },
               {
-                // normal
                 shaderLocation: 1,
                 offset: 3 * 4,
                 format: "float32x3",
@@ -133,10 +131,6 @@ export const Wireframe = () => {
       depthStencil: {
         depthWriteEnabled: true,
         depthCompare: "less",
-        // Applying a depth bias can prevent aliasing from z-fighting with the
-        // wireframe lines. The depth bias has to be applied to the lit meshes
-        // rather that the wireframe because depthBias isn't considered when
-        // drawing line or point primitives.
         depthBias: settings.depthBias,
         depthBiasSlopeScale: settings.depthBiasSlopeScale,
         format: depthFormat,
@@ -218,8 +212,6 @@ export const Wireframe = () => {
 
     const numObjects = 200;
     for (let i = 0; i < numObjects; ++i) {
-      // Make a uniform buffer and type array views
-      // for our uniforms.
       const uniformValues = new Float32Array(16 + 16 + 4);
       const uniformBuffer = device.createBuffer({
         size: uniformValues.byteLength,
@@ -241,28 +233,19 @@ export const Wireframe = () => {
 
       const model = randElement(models);
 
-      // Make a bind group for this uniform
       const litBindGroup = device.createBindGroup({
         layout: litBindGroupLayout,
         entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
       });
 
-      // Note: We're making one lineUniformBuffer per object.
-      // This is only because stride might be different per object.
-      // In this sample stride is the same across all objects so
-      // we could have made just a single shared uniform buffer for
-      // these settings.
       const lineUniformValues = new Float32Array(3 + 1);
       const lineUniformValuesAsU32 = new Uint32Array(lineUniformValues.buffer);
       const lineUniformBuffer = device.createBuffer({
         size: lineUniformValues.byteLength,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-      lineUniformValuesAsU32[0] = 6; // the array stride for positions for this model.
+      lineUniformValuesAsU32[0] = 6;
 
-      // We're creating 2 bindGroups, one for each pipeline.
-      // We could create just one since they are identical. To do
-      // so we'd have to manually create a bindGroupLayout.
       const wireframeBindGroup = device.createBindGroup({
         layout: wireframePipeline.getBindGroupLayout(0),
         entries: [
@@ -306,7 +289,7 @@ export const Wireframe = () => {
       // @ts-expect-error
       colorAttachments: [
         {
-          view: undefined, // <- to be filled out when we render
+          view: undefined,
           clearValue: [0.3, 0.3, 0.3, 1],
           loadOp: "clear",
           storeOp: "store",
@@ -314,39 +297,32 @@ export const Wireframe = () => {
       ],
       depthStencilAttachment: {
         // @ts-expect-error
-        view: undefined, // <- to be filled out when we render
+        view: undefined,
         depthClearValue: 1.0,
         depthLoadOp: "clear",
         depthStoreOp: "store",
       },
     };
 
-    //function updateThickness() {
     objectInfos.forEach(({ lineUniformBuffer, lineUniformValues }) => {
       lineUniformValues[1] = settings.thickness;
       lineUniformValues[2] = settings.alphaThreshold;
       device.queue.writeBuffer(lineUniformBuffer, 0, lineUniformValues);
     });
-    // }
-    // updateThickness();
 
     let depthTexture: GPUTexture | undefined;
 
     let time = 0.0;
     function render(ts: number) {
       if (settings.animate) {
-        time = ts * 0.001; // convert to seconds;
+        time = ts * 0.001;
       }
 
-      // Get the current texture from the canvas context and
-      // set it as the texture to render to.
       const canvasTexture = context.getCurrentTexture();
       // @ts-expect-error
       renderPassDescriptor.colorAttachments[0].view =
         canvasTexture.createView();
 
-      // If we don't have a depth texture OR if its size is different
-      // from the canvasTexture when make a new depth texture
       if (
         !depthTexture ||
         depthTexture.width !== canvasTexture.width ||
@@ -370,17 +346,15 @@ export const Wireframe = () => {
       const projection = mat4.perspective(fov, aspect, 0.1, 1000);
 
       const view = mat4.lookAt(
-        [-300, 0, 300], // eye
-        [0, 0, 0], // target
-        [0, 1, 0], // up
+        [-300, 0, 300],
+        [0, 0, 0],
+        [0, 1, 0],
       );
 
       const viewProjection = mat4.multiply(projection, view);
 
-      // make a command encoder to start encoding commands
       const encoder = device.createCommandEncoder();
 
-      // make a render pass encoder to encode render specific commands
       const pass = encoder.beginRenderPass(renderPassDescriptor);
       pass.setPipeline(litPipeline);
 
@@ -414,7 +388,6 @@ export const Wireframe = () => {
           mat4.multiply(viewProjection, world, worldViewProjectionMatrixValue);
           mat3.fromMat4(world, worldMatrixValue);
 
-          // Upload our uniform values.
           device.queue.writeBuffer(uniformBuffer, 0, uniformValues);
 
           if (settings.models) {
@@ -427,9 +400,6 @@ export const Wireframe = () => {
       );
 
       if (settings.lines) {
-        // Note: If we're using the line-list based pipeline then we need to
-        // multiply the vertex count by 2 since we need to emit 6 vertices
-        // for each triangle (3 edges).
         const [bindGroupNdx, countMult, pipeline] =
           settings.barycentricCoordinatesBased
             ? [1, 1, barycentricCoordinatesBasedWireframePipeline]

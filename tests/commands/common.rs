@@ -1,6 +1,3 @@
-//! What the tests share: a runtime, a device, the reference's offscreen
-//! canvas (1024 x 1024 in the preferred format), readback, snapshots.
-
 use std::{path::PathBuf, sync::OnceLock};
 
 use nsh_webgpu::api::{
@@ -12,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::pixelmatch;
 
-/// The runtime the async functions run on.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -23,12 +19,10 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// Runs `future` to its end.
 pub(crate) fn block<F: Future>(future: F) -> F::Output {
     runtime().block_on(future)
 }
 
-/// A new device.
 pub(crate) fn device() -> u32 {
     let adapter = block(Wgpu::request_adapter(json!({})))
         .expect("requestAdapter")
@@ -36,12 +30,10 @@ pub(crate) fn device() -> u32 {
     block(WgpuAdapter::request_device(adapter, json!({}))).expect("requestDevice")
 }
 
-/// Waits for ticket `ticket`.
 pub(crate) fn wait(ticket: u32) -> Result<(), String> {
     block(Wgpu::wait(ticket))
 }
 
-/// `GPUBufferUsage` / `GPUTextureUsage` bits.
 pub(crate) mod usage {
     pub(crate) const MAP_READ: u32 = 0x1;
     pub(crate) const COPY_SRC: u32 = 0x4;
@@ -56,7 +48,6 @@ pub(crate) mod usage {
     pub(crate) const T_RENDER_ATTACHMENT: u32 = 0x10;
 }
 
-/// A buffer of `size` bytes holding `bytes` (COPY_DST added).
 pub(crate) fn buffer_with(device: u32, usage: u32, bytes: &[u8]) -> u32 {
     let buffer = WgpuBuffer::create(
         device,
@@ -73,17 +64,14 @@ pub(crate) fn buffer_with(device: u32, usage: u32, bytes: &[u8]) -> u32 {
     buffer
 }
 
-/// `f32`s as bytes.
 pub(crate) fn f32s(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// `u32`s as bytes.
 pub(crate) fn u32s(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// The contents of `buffer` (`MAP_READ`), mapped and copied out.
 pub(crate) fn read_buffer(buffer: u32) -> Vec<u8> {
     let ticket = WgpuBuffer::map_async(buffer, 1, None, None).unwrap();
     wait(ticket).unwrap();
@@ -92,7 +80,6 @@ pub(crate) fn read_buffer(buffer: u32) -> Vec<u8> {
     bytes
 }
 
-/// `buffer`'s bytes after copying them to a mappable buffer.
 pub(crate) fn read_back(device: u32, buffer: u32, size: u64) -> Vec<u8> {
     let out = WgpuBuffer::create(
         device,
@@ -107,8 +94,6 @@ pub(crate) fn read_back(device: u32, buffer: u32, size: u64) -> Vec<u8> {
     read_buffer(out)
 }
 
-/// Texture `texture`'s `width` x `height` texels of `bpp` bytes, rows
-/// packed (copied through a buffer with 256-byte rows).
 pub(crate) fn read_texture(
     device: u32,
     texture: u32,
@@ -138,7 +123,6 @@ pub(crate) fn read_texture(
         .collect()
 }
 
-/// The reference's offscreen canvas: a texture of the preferred format.
 pub(crate) struct Canvas {
     pub(crate) device: u32,
     pub(crate) texture: u32,
@@ -147,12 +131,10 @@ pub(crate) struct Canvas {
 }
 
 impl Canvas {
-    /// A 1024 x 1024 canvas, as the reference's harness has.
     pub(crate) fn new(device: u32) -> Self {
         Self::sized(device, 1024)
     }
 
-    /// A `size` x `size` canvas.
     pub(crate) fn sized(device: u32, size: u32) -> Self {
         let format = Wgpu::preferred_canvas_format();
         let texture = WgpuTexture::create(
@@ -172,18 +154,14 @@ impl Canvas {
         }
     }
 
-    /// A view of the current texture (`ctx.getCurrentTexture().createView()`).
     pub(crate) fn view(&self) -> u32 {
         WgpuTextureView::create(self.texture, json!(null)).unwrap()
     }
 
-    /// A color attachment that clears the canvas to `clear`.
     pub(crate) fn attachment(&self, clear: [f64; 4]) -> Value {
         json!({ "view": self.view(), "clearValue": clear, "loadOp": "clear", "storeOp": "store" })
     }
 
-    /// The pixels as RGBA rows (`canvas.getImageData()`, then the
-    /// harness's `encodeImage` swizzle).
     pub(crate) fn rgba(&self) -> Vec<u8> {
         let mut pixels = read_texture(self.device, self.texture, self.size, self.size, 4);
         if self.format.starts_with("bgra") {
@@ -195,20 +173,16 @@ impl Canvas {
     }
 }
 
-/// `examples/headless/snapshots/commands/<name>`.
 pub(crate) fn snapshot_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("examples/headless/snapshots/commands")
         .join(name)
 }
 
-/// The bytes of snapshot or asset `name`.
 pub(crate) fn asset(name: &str) -> Vec<u8> {
     std::fs::read(snapshot_path(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// Saves `rgba` (`width` x `height`) as `<name>` in `$NSH_WEBGPU_EVIDENCE`
-/// when it is set.
 pub(crate) fn evidence(name: &str, rgba: &[u8], width: u32, height: u32) {
     if let Ok(dir) = std::env::var("NSH_WEBGPU_EVIDENCE") {
         let image = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
@@ -219,14 +193,10 @@ pub(crate) fn evidence(name: &str, rgba: &[u8], width: u32, height: u32) {
     }
 }
 
-/// Checks `rgba` against snapshot `name` as the reference's `checkImage`
-/// does (pixelmatch threshold 0.1, at most 200 different pixels). Saves
-/// the image as evidence.
 pub(crate) fn check_image(rgba: &[u8], width: u32, height: u32, name: &str) {
     check_image_with(rgba, width, height, name, 200);
 }
 
-/// [`check_image`] with its own pixel budget.
 pub(crate) fn check_image_with(rgba: &[u8], width: u32, height: u32, name: &str, max_diff: usize) {
     let expected = image::load_from_memory(&asset(name)).unwrap().to_rgba8();
     evidence(name, rgba, width, height);
@@ -242,13 +212,11 @@ pub(crate) fn check_image_with(rgba: &[u8], width: u32, height: u32, name: &str,
     );
 }
 
-/// Pops the device's innermost error scope: the message, if it caught one.
 pub(crate) fn pop_error(device: u32) -> Option<String> {
     let e = WgpuDevice::pop_error_scope(device).unwrap();
     e["message"].as_str().map(str::to_owned)
 }
 
-/// The reference's `triangle.ts`.
 pub(crate) const TRIANGLE_VERT_WGSL: &str = "@vertex
 fn main(
   @builtin(vertex_index) VertexIndex : u32
@@ -262,14 +230,11 @@ fn main(
   return vec4f(pos[VertexIndex], 0.0, 1.0);
 }";
 
-/// The reference's red fragment shader.
 pub(crate) const RED_FRAG_WGSL: &str = "@fragment
 fn main() -> @location(0) vec4f {
   return vec4(1.0, 0.0, 0.0, 1.0);
 }";
 
-/// A render pipeline of `vertex`/`fragment` WGSL (entry points by
-/// default) into `format`, with `extra` members merged in.
 pub(crate) fn pipeline(
     device: u32,
     vertex: &str,

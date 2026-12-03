@@ -1,11 +1,7 @@
-// Constants
 const NUM_KEYCODES = 256;
 const MAX_CUSTOM_PARAMS = 32;
-// export const NUM_ASSERT_COUNTERS = 10;
-// const USER_DATA_BYTES = 4096;
 const OFFSET_ALIGNMENT = 256;
 
-// Core data structures
 class Time {
   frame: number;
   elapsed: number;
@@ -21,7 +17,7 @@ class Time {
     const buffer = new Uint8Array(12);
     const view = new DataView(buffer.buffer);
 
-    view.setUint32(0, this.frame, true); // true for little-endian
+    view.setUint32(0, this.frame, true);
     view.setFloat32(4, this.elapsed, true);
     view.setFloat32(8, this.delta, true);
 
@@ -242,17 +238,14 @@ class SamplerBinding implements Binding {
   }
 }
 
-// Main bindings class
 export class Bindings {
   time: BufferBinding<Time>;
   mouse: BufferBinding<Mouse>;
   keys: BufferBinding<BitArray>;
   custom: BufferBinding<[string[], Float32Array]>;
-  // userData: BufferBinding<Map<string, Uint32Array>>;
 
   storage1: BufferBinding<void>;
   storage2: BufferBinding<void>;
-  // debugBuffer: BufferBinding<void>;
   dispatchInfo: BufferBinding<void>;
 
   texScreen: StorageTextureBinding;
@@ -308,7 +301,6 @@ export class Bindings {
       addressModeW: "repeat",
     };
 
-    // Create textures
     const texScreen = device.createTexture({
       size: {
         width,
@@ -351,40 +343,36 @@ export class Bindings {
     const channel0 = device.createTexture(blank);
     const channel1 = device.createTexture(blank);
 
-    // Initialize time binding
     this.time = new BufferBinding<Time>({
       host: new Time(),
       device: device.createBuffer({
-        size: 16, // Aligned to 16 bytes
+        size: 16,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       }),
       layout: uniformBuffer,
       decl: "var<uniform> time: Time",
     });
 
-    // Initialize mouse binding
     this.mouse = new BufferBinding<Mouse>({
       host: new Mouse(width / 2, height / 2, 0),
       device: device.createBuffer({
-        size: 16, // Aligned to 16 bytes
+        size: 16,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       }),
       layout: uniformBuffer,
       decl: "var<uniform> mouse: Mouse",
     });
 
-    // Initialize keyboard binding
     this.keys = new BufferBinding<BitArray>({
       host: new BitArray(NUM_KEYCODES),
       device: device.createBuffer({
-        size: 32, // Aligned to 16 bytes
+        size: 32,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       }),
       layout: uniformBuffer,
       decl: "var<uniform> _keyboard: array<vec4<u32>,2>",
     });
 
-    // Initialize custom binding
     this.custom = new BufferBinding<[string[], Float32Array]>({
       host: [["_dummy"], new Float32Array([0])],
       device: device.createBuffer({
@@ -395,19 +383,7 @@ export class Bindings {
       decl: "var<uniform> custom: Custom",
     });
 
-    // Initialize user data binding
-    // this.userData = new BufferBinding<Map<string, Uint32Array>>({
-    //     host: new Map([['_dummy', new Uint32Array([0])]]),
-    //     device: device.createBuffer({
-    //         size: USER_DATA_BYTES,
-    //         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    //     }),
-    //     layout: { ...storageBuffer, type: 'read-only-storage' },
-    //     decl: 'var<storage,read> data: Data'
-    // });
-
-    // Initialize storage buffers
-    const storageSize = 128 * 1024 * 1024; // 128MB
+    const storageSize = 128 * 1024 * 1024;
     this.storage1 = new BufferBinding<void>({
       host: undefined,
       device: device.createBuffer({
@@ -428,18 +404,6 @@ export class Bindings {
       decl: "",
     });
 
-    // Initialize debug buffer
-    // this.debugBuffer = new BufferBinding<void>({
-    //     host: undefined,
-    //     device: device.createBuffer({
-    //         size: 16 * NUM_ASSERT_COUNTERS, // Aligned to 16 bytes
-    //         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-    //     }),
-    //     layout: storageBuffer,
-    //     decl: 'var<storage,read_write> _assert_counts: array<atomic<u32>>'
-    // });
-
-    // Initialize dispatch info buffer
     this.dispatchInfo = new BufferBinding<void>({
       host: undefined,
       device: device.createBuffer({
@@ -451,7 +415,6 @@ export class Bindings {
       decl: "var<uniform> dispatch: DispatchInfo",
     });
 
-    // Initialize texture bindings
     this.texScreen = new StorageTextureBinding({
       device: texScreen,
       view: texScreen.createView(),
@@ -504,7 +467,6 @@ export class Bindings {
       }),
     ];
 
-    // Initialize sampler bindings
     this.nearest = new SamplerBinding({
       layout: {
         type: "non-filtering",
@@ -578,8 +540,6 @@ export class Bindings {
       this.mouse,
       this.keys,
       this.custom,
-      // this.userData,
-      // this.debugBuffer,
       this.dispatchInfo,
       this.texScreen,
       this.texRead,
@@ -636,7 +596,6 @@ export class Bindings {
 
   stage(queue: GPUQueue): void {
     queue.writeBuffer(this.custom.device, 0, this.custom.host[1].buffer);
-    // queue.writeBuffer(this.userData.device, 0, this.userData.host.toBuffer());
     queue.writeBuffer(this.time.device, 0, this.time.host.toBuffer());
     queue.writeBuffer(this.mouse.device, 0, this.mouse.host.toBuffer());
     queue.writeBuffer(this.keys.device, 0, this.keys.host.toBuffer());

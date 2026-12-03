@@ -1,9 +1,3 @@
-// The <Canvas> ref's lifecycle through the UI, headless: when the ref is
-// set (after the view's first layout, not during render), that it gets
-// `null` on unmount, that the old ref's getContext() then throws, and
-// that useSurface() follows the canvas's layout. canvas-lifecycle.test.tsx
-// reads the texts `<name>: <value>`.
-
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Canvas, type CanvasRef, useSurface } from "nsh-webgpu";
@@ -14,7 +8,6 @@ function App() {
   const refs = signal<string[]>([]);
   const firstContext = signal("none");
   const stale = signal("not tried");
-  // NSH compiles `ref={objectRef}` to an assignment of the variable.
   let objectRef = null as CanvasRef | null;
   const objectRefNow = signal("unset");
   const hooked = useSurface();

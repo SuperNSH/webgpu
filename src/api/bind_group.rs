@@ -1,11 +1,3 @@
-//! `GPUBindGroup`: `device.createBindGroup`.
-//!
-//! An entry's `resource` is any `GPUBindingResource`: a `GPUSampler`, a
-//! `GPUTextureView`, a `GPUTexture` (its default view), a `GPUBuffer` (the
-//! whole buffer), a `GPUBufferBinding` (`{ buffer, offset, size }`), or a
-//! `GPUExternalTexture`. They cross as ids (`wire`), and the registry tells
-//! the kind.
-
 use std::num::NonZeroU64;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -22,32 +14,23 @@ use crate::{
     registry::{self, Id},
 };
 
-/// A bind group in the registry.
 #[derive(Clone)]
 pub struct BindGroupEntry {
-    /// The bind group.
     pub bind_group: wgpu::BindGroup,
-    /// Its device.
     pub device: Id,
-    /// `false` for the spec's invalid bind group (made from an invalid
-    /// layout or sampler).
     pub valid: bool,
 }
 
 impl BindGroupEntry {
-    /// Bind group `id`'s entry, for Rust callers (`None`: no such group).
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<BindGroupEntry>(id).ok()
     }
 }
 
-/// `GPUBindingResource` as it crosses.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Resource {
-    /// A sampler, view, texture, buffer or external texture.
     Object(Id),
-    /// `GPUBufferBinding`.
     Buffer {
         buffer: Id,
         #[serde(default)]
@@ -56,14 +39,12 @@ enum Resource {
     },
 }
 
-/// `GPUBindGroupEntry`.
 #[derive(Debug, Deserialize)]
 struct Entry {
     binding: u32,
     resource: Resource,
 }
 
-/// `GPUBindGroupDescriptor`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BindGroupDescriptor {
@@ -73,7 +54,6 @@ struct BindGroupDescriptor {
     entries: Vec<Entry>,
 }
 
-/// A resource, resolved to the wgpu objects it binds.
 enum Bound {
     Sampler(SamplerEntry),
     View(wgpu::TextureView),
@@ -86,8 +66,6 @@ enum Bound {
 }
 
 impl Bound {
-    /// What `resource` binds; a `TypeError` for an object that is not a
-    /// `GPUBindingResource`.
     fn of(resource: &Resource) -> Result<Self, NativeError> {
         match resource {
             Resource::Buffer {
@@ -145,16 +123,11 @@ impl Bound {
     }
 }
 
-/// The native half of `GPUBindGroup`.
 #[module]
 pub struct WgpuBindGroup;
 
 #[module]
 impl WgpuBindGroup {
-    /// `device.createBindGroup(descriptor)`: the bind group's id. What the
-    /// spec finds invalid (a resource that does not match its layout entry,
-    /// a binding the layout lacks, an offset out of range) is a validation
-    /// error and an invalid bind group.
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
@@ -166,7 +139,6 @@ impl WgpuBindGroup {
                 .map(|e| Bound::of(&e.resource))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut valid = layout.valid;
-            // wgpu reads size 0 as "the rest"; the spec has it invalid.
             if let Some(e) = desc
                 .entries
                 .iter()

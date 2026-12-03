@@ -1,6 +1,4 @@
-// Adapted from the official WebGPU image blur sample:
-// https://github.com/webgpu/webgpu-samples/tree/main/sample/imageBlur
-export const BLUR_SHADER = /* wgsl */ `
+export const BLUR_SHADER = `
 struct Params {
   filterDim: i32,
   blockDim: u32,
@@ -71,7 +69,7 @@ fn main(
 }
 `;
 
-export const FULLSCREEN_TEXTURE_SHADER = /* wgsl */ `
+export const FULLSCREEN_TEXTURE_SHADER = `
 @group(0) @binding(0) var imageSampler: sampler;
 @group(0) @binding(1) var imageTexture: texture_2d<f32>;
 

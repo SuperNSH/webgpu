@@ -1,17 +1,9 @@
-// The part of wgpu-matrix 3.x the ported demos use (see LICENSE): NSH's
-// bundler resolves no npm packages, so the functions are written here with
-// wgpu-matrix's names, argument order, optional `dst` and conventions
-// (column-major Float32Array, mat3 padded to 12 floats, perspective depth in
-// [0, 1], `lookAt` a view matrix).
-
 export type Mat3 = Float32Array;
 export type Mat4 = Float32Array;
 export type Vec2 = Float32Array;
 export type Vec3 = Float32Array;
 export type Vec4 = Float32Array;
-/** What the functions read: any array of numbers (wgpu-matrix's `BaseArgType`). */
 type Arg = ArrayLike<number>;
-/** What they may write to: a `dst` (wgpu-matrix accepts number arrays too). */
 type Dst = Float32Array | number[];
 
 const out = <T extends Dst>(n: number, dst?: T): T => (dst ?? new Float32Array(n)) as T;
@@ -59,7 +51,6 @@ export const vec3 = {
     d[2] = t2;
     return d;
   },
-  /** `v` (w = 1) transformed by `m`, divided by w. */
   transformMat4<T extends Dst = Vec3>(v: Arg, m: Arg, dst?: T): T {
     const d = out(3, dst);
     const x = v[0];
@@ -93,7 +84,6 @@ export const vec4 = {
 };
 
 export const mat3 = {
-  /** The upper-left 3x3 of `m`, as wgpu-matrix's padded mat3 (three columns of four floats). */
   fromMat4<T extends Dst = Mat3>(m: Arg, dst?: T): T {
     const d = out(12, dst);
     d[0] = m[0];
@@ -129,7 +119,6 @@ export const mat4 = {
     for (let i = 0; i < 16; i++) d[i] = m[i];
     return d;
   },
-  /** `a * b`. */
   multiply<T extends Dst = Mat4>(a: Arg, b: Arg, dst?: T): T {
     const r: number[] = new Array(16);
     for (let c = 0; c < 4; c++) {
@@ -189,7 +178,6 @@ export const mat4 = {
   invert<T extends Dst = Mat4>(m: Arg, dst?: T): T {
     return mat4.inverse(m, dst);
   },
-  /** A perspective projection with depth in [0, 1]; `zFar` Infinity for an infinite far plane. */
   perspective<T extends Dst = Mat4>(fieldOfViewYInRadians: number, aspect: number, zNear: number, zFar: number, dst?: T): T {
     const f = Math.tan(Math.PI * 0.5 - 0.5 * fieldOfViewYInRadians);
     const r = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0];
@@ -223,7 +211,6 @@ export const mat4 = {
       1,
     ]);
   },
-  /** The view matrix of a camera at `eye` looking at `target`. */
   lookAt<T extends Dst = Mat4>(eye: Arg, target: Arg, up: Arg, dst?: T): T {
     const z = vec3.normalize(vec3.subtract(eye, target));
     const x = vec3.normalize(vec3.cross(up, z));

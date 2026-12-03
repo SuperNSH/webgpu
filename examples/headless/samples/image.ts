@@ -1,4 +1,3 @@
-/** The global installWebGPU() puts there (react-native-webgpu's overloads). */
 const createImageBitmap = (globalThis as unknown as {
   createImageBitmap: (image: unknown, ...rest: unknown[]) => Promise<ImageBitmap>;
 }).createImageBitmap;

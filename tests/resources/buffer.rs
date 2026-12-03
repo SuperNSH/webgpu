@@ -1,6 +1,3 @@
-//! `GPUBuffer`: the reference's Buffer.spec (the parts the native side
-//! answers) and the spec's mapping rules.
-
 use nsh_webgpu::{
     api::{buffer::WgpuBuffer, device::WgpuDevice, queue::WgpuQueue},
     bytes::Bytes,
@@ -55,7 +52,6 @@ fn map_async_rejects_what_the_spec_rejects_with_a_validation_error() {
         assert_throws(wait(ticket), "OperationError");
         assert_eq!(WgpuBuffer::map_state(buffer).unwrap(), "unmapped", "{why}");
     }
-    // Mapping a mapped buffer is rejected too.
     wait(WgpuBuffer::map_async(readable, MAP_READ, None, None).unwrap()).unwrap();
     assert_throws(
         wait(WgpuBuffer::map_async(readable, MAP_READ, None, None).unwrap()),
@@ -92,7 +88,6 @@ fn get_mapped_range_checks_the_mapping_its_alignment_and_bounds() {
             "OperationError",
         );
     }
-    // A read mapping gives nothing back on unmap.
     assert_throws(
         WgpuBuffer::write_mapped(buffer, 16.0, Bytes(vec![1; 8])),
         "OperationError",
@@ -127,7 +122,6 @@ fn map_write_reaches_the_gpu_and_destroy_while_pending_aborts() {
     );
     WgpuBuffer::unmap(target).unwrap();
 
-    // destroy() while mapAsync waits: AbortError, then unmapped for good.
     let ticket = WgpuBuffer::map_async(target, MAP_READ, None, None).unwrap();
     WgpuBuffer::destroy(target).unwrap();
     assert_throws(wait(ticket), "AbortError");
@@ -142,7 +136,6 @@ fn map_write_reaches_the_gpu_and_destroy_while_pending_aborts() {
 #[test]
 fn created_mapped_buffers() {
     let device = device();
-    // Buffer.spec "metadata": 1440 bytes, VERTEX, mapped at creation.
     let vertices = WgpuBuffer::create(
         device,
         json!({ "size": 1440, "usage": VERTEX, "mappedAtCreation": true, "label": "verticesBuffer" }),
@@ -158,7 +151,6 @@ fn created_mapped_buffers() {
     WgpuBuffer::write_mapped(vertices, 0.0, Bytes(vec![7; 1440])).unwrap();
     WgpuBuffer::unmap(vertices).unwrap();
     assert_eq!(WgpuBuffer::map_state(vertices).unwrap(), "unmapped");
-    // A size that is not a multiple of 4: RangeError, nothing made.
     assert_throws(
         WgpuBuffer::create(
             device,
@@ -166,12 +158,10 @@ fn created_mapped_buffers() {
         ),
         "RangeError",
     );
-    // A bit GPUBufferUsage does not define: a validation error.
     let (_, error) = validation_error(device, || {
         WgpuBuffer::create(device, json!({ "size": 4, "usage": 0x1000 })).unwrap()
     });
     assert!(error.is_some());
-    // Larger than maxBufferSize: a validation error, not a panic.
     let max = WgpuDevice::limits(device).unwrap()["maxBufferSize"]
         .as_f64()
         .unwrap() as u64;
@@ -179,20 +169,16 @@ fn created_mapped_buffers() {
         WgpuBuffer::create(device, json!({ "size": max + 4, "usage": COPY_DST })).unwrap()
     });
     assert!(error.is_some());
-    // EnforceRange happens in TSX; a negative size never converts here.
     assert_throws(
         WgpuBuffer::create(device, json!({ "size": -1, "usage": COPY_DST })),
         "TypeError",
     );
 }
 
-/// Buffer.spec "writes an image into a buffer and reads it back".
 #[test]
 fn an_image_written_into_a_buffer_reads_back_as_the_reference() {
     let device = device();
     let mut data = vec![255u8; 256 * 256 * 4];
-    // The reference's loop runs past the end; a typed array drops those
-    // writes, so only the first 256 * 256 * 4 count.
     let mut i = 0usize;
     'fill: for x in 0..256 * 4 {
         for y in 0..256 * 4 {

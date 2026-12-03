@@ -1,7 +1,3 @@
-// Phase 3 (integration): what joins the areas. `installWebGPU()` stands down
-// on the web, `<Canvas>` takes the web branch there, and the offscreen
-// readback module is registered with the native module.
-
 import { describe, expect, open, test } from "nsh/test";
 import "nsh-webgpu";
 import { WgpuOffscreenCanvas } from "nsh-webgpu/native";
@@ -11,8 +7,6 @@ describe("<Canvas> and installWebGPU() by platform", () => {
     const app = await open("./integration.app.tsx", { platform: "web" });
     expect(app.texts()).toContain("os: web");
     expect(app.texts()).toContain("navigator.gpu: none");
-    // The polyfill's ids count from 1, and the surface is the id (BigInt);
-    // the ref arrives once the canvas is laid out.
     await app.waitFor("text:context id: 1");
     expect(app.texts()).toContain("surface: 1");
     await app.waitFor("id:rnwgpu-canvas-1");
@@ -34,7 +28,6 @@ test("the offscreen readback module is registered", () => {
 });
 
 test("the reference's extensions wgpu cannot back throw ERR_WEBGPU_UNSUPPORTED", async () => {
-  // The global augmentations type the extensions on the spec's interfaces.
   const device = await (await navigator.gpu.requestAdapter())!.requestDevice({
     dawnToggles: { enabledToggles: ["skip_validation"], disabledToggles: [] },
     implicitDeviceSynchronization: true,

@@ -1,15 +1,3 @@
-//! macOS: the `webgpu.canvas` component, an NSView hosting a CAMetalLayer
-//! (area: surfaces-apple).
-//!
-//! The view hosts the layer (`setLayer` then `setWantsLayer`, as the
-//! reference's `MetalView` on macOS), reports its size in points and its
-//! window's backing scale whenever either changes, and lets the pointer
-//! through to the container NSH draws around it (`hitTest:` is nil), so the
-//! `<Canvas>`'s own handlers get presses and drags, as a React Native view
-//! does. Registered for every view the hosts make by the
-//! `#[native_components(macos)]` entry below (re-exported at the crate's
-//! root by `entries.rs`).
-
 use std::{cell::Cell, rc::Rc};
 
 use nsh_core::{JsonValue, prelude::*};
@@ -24,15 +12,13 @@ use objc2_quartz_core::CAMetalLayer;
 
 use super::apple::{self, COMPONENT, CanvasProps};
 
-/// The view's state: the context it shows (0 before `contextId` came).
 #[derive(Default)]
 pub(crate) struct CanvasViewIvars {
     context_id: Cell<u32>,
 }
 
 define_class!(
-    /// The canvas view: hosts a CAMetalLayer, tracks its size and scale.
-    #[unsafe(super(NSView, NSResponder, NSObject))]
+        #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "NshWebGPUCanvasView"]
     #[ivars = CanvasViewIvars]
@@ -81,18 +67,15 @@ impl CanvasView {
         // SAFETY: NSView's designated initializer.
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         let layer = CAMetalLayer::new();
-        // Layer-hosting: the view shows the layer and draws nothing itself.
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
         view
     }
 
-    /// The hosted layer.
     fn metal_layer(&self) -> Option<Retained<CAMetalLayer>> {
         self.layer()?.downcast::<CAMetalLayer>().ok()
     }
 
-    /// Device pixels per point where the view is.
     fn scale(&self) -> f64 {
         if let Some(window) = self.window() {
             return window.backingScaleFactor();
@@ -100,7 +83,6 @@ impl CanvasView {
         NSScreen::mainScreen(self.mtm()).map_or(1.0, |s| s.backingScaleFactor())
     }
 
-    /// Its size or scale changed: tell the context.
     fn changed(&self) {
         let id = self.ivars().context_id.get();
         if id == 0 {
@@ -112,14 +94,12 @@ impl CanvasView {
         }
     }
 
-    /// Tags the layer again (props that came after the id).
     fn retag(&self, display_p3: bool, extended: bool) {
         if let Some(layer) = self.metal_layer() {
             apple::tag_colorspace(&layer, display_p3, extended);
         }
     }
 
-    /// Shows context `id`: tags the layer, makes and attaches its surface.
     fn attach(&self, id: u32, display_p3: bool, extended: bool) {
         let Some(layer) = self.metal_layer() else {
             return;
@@ -131,7 +111,6 @@ impl CanvasView {
     }
 }
 
-/// The `webgpu.canvas` component: its view and props.
 struct Canvas {
     view: Retained<CanvasView>,
     props: CanvasProps,
@@ -148,8 +127,6 @@ impl NativeComponent for Canvas {
             Some(id) if first => self
                 .view
                 .attach(id, self.props.display_p3, self.props.extended),
-            // The colorspace props are the canvas's mount values (Canvas.tsx
-            // sends no change), which may come after the id.
             Some(_) if name != "contextId" => {
                 self.view.retag(self.props.display_p3, self.props.extended)
             }
@@ -167,7 +144,6 @@ impl Drop for Canvas {
     }
 }
 
-/// Registers `webgpu.canvas` for the views the macOS hosts make.
 #[native_components(macos)]
 fn components(components: &Components) {
     components.register(

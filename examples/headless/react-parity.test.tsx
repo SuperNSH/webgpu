@@ -1,8 +1,3 @@
-// react-native-webgpu's React API on NSH (area: react-parity): the hooks,
-// the provider, the offscreen canvas and the extensions, through the UI of
-// react-parity.app.tsx on a manual clock with no network, and the stubs'
-// errors directly.
-
 import { describe, expect, open, test } from "nsh/test";
 import {
   adoptTexture,
@@ -18,11 +13,8 @@ import {
   type NativeBuffer,
   warnIfNotHardwareAccelerated,
 } from "nsh-webgpu";
-// Not a package export (the reference reaches it through its RNWebGPU
-// global): the nv12 variant of createTestVideoFrame, read from the source.
 import { testVideoFrame } from "../../tsx/video";
 
-/** createTestVideoFrame's frame as nsh-webgpu makes it: in memory, its bytes in plane(i). */
 type InMemoryFrame = NativeBuffer & { plane(index?: number): Uint8Array };
 
 const scenario = (name: string) => open("./react-parity.app.tsx", { clock: {}, host: { params: { scenario: name } } });
@@ -69,17 +61,13 @@ describe("GPUOffscreenCanvas", () => {
     await app.waitUntil(() => app.texts().some((t) => t.startsWith("offscreen: ") && t !== "offscreen: rendering"), GPU_WAIT);
     const shown = app.texts().find((t) => t.startsWith("offscreen: ")) ?? "";
     expect(shown).toMatch(/^offscreen: bgra8unorm 50x50 bytes=10000 center=0,0,255,255 corner=0,0,0,0 red=\d+$/);
-    // Half of a 25x25 box: about 312 pixels.
     const red = Number(/red=(\d+)/.exec(shown)?.[1]);
     expect(red > 250 && red < 380).toBe(true);
   });
 
-  // The frame reaches the canvas by a render pass: its texture has no
-  // COPY_DST, as the reference's Offscreen.ts makes it.
   test("a frame of createTestVideoFrame written into it reads back byte for byte", async () => {
     const app = await scenario("offscreen");
     await app.waitUntil(() => app.texts().some((t) => t.startsWith("frame: ") && t !== "frame: rendering"), GPU_WAIT);
-    // The last pixel: x=49, y=2 → B 220 (stripe on), G 255, R 255, A 255.
     expect(app.texts()).toContain("frame: bgra8unorm same=true last=220,255,255,255");
   });
 
@@ -118,8 +106,6 @@ describe("useNativeBufferSize", () => {
 
 describe("extensions", () => {
   test("createTestVideoFrame makes the reference's bgra8 pattern", () => {
-    // The reference's export: (width, height) => NativeBuffer. nsh-webgpu's
-    // frame lives in memory, its bytes in plane(i).
     expect(createTestVideoFrame.length).toBe(2);
     const frame = createTestVideoFrame(64, 64) as InMemoryFrame;
     expect([frame.handle, frame.width, frame.height, frame.pixelFormat, frame.acquireFenceFd]).toEqual([
@@ -146,7 +132,6 @@ describe("extensions", () => {
     expect(Array.from(frame.plane(1).slice(0, 8))).toEqual([102, 240, 102, 240, 42, 26, 42, 26]);
     expect(frame.plane(1).length).toBe(4 * 2 * 2);
     expect(() => createTestVideoFrame(0, 4)).toThrow(RangeError);
-    // The public export takes no pixel format, as the reference's.
     expect((createTestVideoFrame as (w: number, h: number, f: string) => NativeBuffer)(8, 4, "nv12").pixelFormat).toBe(
       "bgra8",
     );

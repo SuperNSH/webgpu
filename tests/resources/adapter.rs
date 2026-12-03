@@ -1,12 +1,8 @@
-//! `GPUSupportedFeatures`, `GPUSupportedLimits`, `GPUAdapterInfo`:
-//! GPU.spec's features, limits and info, FeatureNames.spec's round trip.
-
 use nsh_webgpu::api::{adapter::WgpuAdapter, device::WgpuDevice};
 use serde_json::json;
 
 use crate::common::{adapter, assert_throws, block};
 
-/// The spec limits GPU.spec reads, and the newer ones.
 const LIMITS: &[&str] = &[
     "maxTextureDimension1D",
     "maxTextureDimension2D",
@@ -51,7 +47,6 @@ fn adapter_features_are_spec_names_and_all_of_them_can_be_required() {
     let adapter = adapter();
     let features = WgpuAdapter::features(adapter).unwrap();
     eprintln!("adapter features: {features:?}");
-    // GPU.spec "features".
     for name in [
         "depth-clip-control",
         "rg11b10ufloat-renderable",
@@ -59,8 +54,6 @@ fn adapter_features_are_spec_names_and_all_of_them_can_be_required() {
     ] {
         assert!(features.contains(&name.to_owned()), "{name}");
     }
-    // The reference asserts ETC2 (its Mac's GPU). The spec asks for BC, or
-    // both ETC2 and ASTC: a virtualised Mac or a desktop GPU has only BC.
     let has = |name: &str| features.iter().any(|f| f == name);
     assert!(
         has("texture-compression-bc")
@@ -68,14 +61,12 @@ fn adapter_features_are_spec_names_and_all_of_them_can_be_required() {
         "{features:?}"
     );
     assert!(features.iter().all(|f| !f.is_empty()));
-    // FeatureNames.spec: every advertised feature is accepted.
     let device = block(WgpuAdapter::request_device(
         adapter,
         json!({ "requiredFeatures": features }),
     ))
     .unwrap();
     assert_eq!(WgpuDevice::features(device).unwrap(), features);
-    // A default device has only what every device has.
     let plain = block(WgpuAdapter::request_device(
         crate::common::adapter(),
         json!({}),
@@ -85,7 +76,6 @@ fn adapter_features_are_spec_names_and_all_of_them_can_be_required() {
         WgpuDevice::features(plain).unwrap(),
         vec!["core-features-and-limits"]
     );
-    // A spec name wgpu cannot give, and a name that is none, reject.
     for name in ["texture-formats-tier2", "chromium-experimental-foo"] {
         let result = block(WgpuAdapter::request_device(
             crate::common::adapter(),
@@ -104,14 +94,12 @@ fn limits_have_every_spec_name_and_the_spec_bounds() {
     }
     assert_eq!(limits.as_object().unwrap().len(), LIMITS.len());
     let get = |n: &str| limits[n].as_f64().unwrap();
-    // GPU.spec "limits".
     assert!(get("maxBindGroupsPlusVertexBuffers") > get("maxBindGroups"));
     assert_eq!(get("minStorageBufferOffsetAlignment").log2() % 1.0, 0.0);
     assert_eq!(get("minUniformBufferOffsetAlignment").log2() % 1.0, 0.0);
     assert!(get("maxTextureDimension1D") >= 2048.0);
     assert!(get("maxTextureDimension2D") >= 2048.0);
     assert!(get("maxTextureDimension3D") >= 256.0);
-    // GPU.spec "requiredLimits" and "faulty input" (the limits part).
     let device = block(WgpuAdapter::request_device(
         adapter,
         json!({ "requiredLimits": {
@@ -126,7 +114,6 @@ fn limits_have_every_spec_name_and_the_spec_bounds() {
     ))
     .unwrap();
     let device_limits = WgpuDevice::limits(device).unwrap();
-    // A required value below the default keeps the default.
     assert_eq!(
         device_limits["maxBufferSize"],
         json!(256.0 * 1024.0 * 1024.0)
@@ -135,7 +122,6 @@ fn limits_have_every_spec_name_and_the_spec_bounds() {
         device_limits["maxComputeInvocationsPerWorkgroup"],
         json!(get("maxComputeInvocationsPerWorkgroup").min(512.0))
     );
-    // Better than the adapter: OperationError; unknown name: OperationError.
     for limits in [
         json!({ "maxBindGroups": get("maxBindGroups") + 1.0 }),
         json!({ "maxFoo": 1 }),

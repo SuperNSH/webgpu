@@ -1,12 +1,3 @@
-// The Home list: react-native-webgpu's apps/example/src/Home.tsx, entry for
-// entry and in its order (its two commented-out entries, Compute Toys and
-// Canvas API, are listed where they sit, since they are ported). Each entry
-// opens a ported demo, a list (Diagnostics), or a page saying why the demo
-// is not ported (docs/parity.md, docs/inventory.md table 4).
-//
-// The reference hides Shadow Mapping and Sampler Parameters on iOS and
-// VisionCamera on macOS; here every entry shows on every platform.
-
 import type { JSX } from "nsh";
 import type { ProbeOptions } from "./harness/probe";
 import { HelloTriangle } from "./demos/Triangle/HelloTriangle";
@@ -51,7 +42,6 @@ export type Entry =
       title: string;
       component: () => JSX.Element;
       probe?: ProbeOptions;
-      /** A diagnostic screen: its log is its report, no frame is probed. */
       diagnostic?: boolean;
     }
   | { kind: "list"; screen: string; title: string; entries: Entry[] }
@@ -66,7 +56,6 @@ const demo = (screen: string, title: string, component: () => JSX.Element, probe
   probe,
 });
 
-/** The reference Cube specs' time (packages/webgpu/src/__tests__/demos/Cube.spec.ts), in milliseconds. */
 const CUBE_SPEC_TIME = 1721677648 * 1000;
 const GRAY: [number, number, number, number] = [0.5, 0.5, 0.5, 1];
 
@@ -186,7 +175,6 @@ export const examples: Entry[] = [
   ),
 ];
 
-/** Every entry, lists flattened, by screen name. */
 export const byScreen = new Map<string, Entry>();
 const index = (entries: Entry[]) => {
   for (const entry of entries) {
