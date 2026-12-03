@@ -1,11 +1,5 @@
 name: On screen
 
-# `<Canvas>` in a real window: examples/canvas-apple (the reference's Triangle
-# and rotating Cube) with `nsh run` on each desktop, checked by screenshot
-# (scripts/onscreen.py). Software GPUs on Linux (lavapipe) and Windows (WARP),
-# the runner's paravirtualized one on macOS. Then the gallery, the same way,
-# with `nsh test --target`. The screenshots are the artifacts.
-
 on:
   push:
     branches: [master, "ci/**"]
@@ -40,7 +34,7 @@ jobs:
           - { target: linux, os: ubuntu-24.04 }
           - { target: windows, os: windows-latest }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install GTK 4, Mesa's software drivers and an X server
         if: matrix.target == 'linux'
         run: |
@@ -48,17 +42,17 @@ jobs:
           sudo apt-get install -y clang pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libclang-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libzstd-dev libssl-dev libasound2-dev \
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri xvfb openbox adwaita-icon-theme
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: |
             examples/canvas-apple/native
             examples/gallery/native
           key: onscreen
       - run: echo "NSH_HOME=$(cd "$RUNNER_TEMP" && pwd)/nsh-home" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/nsh-cli/bin
           key: nsh-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_VERSION }}
@@ -85,8 +79,6 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" bash -c \
             'openbox & sleep 1; GDK_BACKEND=x11 dbus-run-session python3 scripts/onscreen.py linux examples/canvas-apple out'
-      # The gallery: its tests (every demo draws, without GPU errors) and a
-      # picture of the window on each page, in the platform's own host.
       - name: Gallery
         if: ${{ !cancelled() }}
         working-directory: examples/gallery
@@ -108,7 +100,7 @@ jobs:
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           $py ../../scripts/blank.py tour || code=1
           exit $code
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: onscreen-${{ matrix.target }}

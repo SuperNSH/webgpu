@@ -1,13 +1,5 @@
 name: CI
 
-# The gates of AGENTS.md on GitHub's runners: format, Clippy and the tests on
-# macOS (Metal), Linux (Mesa's software Vulkan) and Windows (DX12 on WARP), Clippy
-# for the cross targets, and the TSX gates in examples/headless with the NSH
-# release the crate depends on (NSH_VERSION).
-#
-# Actions are pinned by commit; the comment after each SHA names the tag or
-# branch it was resolved from (`gh api repos/<owner>/<repo>/commits/<ref>`).
-
 on:
   push:
     branches: [master, "ci/**"]
@@ -23,13 +15,11 @@ permissions:
 
 defaults:
   run:
-    # bash -eo pipefail: a failing command before `| tee` fails the step.
     shell: bash
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # The NSH release the crates depend on (Cargo.toml, examples/*/native).
   NSH_VERSION: 0.8.0
 
 jobs:
@@ -37,34 +27,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
 
   rust-macos:
-    # Metal on the runner's paravirtualized GPU: the tests render and read back.
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
 
   rust-linux:
-    # No GPU: Mesa's lavapipe (software Vulkan) and llvmpipe (GL) stand in.
-    # GTK 4 for nsh-platform-linux, which the canvas view links on Linux.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install GTK 4 and Mesa's software drivers
         run: |
           sudo apt-get update
@@ -72,25 +59,24 @@ jobs:
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools
       - name: Show the Vulkan devices
         run: vulkaninfo --summary || true
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
 
   rust-windows:
-    # DX12 on WARP, the software adapter of a runner without a GPU.
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
 
@@ -102,7 +88,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The tests use tokio's multi-thread runtime, which wasm has not: the library only.
           - target: wasm32-unknown-unknown
             os: ubuntu-latest
             args: -p nsh-webgpu
@@ -113,8 +98,8 @@ jobs:
             os: macos-latest
             args: -p nsh-webgpu --all-targets
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
@@ -129,28 +114,24 @@ jobs:
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
             echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang"
           } >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ${{ matrix.target }}
       - run: cargo clippy ${{ matrix.args }} --target ${{ matrix.target }} -- -D warnings
 
   typescript:
-    # macOS: `nsh test` builds a headless runner with the crate, and the tests
-    # render on the GPU (Metal), as on a developer's Mac.
     runs-on: macos-latest
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: examples/headless/native
-      # nsh's installs and caches, outside the checkout (the `runner` context
-      # is not available in a job's `env`).
       - run: echo "NSH_HOME=$RUNNER_TEMP/nsh-home" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/nsh-cli/bin
           key: nsh-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_VERSION }}
@@ -169,7 +150,6 @@ jobs:
         working-directory: examples/headless
         run: nsh build 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: Fail on build warnings
-        # Quoted: a plain scalar starting with ! is a YAML tag, not text.
         run: "! grep -i warn \"$RUNNER_TEMP/build.log\" | grep -v 'without a doc comment'"
       - name: Test
         working-directory: examples/headless
