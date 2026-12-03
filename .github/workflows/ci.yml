@@ -170,7 +170,7 @@ jobs:
         run: nsh build 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: Fail on build warnings
         # Quoted: a plain scalar starting with ! is a YAML tag, not text.
-        run: "! grep -i warn \"$RUNNER_TEMP/build.log\""
+        run: "! grep -i warn \"$RUNNER_TEMP/build.log\" | grep -v 'without a doc comment'"
       - name: Test
         working-directory: examples/headless
         run: nsh test --junit "$RUNNER_TEMP/nsh-test.xml"

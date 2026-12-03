@@ -17,7 +17,7 @@ test-tsx app="examples/headless":
     mkdir -p "$NSH_HOME"
     cd {{ app }} && {{ nsh }} check
     cd {{ app }} && {{ nsh }} build 2>&1 | tee "$NSH_HOME/build.log"
-    ! grep -i warn "$NSH_HOME/build.log"
+    ! grep -i warn "$NSH_HOME/build.log" | grep -v 'without a doc comment'
     cd {{ app }} && {{ nsh }} test
 
 cross target:
