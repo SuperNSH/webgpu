@@ -1,7 +1,7 @@
 # Parity with react-native-webgpu
 
 Every export of react-native-webgpu (commit `06599f9`, `packages/webgpu/src`; the list is `docs/inventory.md` §1–2)
-and what nsh-webgpu does with it, on wgpu 29.0.4 and NSH 0.7.1. One table per area. Status:
+and what nsh-webgpu does with it, on wgpu 29.0.4 and NSH 0.8.0. One table per area. Status:
 
 - **done**: the reference's name, signature, defaults and errors.
 - **partial**: works, with the difference given.

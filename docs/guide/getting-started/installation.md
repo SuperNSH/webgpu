@@ -6,7 +6,7 @@ nsh-webgpu brings the [WebGPU API](https://www.w3.org/TR/webgpu/) to NSH apps on
 
 | | Needed |
 |---|---|
-| NSH | 0.7 |
+| NSH | 0.8.0 |
 | Rust | stable; the workspace declares `rust-version = "1.97"`. Every app using the package builds Rust |
 | App | any TSX app; no Rust crate of its own |
 
@@ -79,6 +79,6 @@ On a machine without a GPU, wgpu may offer a software adapter (lavapipe, WARP) o
 ## Troubleshooting
 
 - **`no [package] name` from `nsh add`**: the path is not the repository's root (an older checkout kept the crate in `crates/nsh-webgpu`; pass that directory there).
-- **E0308 `expected Registry, found ...Registry` while building hosts**: the CLI and nsh-webgpu use two versions of `nsh-core`. Use an NSH 0.7 CLI.
+- **E0308 `expected Registry, found ...Registry` while building hosts**: the CLI and nsh-webgpu use two versions of `nsh-core`. Use an NSH 0.8.0 CLI.
 - **Android emulators**: wgpu found no Vulkan adapter on the emulator used here and ran on GLES. `warnIfNotHardwareAccelerated` warns when the adapter is a software fallback.
 - **`nsh run --target android` hangs in `zstd-sys`'s build script**: seen with NDK 29.0.14206865's `llvm-ar` on one Mac; `ANDROID_NDK_HOME` pointing at NDK 28.2 worked (`docs/parity/surfaces-other.md`).
