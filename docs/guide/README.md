@@ -2,7 +2,7 @@
 
 The NSH counterparts of react-native-webgpu's docs (`apps/docs/content` at `06599f9`). Each page says where NSH differs from React Native and what nsh-webgpu does not do. [docs/parity.md](../parity.md) and `docs/parity/*.md` hold the full list, export by export.
 
-Code samples come from code that ran. Each one names its source: an example app, a test, or the samples in `examples/headless/samples/`, which `nsh check`, `nsh build` and `nsh test` cover in `examples/headless` (`docs/evidence/fixes-audit/gates-tsx.txt`; the README's example is mounted by `samples.test.tsx`). A sample marked "untested" was not run or type-checked.
+Code samples come from code that ran. Each one names its source: an example app, a test, or the samples in `examples/tsx-app/samples/`, which `nsh check`, `nsh build` and `nsh test` cover in `examples/tsx-app` (`docs/evidence/fixes-audit/gates-tsx.txt`; the README's example is mounted by `samples.test.tsx`). A sample marked "untested" was not run or type-checked.
 
 ## Getting started
 

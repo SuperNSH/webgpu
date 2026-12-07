@@ -11,7 +11,7 @@ What derives from it: the TSX package's public API and the code ported from `pac
 `tsx/hooks.tsx`, `tsx/GPUDeviceProvider.tsx`, `tsx/Offscreen.ts`, `tsx/formats.ts`, `tsx/video.ts`,
 `tsx/NativeBufferView.tsx`, `tsx/importDevice.ts`, `tsx/animationFrame.ts`, `tsx/types.ts`, the doc comments
 and error messages copied from it), the parity tests that follow its tests, and the example gallery
-(`examples/gallery/`), ported from its `apps/example` (see `examples/gallery/LICENSES.md`).
+(`examples/demo/`), ported from its `apps/example` (see `examples/demo/LICENSES.md`).
 
 `packages/webgpu/LICENSE`, verbatim:
 
@@ -70,8 +70,8 @@ Source: https://github.com/webgpu/webgpu-samples, licence: BSD 3-Clause
 (https://github.com/webgpu/webgpu-samples/blob/main/LICENSE.txt).
 
 What derives from it: several of the gallery's demos and their WGSL shaders, which react-native-webgpu's
-`apps/example` adapted from the WebGPU samples; `examples/gallery/LICENSES.md` lists them. Only
-`examples/gallery/src/demos/ImageBlur/Shaders.ts` names the sample in the reference's own header; the others are
+`apps/example` adapted from the WebGPU samples; `examples/demo/LICENSES.md` lists them. Only
+`examples/demo/src/demos/ImageBlur/Shaders.ts` names the sample in the reference's own header; the others are
 matched by the sample's name and code.
 
 The licence text below is webgpu-samples' `LICENSE.txt`, verbatim:
@@ -141,21 +141,21 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## wgpu-matrix (MIT)
 
-`examples/gallery/src/lib/wgpu-matrix/` re-implements the part of wgpu-matrix 3.x (© 2022 Gregg Tavares) that the
-demos call, with its names and conventions. Its MIT licence is in `examples/gallery/src/lib/wgpu-matrix/LICENSE`.
+`examples/demo/src/lib/wgpu-matrix/` re-implements the part of wgpu-matrix 3.x (© 2022 Gregg Tavares) that the
+demos call, with its names and conventions. Its MIT licence is in `examples/demo/src/lib/wgpu-matrix/LICENSE`.
 
 ## Gallery assets
 
-- `examples/gallery/assets/cubemap/`: Emil Persson (Humus), Creative Commons Attribution 3.0 Unported; terms in
-  `examples/gallery/assets/cubemap/readme.txt` and `credit.txt`, which ship with the images.
-- The other images in `examples/gallery/assets/`: from react-native-webgpu's `apps/example/src/assets`, under its MIT
-  licence (above; also `examples/gallery/assets/LICENSE-react-native-webgpu.md`).
-- The Stanford dragon mesh (`examples/gallery/src/components/meshes/stanfordDragonData.ts`, also read by
+- `examples/demo/assets/cubemap/`: Emil Persson (Humus), Creative Commons Attribution 3.0 Unported; terms in
+  `examples/demo/assets/cubemap/readme.txt` and `credit.txt`, which ship with the images.
+- The other images in `examples/demo/assets/`: from react-native-webgpu's `apps/example/src/assets`, under its MIT
+  licence (above; also `examples/demo/assets/LICENSE-react-native-webgpu.md`).
+- The Stanford dragon mesh (`examples/demo/src/components/meshes/stanfordDragonData.ts`, also read by
   `teapot.ts`): copied from react-native-webgpu's `apps/example/src/components/meshes/stanfordDragonData.ts`, whose
   only provenance note is its header line `// from github.com/hughsk/stanford-dragon`. The scan itself is from the
   Stanford 3D Scanning Repository (Stanford University Computer Graphics Laboratory,
   https://graphics.stanford.edu/data/3Dscanrep/), which asks users of its models to acknowledge it as the source:
   this entry is that acknowledgement. The `stanford-dragon` package (https://github.com/hughsk/stanford-dragon)
   has no licence file and no `license` field in its `package.json` (checked 2026-11-24), so no further terms could be
-  established. The mesh is redistributed here only as demo data in `examples/gallery`, as react-native-webgpu and
+  established. The mesh is redistributed here only as demo data in `examples/demo`, as react-native-webgpu and
   webgpu-samples redistribute it; it is not part of the `nsh-webgpu` crate.

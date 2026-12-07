@@ -3,7 +3,7 @@
 The exports of inventory table 1 that this area owns, against the reference (react-native-webgpu `06599f9`,
 `packages/webgpu/src/{hooks.tsx,GPUDeviceProvider.tsx,Offscreen.ts,formats.ts,video.ts,importDevice.ts,NativeBufferView.tsx,NativeWebGPUModule.ts,types.ts}`).
 Files: `tsx/{hooks.tsx,GPUDeviceProvider.tsx,Offscreen.ts,formats.ts,video.ts,importDevice.ts,NativeBufferView.tsx,WebGPUModule.ts,types.ts}`.
-Tests: `examples/headless/react-parity.test.tsx`, which opens `examples/headless/react-parity.app.tsx`.
+Tests: `examples/tsx-app/react-parity.test.tsx`, which opens `examples/tsx-app/react-parity.app.tsx`.
 
 > Area notes from phase 2. The status of every export is in [docs/parity.md](../parity.md), which is current;
 > rows here that phase 3 (integration) changed are updated and marked "phase 3".
@@ -54,7 +54,7 @@ destructure because the children only mount once the device exists, as in the re
 
 ## Evidence (macOS, Metal, nightly `nsh 0.6.0 (589a60f nightly 2026-11-23)`)
 
-| Claim | Command (in `examples/headless`, `NSH_HOME=$PWD/../../.nsh-home`) | Output |
+| Claim | Command (in `examples/tsx-app`, `NSH_HOME=$PWD/../../.nsh-home`) | Output |
 |---|---|---|
 | Types check | `nsh check` | `docs/evidence/react-parity/nsh-check.txt` |
 | Builds with no warning | `nsh build` | `docs/evidence/react-parity/nsh-build.txt` |

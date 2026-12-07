@@ -30,7 +30,7 @@ export async function offscreen(device: GPUDevice, pipeline: GPURenderPipeline) 
 }
 ```
 
-(`examples/headless/samples/offscreen.ts`, type-checked. `examples/headless/react-parity.app.tsx`, `offscreenTriangle`, runs the same steps with the Triangle pipeline, and `react-parity.test.tsx` checks the result: `bgra8unorm 50x50`, 10000 bytes, red in the middle, transparent in the corner.)
+(`examples/tsx-app/samples/offscreen.ts`, type-checked. `examples/tsx-app/react-parity.app.tsx`, `offscreenTriangle`, runs the same steps with the Triangle pipeline, and `react-parity.test.tsx` checks the result: `bgra8unorm 50x50`, 10000 bytes, red in the middle, transparent in the corner.)
 
 `getImageData()` resolves `{ data, width, height, format }`; `data` is a plain array of bytes in the texture format's order, so swap red and blue for a `bgra8unorm` canvas.
 

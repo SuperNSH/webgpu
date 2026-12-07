@@ -1,0 +1,12 @@
+{
+  "name": "nsh-webgpu tsx",
+  "id": "dev.supernsh.webgpu.tsx",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {},
+  "dependencies": {
+    "nsh-webgpu": { "path": "../.." }
+  },
+  "rust": "native"
+}

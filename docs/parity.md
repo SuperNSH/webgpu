@@ -1,7 +1,7 @@
 # Parity with react-native-webgpu
 
 Every export of react-native-webgpu (commit `06599f9`, `packages/webgpu/src`; the list is `docs/inventory.md` §1–2)
-and what nsh-webgpu does with it, on wgpu 29.0.4 and NSH 0.8.0. One table per area. Status:
+and what nsh-webgpu does with it, on wgpu 29.0.4 and NSH 0.8.1. One table per area. Status:
 
 - **done**: the reference's name, signature, defaults and errors.
 - **partial**: works, with the difference given.
@@ -28,7 +28,7 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | `GPUAdapterInfo`: `vendor`, `device`, `description`, `subgroupMinSize`, `subgroupMaxSize`, `isFallbackAdapter`, `toJSON` | done | `vendor` from the PCI id (`"apple"` for Apple's Metal adapters); `isFallbackAdapter`: `forceFallbackAdapter` asked, or wgpu device type `Cpu` |
 | `GPUAdapterInfo.architecture` | partial | always `""`: wgpu reports no GPU family |
 | `GPUDeviceDescriptor.dawnToggles`, `implicitDeviceSynchronization` | partial | accepted, ignored: Dawn-only (a wgpu device is `Send + Sync`) |
-| `GPUDevice`: `features`, `limits`, `adapterInfo`, `queue`, `label`, `destroy`, `lost` | done | `lost` settles on `destroy()` at once, else from wgpu's lost callback. `destroy()` then releases the device's id and its TSX listeners; its objects still find the destroyed device (no exceptions, as the spec's lost device), and the handle goes when the `GPUDevice` is collected. A device the app drops undestroyed is collected (weak listeners) and released by a `FinalizationRegistry` (`examples/headless/webgpu.test.tsx`) |
+| `GPUDevice`: `features`, `limits`, `adapterInfo`, `queue`, `label`, `destroy`, `lost` | done | `lost` settles on `destroy()` at once, else from wgpu's lost callback. `destroy()` then releases the device's id and its TSX listeners; its objects still find the destroyed device (no exceptions, as the spec's lost device), and the handle goes when the `GPUDevice` is collected. A device the app drops undestroyed is collected (weak listeners) and released by a `FinalizationRegistry` (`examples/tsx-app/webgpu.test.tsx`) |
 | `GPUDevice.pushErrorScope` / `popErrorScope` | done | per device, kept by nsh-webgpu (wgpu's scopes are per thread) |
 | `uncapturederror` (`addEventListener`, `onuncapturederror`), `GPUUncapturedErrorEvent` | done | warns on the console when nobody listens, as browsers do |
 | `GPUDevice.forceLossForTesting` | unsupported | Dawn's testing hook; wgpu cannot lose a device on request |
@@ -81,7 +81,7 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 
 | Export | Status | Notes / reason |
 |---|---|---|
-| `<Canvas>` (`CanvasProps`: view props, `ref`, `colorSpace`, `toneMapping`, `children`) | done | outer `View` + native `webgpu.canvas` (`flex: 1`); on the web a `<canvas>` in the view with the browser's WebGPU, as the reference's web entry. `children` are accepted and not rendered, as the reference's native view replaces them. The ref is set once the canvas is mounted (its view's first layout, so `getContext()` sizes to a real layout) and set to `null` on unmount; `getContext()` on an unmounted canvas throws `[WebGPU] Cannot get context before mount` (`examples/headless/canvas-lifecycle.test.tsx`). Change warnings are development-only (`appInfo().development`) and include the reference's Android ones |
+| `<Canvas>` (`CanvasProps`: view props, `ref`, `colorSpace`, `toneMapping`, `children`) | done | outer `View` + native `webgpu.canvas` (`flex: 1`); on the web a `<canvas>` in the view with the browser's WebGPU, as the reference's web entry. `children` are accepted and not rendered, as the reference's native view replaces them. The ref is set once the canvas is mounted (its view's first layout, so `getContext()` sizes to a real layout) and set to `null` on unmount; `getContext()` on an unmounted canvas throws `[WebGPU] Cannot get context before mount` (`examples/tsx-app/canvas-lifecycle.test.tsx`). Change warnings are development-only (`appInfo().development`) and include the reference's Android ones |
 | `CanvasProps.android` (`backingView`, `opaque`, `zOrderOnTop`, `zOrderMediaOverlay`) | partial | resolved as the reference's `androidNativeProps`; `HardwareBufferView` falls back to a `TextureView` with a warning (needs the reference's Java `HardwareRenderer` path; an nshm ships no Java) |
 | `AndroidBackingView`, `AndroidCanvasProps` and its three members | done | |
 | `CanvasProps.transparent` | partial | react-native-wgpu's former prop, kept: a `TextureView` on Android, no effect elsewhere |
@@ -111,7 +111,7 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 
 | Export | Status | Notes / reason |
 |---|---|---|
-| `useDevice`, `useCanvasRef`, `useSurface`, `warnIfNotHardwareAccelerated` | done | signals behind getters (read them in JSX or an effect); `useCanvasRef` is a callback ref with `.current`; `useSurface().surface` follows the canvas's mount, layout, surface attach and unmount (tested with the real `<Canvas>`, `examples/headless/canvas-lifecycle.test.tsx`) |
+| `useDevice`, `useCanvasRef`, `useSurface`, `warnIfNotHardwareAccelerated` | done | signals behind getters (read them in JSX or an effect); `useCanvasRef` is a callback ref with `.current`; `useSurface().surface` follows the canvas's mount, layout, surface attach and unmount (tested with the real `<Canvas>`, `examples/tsx-app/canvas-lifecycle.test.tsx`) |
 | `GPUDeviceProvider`, `useMainDevice`, `DeviceProviderProps` | done | |
 | `useNativeBufferSize` | done | |
 | `getPreferredHighBitDepthCanvasFormat` | done | `rgb10a2unorm` on Android, `rgba16float` elsewhere |

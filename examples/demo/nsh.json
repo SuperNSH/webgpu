@@ -1,0 +1,12 @@
+{
+  "name": "WebGPU demo",
+  "id": "dev.supernsh.webgpu.demo",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {},
+  "dependencies": {
+    "nsh-webgpu": { "path": "../..", "features": ["static-dxc"] }
+  },
+  "rust": "native"
+}

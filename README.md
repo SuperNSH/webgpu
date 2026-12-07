@@ -8,11 +8,11 @@ Part of the SuperNSH capability set. Guides in [docs/guide/](docs/guide/README.m
 
 ## Status
 
-**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.8.0 or a later 0.8.
+**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.8.1 or a later 0.8.
 
 | Platform | GPU it ran on | What was checked | Evidence |
 |---|---|---|---|
-| macOS | Apple Silicon (Metal) | `cargo test`; `nsh test` in `examples/headless` (89), `examples/canvas-apple` (1) and `examples/gallery` (45); the Triangle and the rotating Cube, and the whole gallery (44 tests), in a window, in CI | `docs/evidence/platforms/macos-canvas.png`, `gallery-macos.jpg` |
+| macOS | Apple Silicon (Metal) | `cargo test`; `nsh test` in `examples/tsx-app` (89), `examples/canvas-apple` (1) and `examples/demo` (45); the Triangle and the rotating Cube, and the whole gallery (44 tests), in a window, in CI | `docs/evidence/platforms/macos-canvas.png`, `gallery-macos.jpg` |
 | iOS 27 simulator | Metal | the Triangle and the rotating Cube on screen; the whole gallery (44 tests) | `docs/evidence/platforms/ios-canvas.png` |
 | Android emulator | GLES | the Triangle and the rotating Cube; 38 of the gallery's 44 tests (the other 6 use what GLES 3.1 or wgpu's GLSL has not: depth `textureLoad`, `textureNumLevels` in compute, buffer bindings that are no multiple of 16 bytes, texture view formats) | `docs/evidence/platforms/android-canvas.png` |
 | Windows | DX12 on WARP (software) | `cargo test`; the same in a window, in CI, with DXC (`static-dxc`) | `docs/evidence/platforms/windows-canvas.png`, `gallery-windows.jpg` |
@@ -20,23 +20,23 @@ Part of the SuperNSH capability set. Guides in [docs/guide/](docs/guide/README.m
 | Mac Catalyst | Metal | the Triangle and the rotating Cube on screen | `docs/evidence/platforms/catalyst-canvas.jpg` |
 | Web | the browser's WebGPU | the whole gallery (44 tests) and its tour in Chromium; the README's example as an app that uses the package | `docs/evidence/platforms/web-readme-app.jpg`, `gallery-web.jpg` |
 
-The desktops are checked by `.github/workflows/onscreen.yml` on every push: it runs `examples/canvas-apple`, takes two screenshots and looks for the triangle and for a cube that moved (`scripts/onscreen.py`), then runs the gallery's tests in the platform's own host and takes a picture of each page (`nsh test --target`, `examples/gallery/tour.test.tsx`).
+The desktops are checked by `.github/workflows/onscreen.yml` on every push: it runs `examples/canvas-apple`, takes two screenshots and looks for the triangle and for a cube that moved (`scripts/onscreen.py`), then runs the gallery's tests in the platform's own host and takes a picture of each page (`nsh test --target`, `examples/demo/tour.test.tsx`).
 
 Not verified: a hardware GPU on Windows, Linux or Android, and a physical iPhone or Android device.
 
 On Android the canvases clear to black rather than showing the views under them: the emulator's GL surfaces offer only opaque compositing, so `alphaMode: "premultiplied"` falls back to opaque there (`docs/architecture.md`, "The contract"). The earlier screenshot `docs/evidence/integration/android-canvas-apple.png` also shows an empty Triangle canvas: the example's capture copied out of the surface texture, which Android's GL surfaces cannot do (no `COPY_SRC`), so that frame's submit was invalid; the example now skips the capture on Android, and `docs/evidence/fixes/android-canvas-apple.png` shows the triangle (the explanation is in `docs/evidence/fixes/android-canvas-apple.txt`).
 
-The gallery (`examples/gallery`) ports the reference's example app: its demos and diagnostics, with the differences listed in `examples/gallery/KNOWN_ISSUES.md`; its tests pass headless, in the macOS, Windows and Linux hosts, on the iOS simulator and on the web.
+The gallery (`examples/demo`) ports the reference's example app: its demos and diagnostics, with the differences listed in `examples/demo/KNOWN_ISSUES.md`; its tests pass headless, in the macOS, Windows and Linux hosts, on the iOS simulator and on the web.
 
 The crate is the repository's root (its `Cargo.toml` and `nsh.json`), which is where `nsh add` reads an nshm, from a path or from Git: `nsh add github:SuperNSH/webgpu --rev master` installs it.
 
 ## Install
 
-You need Rust and NSH 0.8.0:
+You need Rust and NSH 0.8.1:
 
 ```sh
 curl -fsSL https://nsh.dev/install.sh | sh
-nsh --version   # nsh 0.8.0 or a later 0.8
+nsh --version   # nsh 0.8.1 or a later 0.8
 ```
 
 Add the package, in the app's directory, from GitHub or from a clone:
@@ -130,14 +130,14 @@ function HelloTriangle() {
 mount(HelloTriangle);
 ```
 
-The ref is set once the canvas is mounted and laid out (and set to `null` when it unmounts), so `getContext()` in it sizes the canvas to the view, as in the reference. This block is `examples/headless/samples/readme.app.tsx` byte for byte (`cargo test --test readme` checks it): `nsh check` type-checks it and `samples.test.tsx` mounts it headless, where it draws offscreen; that test does not look at the pixels. The same drawing, as `drawTriangle` of `examples/canvas-apple/scenes.ts`, ran on screen in the iOS simulator and an Android emulator.
+The ref is set once the canvas is mounted and laid out (and set to `null` when it unmounts), so `getContext()` in it sizes the canvas to the view, as in the reference. This block is `examples/tsx-app/samples/readme.app.tsx` byte for byte (`cargo test --test readme` checks it): `nsh check` type-checks it and `samples.test.tsx` mounts it headless, where it draws offscreen; that test does not look at the pixels. The same drawing, as `drawTriangle` of `examples/canvas-apple/scenes.ts`, ran on screen in the iOS simulator and an Android emulator.
 
 ## Layout
 
 - The root is the nshm: `Cargo.toml` (the `nsh-webgpu` package and its workspace; NSH crates 0.8, `wgpu` 29) and `nsh.json` (its TSX exports). `src/` is the Rust module `nsh-webgpu/native` (one `#[module]` per spec interface, the handle registry, the canvas views per platform in `src/surface/`); `tsx/` is the TSX package `nsh-webgpu` (the spec classes in `tsx/api/`, react-native-webgpu's own exports beside them, the vendored `@webgpu/types` in `tsx/types/`); `tests/` holds the cargo tests.
-- `examples/headless/`: the TSX tests (`nsh test`), using the package as an app does.
+- `examples/tsx-app/`: the TSX tests (`nsh test`), using the package as an app does.
 - `examples/canvas-apple/`, `examples/canvas-native/`, `examples/canvas-web/`: the canvas on screen on Apple platforms, Android/Windows/Linux, and the web.
-- `examples/gallery/`: the reference's example app (its demos and diagnostics), tested headless and in the macOS host; differences in its `KNOWN_ISSUES.md`, licences in its `LICENSES.md`.
+- `examples/demo/`: the reference's example app (its demos and diagnostics), tested headless and in the macOS host; differences in its `KNOWN_ISSUES.md`, licences in its `LICENSES.md`.
 - `docs/`: [architecture.md](docs/architecture.md), [parity.md](docs/parity.md) and `parity/`, [guide/](docs/guide/README.md), `evidence/`.
 
 ## Checks
@@ -145,11 +145,11 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 `.github/workflows/ci.yml` runs on every push to `master` and on pull requests:
 
 - **format**: `cargo fmt --all -- --check`.
-- **rust-macos**: `cargo clippy --workspace --all-targets -- -D warnings`, then `cargo test --workspace` on Metal.
-- **rust-linux**: the same on Ubuntu 24.04 with GTK 4 and Mesa's software Vulkan (lavapipe) and GL (llvmpipe).
-- **rust-windows**: Clippy and the tests, DX12 on WARP.
-- **cross**: Clippy for `wasm32-unknown-unknown`, `aarch64-linux-android` (with the runner's NDK) and `aarch64-apple-ios-sim`.
-- **typescript**, on macOS with the NSH 0.8.0 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/headless`.
+- **rust**: Clippy and the tests on Ubuntu, macOS (Metal) and Windows (DX12 on WARP); Linux uses Mesa's software Vulkan (lavapipe) and GL (llvmpipe).
+- **package**: a consumer app adds the package from the checkout, checks, and builds.
+- **cross-check**: Clippy for `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-linux-android` (with the runner's NDK) and `wasm32-unknown-unknown`.
+- **typescript**, on macOS with the NSH 0.8.1 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/tsx-app`.
+- **demo**, on a push to `master` or by hand: packages `examples/demo` for every target, publishes the builds as the `latest` release, and deploys the web build to Pages.
 
 `.github/workflows/onscreen.yml` runs `<Canvas>` in a window on macOS, Linux and Windows (see Status).
 
@@ -159,6 +159,6 @@ Locally, `just check`, `just test` and `just test-tsx` run the same gates with t
 
 MIT, © 2026 hmziqrs. See [LICENSE](LICENSE).
 
-nsh-webgpu ports react-native-webgpu (MIT, William Candillon) and vendors @webgpu/types (BSD 3-Clause); the gallery adapts webgpu-samples (BSD 3-Clause) and ships third-party assets. [NOTICE.md](NOTICE.md) carries each licence and what derives from it, and `examples/gallery/LICENSES.md` lists the gallery's files by origin.
+nsh-webgpu ports react-native-webgpu (MIT, William Candillon) and vendors @webgpu/types (BSD 3-Clause); the gallery adapts webgpu-samples (BSD 3-Clause) and ships third-party assets. [NOTICE.md](NOTICE.md) carries each licence and what derives from it, and `examples/demo/LICENSES.md` lists the gallery's files by origin.
 
 Repository: https://github.com/SuperNSH/webgpu

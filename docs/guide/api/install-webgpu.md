@@ -18,4 +18,4 @@ The reference's `installWebGPU` is a worklet: you call it on a UI-thread or dedi
 
 ## Web
 
-On the web `installWebGPU()` does nothing: `navigator.gpu` and the classes stay the browser's, as in the reference's web build. `examples/headless/integration.test.tsx` checks both sides, opening the app as the web and as a native platform; its broken-on-purpose run is `docs/evidence/integration/broken-on-purpose-install-web-noop.txt`.
+On the web `installWebGPU()` does nothing: `navigator.gpu` and the classes stay the browser's, as in the reference's web build. `examples/tsx-app/integration.test.tsx` checks both sides, opening the app as the web and as a native platform; its broken-on-purpose run is `docs/evidence/integration/broken-on-purpose-install-web-noop.txt`.

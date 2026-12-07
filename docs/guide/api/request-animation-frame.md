@@ -21,7 +21,7 @@ export function loop(device: GPUDevice, context: RNCanvasContext, draw: (encoder
 }
 ```
 
-(`examples/headless/samples/raf.ts`, type-checked, and seen failing `nsh check` when broken. The same loop drives the Cube in `examples/canvas-apple/scenes.ts`, `runCube`, on screen in the iOS simulator; `examples/headless/surfaces-apple.test.tsx` checks that three frames arrive.)
+(`examples/tsx-app/samples/raf.ts`, type-checked, and seen failing `nsh check` when broken. The same loop drives the Cube in `examples/canvas-apple/scenes.ts`, `runCube`, on screen in the iOS simulator; `examples/tsx-app/surfaces-apple.test.tsx` checks that three frames arrive.)
 
 Stop the loop with the function it returns, for example in an NSH `cleanup()`, as `examples/canvas-apple/App.tsx` does.
 

@@ -1,6 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-nsh := justfile_directory() / ".nsh-cli/bin/nsh"
+nsh := "nsh"
 export NSH_HOME := justfile_directory() / ".nsh-home"
 
 default:
@@ -13,7 +13,7 @@ check:
 test:
     cargo test --workspace
 
-test-tsx app="examples/headless":
+test-tsx app="examples/tsx-app":
     mkdir -p "$NSH_HOME"
     cd {{ app }} && {{ nsh }} check
     cd {{ app }} && {{ nsh }} build 2>&1 | tee "$NSH_HOME/build.log"

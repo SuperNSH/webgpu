@@ -6,6 +6,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-nsh-core = { version = "0.8.0" }
+nsh-core = { version = "0.8.1" }
 
 [workspace]
