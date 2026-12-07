@@ -1,4 +1,6 @@
 {
-  "nsh": ">=0.8.0",
-  "exports": { "nsh-webgpu": "tsx/index.tsx" }
+  "nsh": ">=0.8.1",
+  "exports": {
+    "nsh-webgpu": "tsx/index.tsx"
+  }
 }

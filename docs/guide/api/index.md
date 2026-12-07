@@ -48,4 +48,4 @@ try {
 }
 ```
 
-(`examples/headless/samples/errors.ts`, type-checked.)
+(`examples/tsx-app/samples/errors.ts`, type-checked.)

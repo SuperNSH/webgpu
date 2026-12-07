@@ -10,7 +10,7 @@ verified" for where it runs.
 ```text
 Cargo.toml                         the nshm's crate `nsh-webgpu` (keywords = ["nshm"], MIT) and its workspace
                                    (members = ["."]; examples/ and docs/upstream/ excluded); nsh crates from Git
-                                   0.8.0, wgpu 29
+                                   0.8.1, wgpu 29
 nsh.json                           { "exports": { "nsh-webgpu": "tsx/index.tsx" } }
 src/lib.rs                         #[native_module("nsh-webgpu/native")]: the module list
 src/registry.rs                    the handle registry
@@ -27,11 +27,11 @@ tsx/api/<Interface>.ts             one spec class per file (GPUBuffer.ts, ...), 
 tsx/internal/                      native.ts (module + error translation), object.ts (ids), wire.ts (descriptors)
 tsx/types/                         webgpu.d.ts (@webgpu/types 0.1.74, vendored), dom.d.ts, spec.ts
 tsx/*.ts(x)                        react-native-webgpu's own exports (Canvas, hooks, Offscreen, video, ...)
-examples/headless/                 TSX app + nsh tests that use the package as an app does (nsh add --path)
+examples/tsx-app/                 TSX app + nsh tests that use the package as an app does (nsh add --path)
 examples/canvas-apple/             <Canvas> on macOS / iOS (Triangle, Cube)
 examples/canvas-native/            the webgpu.canvas view on Android / Windows / Linux, drawn from the app's crate
 examples/canvas-web/               the web canvas in a browser (TSX only)
-examples/gallery/                  the reference's example app: its demos and diagnostics
+examples/demo/                  the reference's example app: its demos and diagnostics
 docs/evidence/<area>/              gate outputs and pictures per area (architect, the five areas, integration)
 docs/upstream/                     standalone repros of upstream bugs (excluded from the workspace)
 ```
@@ -129,14 +129,14 @@ The macro needs the literal `Result<T, String>` in signatures (it matches the ty
   machine's GPU: the reference's Triangle (`apps/example/src/Triangle`) rendered offscreen in the preferred canvas
   format and checked pixel by pixel (`NSH_WEBGPU_EVIDENCE=<dir>` saves `triangle-rust.png`), mapping round trips,
   error scopes, uncaptured errors, `TypeError`/`RangeError`/`OperationError`/`AbortError`, `destroy()`.
-- `nsh test` in `examples/headless`: the same Triangle through the TSX classes (`App.tsx` shows what it read back,
+- `nsh test` in `examples/tsx-app`: the same Triangle through the TSX classes (`App.tsx` shows what it read back,
   `App.test.tsx` checks it), and `webgpu.test.tsx`, which drives the classes directly in the test runner
   (`instanceof`, illegal constructors, set-like features, limits, labels, error scopes, `uncapturederror`,
   `GPUPipelineError`, mapping and detaching, `writeBuffer` element offsets, `lost`).
 - **`nsh test` reaches the GPU on this Mac.** The headless runner nsh builds with the crate is a plain macOS process;
   wgpu finds the Metal adapter there, with no window (`docs/evidence/architect/nsh-test.txt`).
 - Each area adds its own test binary (`tests/<area>/main.rs`) and test file
-  (`examples/headless/<area>.test.tsx`); neither list is shared.
+  (`examples/tsx-app/<area>.test.tsx`); neither list is shared.
 
 ## Canvas
 
@@ -206,8 +206,8 @@ else GL (emulators), unless `WGPU_BACKEND` is set (`android_backends`, tested on
 ## Blockers and limits in NSH
 
 - **The app's NSH and this crate's have to be compatible versions.** The CLI builds the app against crates.io's
-  `nsh-core` at its own version; nsh-webgpu depends on `0.8.0` or a later 0.8, so an 0.8 CLI
-  shares one `nsh-core` with it and the app needs no crate of its own (run with the 0.8.0 CLI). Two versions are E0308 (`expected Registry, found ...Registry`).
+  `nsh-core` at its own version; nsh-webgpu depends on `0.8.1` or a later 0.8, so an 0.8 CLI
+  shares one `nsh-core` with it and the app needs no crate of its own (run with the 0.8.1 CLI). Two versions are E0308 (`expected Registry, found ...Registry`).
 - `nsh add --path` reads the version with a line parser (`nshm/manifest.rs` `package_version`): `version.workspace =
   true` is "Cargo.toml has no [package] version", so the crate states its version.
 - `#[module]` recognizes `Result` by name: a type alias returning `Result` fails to compile with "`Result<..>: Ret`
@@ -242,12 +242,12 @@ report. New files go in the owner's directories below; nothing else is shared.
 
 | Area | Rust (`src/`) | TSX (`tsx/`) | Tests and docs |
 |---|---|---|---|
-| **orchestrator** | `lib.rs`, `registry.rs`, `error.rs`, `convert.rs`, `bytes.rs`, `pending.rs`, `instance.rs`, `api/mod.rs`, `api/gpu.rs`, `api/adapter.rs`, `api/device.rs`, `surface/mod.rs`, `surface/entries.rs`, `surface/views.rs`; `Cargo.toml` (root and crate), `Cargo.lock`, `nsh.json` | `index.tsx`, `install.ts`, `internal/*`, `types/*`, `api/GPU.ts`, `api/GPUAdapter.ts`, `api/GPUDevice.ts`, `api/errors.ts`, `api/constants.ts` | `tests/native/*`, `examples/headless/{App.tsx,App.test.tsx,triangle.ts,webgpu.test.tsx,nsh.json,nsh.lock,native/}`, `docs/architecture.md`, `docs/PLAN.md`, `docs/parity.md` (merged from the areas' files) |
-| **(a) resources** | `api/buffer.rs`, `api/texture.rs`, `api/texture_view.rs`, `api/sampler.rs`, `api/bind_group_layout.rs`, `api/bind_group.rs`, `api/pipeline_layout.rs`, `api/shader_module.rs`, `api/render_pipeline.rs`, `api/compute_pipeline.rs`, `api/query_set.rs`, `api/features.rs`, `api/limits.rs` | `api/GPUBuffer.ts`, `api/GPUTexture.ts`, `api/GPUTextureView.ts`, `api/GPUSampler.ts`, `api/GPUBindGroupLayout.ts`, `api/GPUBindGroup.ts`, `api/GPUPipelineLayout.ts`, `api/GPUShaderModule.ts`, `api/GPURenderPipeline.ts`, `api/GPUComputePipeline.ts`, `api/GPUQuerySet.ts`, `api/GPUSupportedFeatures.ts`, `api/GPUSupportedLimits.ts`, `api/GPUAdapterInfo.ts` | `tests/resources/`, `examples/headless/resources.test.tsx`, `docs/parity/resources.md` |
-| **(b) commands** | `api/command_encoder.rs`, `api/command_buffer.rs`, `api/render_pass_encoder.rs`, `api/compute_pass_encoder.rs`, `api/render_bundle_encoder.rs`, `api/render_bundle.rs`, `api/queue.rs`, `api/image_bitmap.rs`, `api/external_texture.rs` | `api/GPUCommandEncoder.ts`, `api/GPUCommandBuffer.ts`, `api/GPURenderPassEncoder.ts`, `api/GPUComputePassEncoder.ts`, `api/GPURenderBundleEncoder.ts`, `api/GPURenderBundle.ts`, `api/GPUQueue.ts`, `api/GPUExternalTexture.ts`, `imageBitmap.ts` | `tests/commands/`, `examples/headless/commands.test.tsx`, `docs/parity/commands.md` |
-| **(c) surfaces-apple** | `api/canvas_context.rs`, `surface/apple.rs`, `surface/macos.rs`, `surface/ios.rs` | `api/GPUCanvasContext.ts`, `Canvas.tsx`, `animationFrame.ts` | `tests/surfaces_apple/`, `examples/headless/surfaces-apple.test.tsx`, `docs/parity/surfaces-apple.md`, simulators `nsh-webgpu-*` |
-| **(d) surfaces-other** | `surface/windows.rs`, `surface/linux.rs`, `surface/android.rs`, `surface/web.rs`, `surface/offscreen.rs` | (asks (c) for `Canvas.tsx` changes; a platform variant goes in a new file it owns) | `tests/surfaces_other/`, `examples/headless/surfaces-other.test.tsx`, `docs/parity/surfaces-other.md`, AVDs `nsh-webgpu-*` |
-| **(e) react-parity** | none (asks (b)/(c) for native pieces) | `hooks.tsx`, `GPUDeviceProvider.tsx`, `Offscreen.ts`, `formats.ts`, `video.ts`, `importDevice.ts`, `NativeBufferView.tsx`, `WebGPUModule.ts`, `types.ts` | `examples/headless/react-parity.test.tsx`, `docs/parity/react-parity.md` |
+| **orchestrator** | `lib.rs`, `registry.rs`, `error.rs`, `convert.rs`, `bytes.rs`, `pending.rs`, `instance.rs`, `api/mod.rs`, `api/gpu.rs`, `api/adapter.rs`, `api/device.rs`, `surface/mod.rs`, `surface/entries.rs`, `surface/views.rs`; `Cargo.toml` (root and crate), `Cargo.lock`, `nsh.json` | `index.tsx`, `install.ts`, `internal/*`, `types/*`, `api/GPU.ts`, `api/GPUAdapter.ts`, `api/GPUDevice.ts`, `api/errors.ts`, `api/constants.ts` | `tests/native/*`, `examples/tsx-app/{App.tsx,App.test.tsx,triangle.ts,webgpu.test.tsx,nsh.json,nsh.lock,native/}`, `docs/architecture.md`, `docs/PLAN.md`, `docs/parity.md` (merged from the areas' files) |
+| **(a) resources** | `api/buffer.rs`, `api/texture.rs`, `api/texture_view.rs`, `api/sampler.rs`, `api/bind_group_layout.rs`, `api/bind_group.rs`, `api/pipeline_layout.rs`, `api/shader_module.rs`, `api/render_pipeline.rs`, `api/compute_pipeline.rs`, `api/query_set.rs`, `api/features.rs`, `api/limits.rs` | `api/GPUBuffer.ts`, `api/GPUTexture.ts`, `api/GPUTextureView.ts`, `api/GPUSampler.ts`, `api/GPUBindGroupLayout.ts`, `api/GPUBindGroup.ts`, `api/GPUPipelineLayout.ts`, `api/GPUShaderModule.ts`, `api/GPURenderPipeline.ts`, `api/GPUComputePipeline.ts`, `api/GPUQuerySet.ts`, `api/GPUSupportedFeatures.ts`, `api/GPUSupportedLimits.ts`, `api/GPUAdapterInfo.ts` | `tests/resources/`, `examples/tsx-app/resources.test.tsx`, `docs/parity/resources.md` |
+| **(b) commands** | `api/command_encoder.rs`, `api/command_buffer.rs`, `api/render_pass_encoder.rs`, `api/compute_pass_encoder.rs`, `api/render_bundle_encoder.rs`, `api/render_bundle.rs`, `api/queue.rs`, `api/image_bitmap.rs`, `api/external_texture.rs` | `api/GPUCommandEncoder.ts`, `api/GPUCommandBuffer.ts`, `api/GPURenderPassEncoder.ts`, `api/GPUComputePassEncoder.ts`, `api/GPURenderBundleEncoder.ts`, `api/GPURenderBundle.ts`, `api/GPUQueue.ts`, `api/GPUExternalTexture.ts`, `imageBitmap.ts` | `tests/commands/`, `examples/tsx-app/commands.test.tsx`, `docs/parity/commands.md` |
+| **(c) surfaces-apple** | `api/canvas_context.rs`, `surface/apple.rs`, `surface/macos.rs`, `surface/ios.rs` | `api/GPUCanvasContext.ts`, `Canvas.tsx`, `animationFrame.ts` | `tests/surfaces_apple/`, `examples/tsx-app/surfaces-apple.test.tsx`, `docs/parity/surfaces-apple.md`, simulators `nsh-webgpu-*` |
+| **(d) surfaces-other** | `surface/windows.rs`, `surface/linux.rs`, `surface/android.rs`, `surface/web.rs`, `surface/offscreen.rs` | (asks (c) for `Canvas.tsx` changes; a platform variant goes in a new file it owns) | `tests/surfaces_other/`, `examples/tsx-app/surfaces-other.test.tsx`, `docs/parity/surfaces-other.md`, AVDs `nsh-webgpu-*` |
+| **(e) react-parity** | none (asks (b)/(c) for native pieces) | `hooks.tsx`, `GPUDeviceProvider.tsx`, `Offscreen.ts`, `formats.ts`, `video.ts`, `importDevice.ts`, `NativeBufferView.tsx`, `WebGPUModule.ts`, `types.ts` | `examples/tsx-app/react-parity.test.tsx`, `docs/parity/react-parity.md` |
 
 Rules that keep the sets disjoint:
 
@@ -269,7 +269,7 @@ On macOS 27.2, Apple Silicon, Metal, nightly `nsh 0.6.0 (2964346 nightly 2026-11
 (`docs/evidence/integration/`): `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test
 --workspace`; clippy `-D warnings` for `wasm32-unknown-unknown`, `aarch64-linux-android`, `x86_64-pc-windows-gnu`,
 `aarch64-apple-ios-sim` and (GTK faked) `x86_64-unknown-linux-gnu`; `nsh check` / `nsh build` / `nsh test` in
-`examples/headless`, `canvas-apple`, `canvas-native`, `canvas-web`. Each phase 3 change has a test seen failing on
+`examples/tsx-app`, `canvas-apple`, `canvas-native`, `canvas-web`. Each phase 3 change has a test seen failing on
 purpose (`broken-on-purpose-*.txt`). On screen: the iOS simulator and a browser (area evidence) and an Android
 emulator (GL; `android-canvas-native.png`, `android-canvas-apple.png`: the view, and `<Canvas>` with the rAF Cube). The state today is in
 the README's Status: every platform on screen, the desktops in CI (`.github/workflows/onscreen.yml`). Not verified: a

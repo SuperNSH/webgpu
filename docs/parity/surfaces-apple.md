@@ -69,7 +69,7 @@ macOS 27.2 (Apple M3 Max), iOS 27.0 simulator `nsh-webgpu-iphone` (iPhone 18 Pro
 - `cargo test --workspace` (`cargo-test.txt`: 11 + 4 tests; `tests/surfaces_apple` includes a real `CAMetalLayer`
   surface: drawable size follows the canvas, a frame drawn and read back from the drawable, the view-gone
   lifecycle), clippy (`cargo-clippy.txt`, `cargo-clippy-ios-sim.txt`), fmt (`cargo-fmt.txt`).
-- `nsh check` / `nsh build` / `nsh test` in `examples/headless` (19 tests, `surfaces-apple.test.tsx` 3 of them: the
+- `nsh check` / `nsh build` / `nsh test` in `examples/tsx-app` (19 tests, `surfaces-apple.test.tsx` 3 of them: the
   context through a mounted `<Canvas>`, the Triangle read back from the canvas texture, rAF) and in
   `examples/canvas-apple`.
 - Seen failing on purpose: `broken-on-purpose-cargo-test.txt` (no frame reuse), `broken-on-purpose-nsh-test-*.txt`

@@ -16,7 +16,7 @@ Port `react-native-webgpu` ([`wcandillon/react-native-webgpu`](https://github.co
 | `requestAnimationFrame` / `cancelAnimationFrame` | Same names, driven by NSH's frame clock |
 | `createImageBitmap(ArrayBuffer)`, `copyExternalImageToTexture` | Same, decoding with the `image` crate |
 | `NativeBuffer`, `NativeBufferView`, `createVideoPlayer`, `importSharedTextureMemory`, `importSharedFence`, `importDevice`, `adoptTexture`, `drawElementImageToTexture`, Dawn toggles | Names kept; implemented where wgpu/NSH allow, else `ERR_WEBGPU_UNSUPPORTED` and a row in `docs/parity.md` |
-| Example app `apps/example/src/*` (Triangle, Cube, ComputeBoids, Particles, ShadowMapping, ...) | `examples/gallery` NSH app with the portable demos |
+| Example app `apps/example/src/*` (Triangle, Cube, ComputeBoids, Particles, ShadowMapping, ...) | `examples/demo` NSH app with the portable demos |
 | Jest spec tests `src/__tests__/*.spec.ts` (headless, compare images) | `nsh test` + `cargo test` that render offscreen and compare pixels |
 
 ## Layout (target)
@@ -26,7 +26,7 @@ Cargo.toml                      workspace
 Cargo.toml, src/ (repo root)     the Rust nshm (moved from crates/nsh-webgpu in phase 4a) (wgpu, handle registry, native module, native components)
 nsh.json (repo root)            TSX exports of the crate: "nsh-webgpu" -> tsx/index.tsx
 packages/nsh-webgpu/            TSX: spec classes, Canvas, hooks, tests (nsh test)
-examples/gallery/               NSH app with the demos
+examples/demo/               NSH app with the demos
 docs/                           PLAN.md, architecture.md, parity.md, evidence/
 ```
 

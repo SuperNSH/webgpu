@@ -65,7 +65,7 @@ export const examples: Entry[] = [
     "🧪 E2E Tests",
     "The reference's end-to-end harness: a screen that evaluates test code sent over a WebSocket by its Jest client. " +
       "Here nsh test plays that role: gallery.test.tsx opens every demo through this list and reads its frame back, " +
-      "and the crate's own tests (tests, examples/headless) port the reference's specs.",
+      "and the crate's own tests (tests, examples/tsx-app) port the reference's specs.",
   ),
   demo("HelloTriangle", "🔺 Hello Triangle", HelloTriangle, {
     snapshot: { file: "triangle.png", url: triangleSnapshot, clear: [0.3, 0.6, 1, 1] },

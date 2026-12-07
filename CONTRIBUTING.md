@@ -4,9 +4,9 @@
 
 ## Toolchain
 
-- The CLI of the NSH release 0.8.0, kept in the checkout at `.nsh-cli/bin/nsh` (ignored by git): `cargo install --locked nsh-cli --version 0.8.0 --root .nsh-cli`. Do not use another `nsh` on `PATH`, and do not run `nsh update`.
+- The CLI of the NSH release 0.8.1: `curl -fsSL https://nsh.dev/install.sh | sh`. The `justfile` uses the `nsh` on `PATH` unless you set one.
 - `NSH_HOME="$PWD/.nsh-home"` for every `nsh` command, so installs and build caches stay in the checkout. The `justfile` sets it.
-- Every `nsh-*` crate comes from crates.io, `0.8.0` or a later 0.8, in the crate and in each example's `native/` crate. Keep the `Cargo.lock` files.
+- Every `nsh-*` crate comes from crates.io at `0.8.1`, in the crate and in each example's `native/` crate. Example lockfiles are generated and ignored.
 - Rust stable, with the targets you check: `wasm32-unknown-unknown`, `aarch64-linux-android` (and an NDK), `aarch64-apple-ios-sim`.
 
 ## Areas and worktrees
@@ -26,7 +26,7 @@ Before calling work done, from the repository root:
 ```sh
 just check      # cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings
 just test       # cargo test --workspace
-just test-tsx   # in examples/headless: nsh check, nsh build (a warning fails), nsh test
+just test-tsx   # in examples/tsx-app: nsh check, nsh build (a warning fails), nsh test
 ```
 
 `just test-tsx examples/canvas-apple` runs the TSX gates in another app, and `just cross <target>` runs Clippy for a cross target as CI does. CI (`.github/workflows/ci.yml`) runs all of them; see the README's "Checks".
@@ -43,7 +43,7 @@ Tests go through the UI or the module's public functions, on a manual clock, wit
 
 ## Licences
 
-Code, shaders or data copied or adapted from another project are listed in [NOTICE.md](NOTICE.md) with the source and its licence text (and, in the gallery, in `examples/gallery/LICENSES.md`) in the same change.
+Code, shaders or data copied or adapted from another project are listed in [NOTICE.md](NOTICE.md) with the source and its licence text (and, in the gallery, in `examples/demo/LICENSES.md`) in the same change.
 
 ## Fidelity
 
@@ -51,4 +51,4 @@ Match [react-native-webgpu at `06599f9`](https://github.com/wcandillon/react-nat
 
 ## Docs
 
-The README, this file, `CHANGELOG.md` and `docs/guide/` describe the code as it is. Every code sample in them is taken from, or checked against, code that ran: the examples, the tests, or the samples in `examples/headless/samples/` (type-checked by `nsh check` there; the README's example is `samples/readme.app.tsx`, mounted by `samples.test.tsx` and kept identical to the README by `cargo test --test readme`). Mark a sample nobody ran as untested.
+The README, this file, `CHANGELOG.md` and `docs/guide/` describe the code as it is. Every code sample in them is taken from, or checked against, code that ran: the examples, the tests, or the samples in `examples/tsx-app/samples/` (type-checked by `nsh check` there; the README's example is `samples/readme.app.tsx`, mounted by `samples.test.tsx` and kept identical to the README by `cargo test --test readme`). Mark a sample nobody ran as untested.

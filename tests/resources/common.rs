@@ -66,7 +66,7 @@ pub(crate) fn submit(device: u32, record: impl FnOnce(&mut wgpu::CommandEncoder)
 
 pub(crate) fn snapshot(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/headless/snapshots/resources")
+        .join("examples/tsx-app/snapshots/resources")
         .join(name)
 }
 

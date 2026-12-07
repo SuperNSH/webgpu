@@ -175,7 +175,7 @@ impl Canvas {
 
 pub(crate) fn snapshot_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/headless/snapshots/commands")
+        .join("examples/tsx-app/snapshots/commands")
         .join(name)
 }
 

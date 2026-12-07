@@ -35,7 +35,7 @@ export function DeviceScreen() {
 }
 ```
 
-(`examples/headless/samples/hooks.tsx`, type-checked; the same calls run in `examples/headless/react-parity.app.tsx`, scenario `device`, which `react-parity.test.tsx` checks.) To draw once the device is there, read `state.device` in an `effect`, or use the provider.
+(`examples/tsx-app/samples/hooks.tsx`, type-checked; the same calls run in `examples/tsx-app/react-parity.app.tsx`, scenario `device`, which `react-parity.test.tsx` checks.) To draw once the device is there, read `state.device` in an `effect`, or use the provider.
 
 ## useCanvasRef
 
@@ -55,7 +55,7 @@ const hooked = useSurface();
 // hooked.surface: { surface, width, height, clientWidth, clientHeight } or null
 ```
 
-`hooked.surface` is `null` until the canvas mounted, then `getNativeSurface()`, read again when the canvas lays out anew (a resize) or its view's surface attaches, and `null` after it unmounts (the reference reads it once, in a layout effect). `surface.surface` is the native handle as a `bigint` (the `CAMetalLayer *` on Apple platforms), `0n` before the view attached; `width`/`height` are the view's size in points (the layout's until the view reports one). Tested with the real `<Canvas>` in `examples/headless/canvas-lifecycle.test.tsx`. nsh-webgpu has no API that takes it back (see [Platform guide](native-api.md#rendering-to-a-native-window)).
+`hooked.surface` is `null` until the canvas mounted, then `getNativeSurface()`, read again when the canvas lays out anew (a resize) or its view's surface attaches, and `null` after it unmounts (the reference reads it once, in a layout effect). `surface.surface` is the native handle as a `bigint` (the `CAMetalLayer *` on Apple platforms), `0n` before the view attached; `width`/`height` are the view's size in points (the layout's until the view reports one). Tested with the real `<Canvas>` in `examples/tsx-app/canvas-lifecycle.test.tsx`. nsh-webgpu has no API that takes it back (see [Platform guide](native-api.md#rendering-to-a-native-window)).
 
 ## GPUDeviceProvider and useMainDevice
 

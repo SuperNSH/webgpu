@@ -10,7 +10,7 @@ All gates pass (fmt, clippy on host + wasm32/android/windows-gnu/ios-sim, 114 ca
 
 | ID | Sev | Where | Summary |
 |---|---|---|---|
-| B1 | blocker | `LICENSE`, `tsx/*`, `examples/gallery/src/**` | Ported react-native-webgpu code (MIT, William Candillon) and webgpu-samples shaders (BSD-3) ship without their notices; the Stanford dragon data has no terms |
+| B1 | blocker | `LICENSE`, `tsx/*`, `examples/demo/src/**` | Ported react-native-webgpu code (MIT, William Candillon) and webgpu-samples shaders (BSD-3) ship without their notices; the Stanford dragon data has no terms |
 | I1 | important | `tsx/api/GPUDevice.ts:80-84,112-115`, `src/api/device.rs:196-214` | No GPUDevice is ever released; `destroy()` doesn't release; listener thread-locals hold `this` strongly |
 | I2 | important | `tsx/Canvas.tsx:210-265`, `canvas_context.rs:513` | Ref handed out before the view exists; `getContext()` then gives a 1x1 canvas. Reference sets the ref after mount and throws "Cannot get context before mount" |
 | I3 | important | `tsx/hooks.tsx:70-83` | `useSurface().surface` computed once before mount: always `0n` with a real `<Canvas>` (test uses a fake canvas) |

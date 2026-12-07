@@ -34,7 +34,7 @@ Changing `colorSpace`, `toneMapping` or `android.backingView` on a mounted canva
 - `getCurrentTexture()` returns the same `GPUTexture` until `present()`, `configure()`, `unconfigure()` or a new `canvas.width`/`height`; before `configure()` it throws `InvalidStateError`.
 - `unconfigure()` drops the configuration; wgpu has no surface unconfigure, so the surface itself stays configured.
 
-All tested headless in `examples/headless/surfaces-apple.test.tsx`; the swap chain on a real `CAMetalLayer` in `tests/surfaces_apple/`.
+All tested headless in `examples/tsx-app/surfaces-apple.test.tsx`; the swap chain on a real `CAMetalLayer` in `tests/surfaces_apple/`.
 
 ## Usage
 

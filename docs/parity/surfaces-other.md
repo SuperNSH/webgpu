@@ -2,7 +2,7 @@
 
 Area (d). Files: `src/surface/{windows,linux,android,offscreen}.rs`, `tsx/surface/web.tsx`,
 the area (d) block of `Cargo.toml`, `tests/surfaces_other/`,
-`examples/headless/surfaces-other.test.tsx`, `examples/canvas-native/`, `examples/canvas-web/`. Evidence:
+`examples/tsx-app/surfaces-other.test.tsx`, `examples/canvas-native/`, `examples/canvas-web/`. Evidence:
 `docs/evidence/surfaces-other/`.
 
 > Area notes from phase 2. The status of every export is in [docs/parity.md](../parity.md), which is current;

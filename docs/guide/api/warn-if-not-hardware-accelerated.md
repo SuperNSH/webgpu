@@ -19,6 +19,6 @@ export async function adapterChecked(): Promise<GPUAdapter> {
 }
 ```
 
-(`examples/headless/samples/errors.ts`, type-checked. `react-parity.test.tsx` checks the warning for a fallback adapter and the silence otherwise.)
+(`examples/tsx-app/samples/errors.ts`, type-checked. `react-parity.test.tsx` checks the warning for a fallback adapter and the silence otherwise.)
 
 `isFallbackAdapter` is true when the request asked for `forceFallbackAdapter`, or when wgpu reports the adapter's device type as `Cpu` (lavapipe, llvmpipe, WARP, SwiftShader).

@@ -57,7 +57,7 @@ Verified on macOS 27.2, Apple Silicon, Metal only (evidence: `docs/evidence/reso
   recorded with wgpu directly on the module's objects: those pass commands are area commands'.
 - `nsh test resources.test.tsx` (28): the same specs through the TSX classes, plus EnforceRange.spec, Constants.spec,
   ErrorScope.spec, Device.spec (raw buffer binding), `__brand`, `toJSON`.
-- Pixel checks against the reference's snapshots run in cargo (copies in `examples/headless/snapshots/resources/`):
+- Pixel checks against the reference's snapshots run in cargo (copies in `examples/tsx-app/snapshots/resources/`):
   the TSX runner has no PNG decoder. The check follows `checkImage` (≤ 200 differing pixels), with a per-channel
   10% threshold in place of pixelmatch's YIQ distance.
 - Each test was seen failing with the code broken on purpose: `broken-on-purpose-*.txt`.

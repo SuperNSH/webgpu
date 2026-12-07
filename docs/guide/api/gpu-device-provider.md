@@ -32,7 +32,7 @@ export function ProviderScreen() {
 }
 ```
 
-(`examples/headless/samples/hooks.tsx`, type-checked; `examples/headless/react-parity.app.tsx`, scenario `provider`, is tested.) Destructuring `useMainDevice()` in a component body is safe here: the children mount only once the device exists.
+(`examples/tsx-app/samples/hooks.tsx`, type-checked; `examples/tsx-app/react-parity.app.tsx`, scenario `provider`, is tested.) Destructuring `useMainDevice()` in a component body is safe here: the children mount only once the device exists.
 
 To show something while the device loads, render it beside the provider; the provider has no loading prop, as in the reference.
 

@@ -46,7 +46,7 @@ export async function upload(device: GPUDevice, png: Uint8Array): Promise<GPUTex
 }
 ```
 
-(`examples/headless/samples/image.ts`, type-checked. The calls are those of `examples/headless/commands.test.tsx`, "createImageBitmap and copyExternalImageToTexture".) The destination needs `COPY_DST` and `RENDER_ATTACHMENT`, as the spec says. The cast is the one `commands.test.tsx` uses; where the package's `tsx/types/dom.d.ts` declares `createImageBitmap` (the integrated tree does), call the global directly. Get the bytes from a file (`fs/promises`) or `fetch`. Unlike the reference's native decoder, the crop rectangle, `resizeWidth`/`resizeHeight` and `imageOrientation: "flipY"` are applied; `colorSpaceConversion` is ignored and EXIF orientation is not read. See `docs/parity/commands.md`.
+(`examples/tsx-app/samples/image.ts`, type-checked. The calls are those of `examples/tsx-app/commands.test.tsx`, "createImageBitmap and copyExternalImageToTexture".) The destination needs `COPY_DST` and `RENDER_ATTACHMENT`, as the spec says. The cast is the one `commands.test.tsx` uses; where the package's `tsx/types/dom.d.ts` declares `createImageBitmap` (the integrated tree does), call the global directly. Get the bytes from a file (`fs/promises`) or `fetch`. Unlike the reference's native decoder, the crop rectangle, `resizeWidth`/`resizeHeight` and `imageOrientation: "flipY"` are applied; `colorSpaceConversion` is ignored and EXIF orientation is not read. See `docs/parity/commands.md`.
 
 ## High bit depth
 

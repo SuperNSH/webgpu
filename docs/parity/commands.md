@@ -82,14 +82,14 @@ resource for `'a`; the JS API hands out pass objects the program calls whenever 
 
 ## Tests (ported from `packages/webgpu/src/__tests__`)
 
-Snapshots in `examples/headless/snapshots/commands/` (copied from the reference), compared with the reference's
+Snapshots in `examples/tsx-app/snapshots/commands/` (copied from the reference), compared with the reference's
 `checkImage` rule (pixelmatch threshold 0.1, anti-aliasing excluded, at most 200 pixels; `tests/commands/pixelmatch.rs`).
 
 | Reference spec | Ported to | Notes |
 |---|---|---|
 | `Alpha.spec.ts` | `tests/commands/draws.rs` | `semi-opaque-cyan.png` |
 | `ArrayBuffer.spec.ts` (2), (3) | `tests/commands/queue.rs` | (1) is plain JS |
-| `ArrayBufferBounds.spec.ts` | `examples/headless/commands.test.tsx` | all six |
+| `ArrayBufferBounds.spec.ts` | `examples/tsx-app/commands.test.tsx` | all six |
 | `ComputeShader.spec.ts` | `tests/commands/compute.rs` (public API) and `src/api/compute_pass_encoder.rs` (direct and indirect dispatch, dynamic offsets) | deterministic matrices instead of `Math.random` |
 | `demos/Triangle.spec.ts` | `tests/commands/draws.rs` | Simple, MSAA (`triangle.png`, `triangle-msaa.png`); Async and constants are pipeline (area (a)) cases |
 | `demos/DrawInstanced.spec.ts` | `tests/commands/draws.rs` | all five, plus `drawIndexedIndirect` |
