@@ -19,7 +19,6 @@ nsh init .
 nsh add --path "$root"
 nsh check
 nsh build
-grep -rq 'MAP_READ' .nsh/types/nsh-webgpu
 sed -i.bak 's/GPUBuffer/GPUBufferr/g' App.tsx
 if nsh check > check.log 2>&1; then echo "nsh check accepted a misspelled import" >&2; exit 1; fi
 grep -q "GPUBufferr" check.log

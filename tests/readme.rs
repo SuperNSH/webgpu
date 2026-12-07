@@ -2,9 +2,8 @@
 fn the_readme_example_is_the_tested_sample() {
     let root = env!("CARGO_MANIFEST_DIR");
     let readme = std::fs::read_to_string(format!("{root}/README.md")).expect("README.md");
-    let sample =
-        std::fs::read_to_string(format!("{root}/examples/tsx-app/samples/readme.app.tsx"))
-            .expect("the sample");
+    let sample = std::fs::read_to_string(format!("{root}/examples/tsx-app/samples/readme.app.tsx"))
+        .expect("the sample");
     let example = readme.find("## Example").expect("an Example section");
     let start =
         readme[example..].find("```tsx\n").expect("a tsx block") + example + "```tsx\n".len();
