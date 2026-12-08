@@ -153,7 +153,7 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 
 `.github/workflows/onscreen.yml` runs `<Canvas>` in a window on macOS, Linux and Windows (see Status).
 
-Locally, `just check`, `just test` and `just test-tsx` run the same gates with the repository's CLI (`.nsh-cli/`); see [CONTRIBUTING.md](CONTRIBUTING.md).
+Locally, `just check`, `just test` and `just test-tsx` run the same gates with the `nsh` on your `PATH`; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 

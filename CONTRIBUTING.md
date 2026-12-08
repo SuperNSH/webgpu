@@ -16,7 +16,6 @@ The work is split into areas whose files do not overlap. [docs/PLAN.md](docs/PLA
 - Find your area before you touch a file, and stay in it. A change you need in another area's file goes in your report as a request, with the reason.
 - New files go in your area's directories. Rust: a native function lives in the file of the interface it belongs to. TSX: a spec class's factory lives in that class's file, never in `GPUDevice.ts`.
 - Each area keeps its rows in `docs/parity/<area>.md` (export, status, reason); the orchestrator merges them into `docs/parity.md`.
-- Agents do not run git: no commit, branch, stash or reset. The orchestrator commits.
 - Simulators and AVDs you create are named `nsh-webgpu-*`. Never kill a process you did not start.
 
 ## Gates
