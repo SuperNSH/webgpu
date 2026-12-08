@@ -3,6 +3,8 @@
 node_modules/
 *.log
 examples/*/Cargo.lock
+examples/*/native/Cargo.lock
+examples/*/native/target/
 examples/*/nsh.lock
 .DS_Store
 .zcode/
