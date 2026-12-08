@@ -4,7 +4,16 @@
   "version": "0.1.0",
   "build": 1,
   "entry": "App.tsx",
-  "capabilities": {},
+  "capabilities": {
+    "network": {
+      "hosts": [
+        "compute.toys",
+        "corsproxy.io",
+        "compute-toys.github.io",
+        "docs.swmansion.com"
+      ]
+    }
+  },
   "dependencies": {
     "nsh-webgpu": { "path": "../..", "features": ["static-dxc"] }
   },
