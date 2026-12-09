@@ -3,9 +3,8 @@
 ## [Unreleased]
 
 - Move the examples to the standard `examples/demo` and `examples/tsx-app`, with the standard app ids and `capabilities`.
-- Require NSH 0.8.1 for the crate, the examples' native hosts and CI, and adopt the standard CI jobs: format, rust,
+- Require NSH 0.9.0 for the crate, the examples' native hosts and CI, and adopt the standard CI jobs: format, rust,
   package, cross-check, typescript, demo, the `latest` release and Pages.
-- Require NSH 0.9.
 
 ## 0.1.0 (unreleased)
 
