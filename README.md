@@ -8,7 +8,7 @@ Part of the SuperNSH capability set. Guides in [docs/guide/](docs/guide/README.m
 
 ## Status
 
-**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.8.1 or a later 0.8.
+**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.9.0 or a later 0.9.
 
 | Platform | GPU it ran on | What was checked | Evidence |
 |---|---|---|---|
@@ -32,11 +32,11 @@ The crate is the repository's root (its `Cargo.toml` and `nsh.json`), which is w
 
 ## Install
 
-You need Rust and NSH 0.8.1:
+You need Rust and NSH 0.9.0:
 
 ```sh
 curl -fsSL https://nsh.dev/install.sh | sh
-nsh --version   # nsh 0.8.1 or a later 0.8
+nsh --version   # nsh 0.9.0 or a later 0.9
 ```
 
 Add the package, in the app's directory, from GitHub or from a clone:
@@ -134,7 +134,7 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 
 ## Layout
 
-- The root is the nshm: `Cargo.toml` (the `nsh-webgpu` package and its workspace; NSH crates 0.8, `wgpu` 29) and `nsh.json` (its TSX exports). `src/` is the Rust module `nsh-webgpu/native` (one `#[module]` per spec interface, the handle registry, the canvas views per platform in `src/surface/`); `tsx/` is the TSX package `nsh-webgpu` (the spec classes in `tsx/api/`, react-native-webgpu's own exports beside them, the vendored `@webgpu/types` in `tsx/types/`); `tests/` holds the cargo tests.
+- The root is the nshm: `Cargo.toml` (the `nsh-webgpu` package and its workspace; NSH crates 0.9, `wgpu` 29) and `nsh.json` (its TSX exports). `src/` is the Rust module `nsh-webgpu/native` (one `#[module]` per spec interface, the handle registry, the canvas views per platform in `src/surface/`); `tsx/` is the TSX package `nsh-webgpu` (the spec classes in `tsx/api/`, react-native-webgpu's own exports beside them, the vendored `@webgpu/types` in `tsx/types/`); `tests/` holds the cargo tests.
 - `examples/tsx-app/`: the TSX tests (`nsh test`), using the package as an app does.
 - `examples/canvas-apple/`, `examples/canvas-native/`, `examples/canvas-web/`: the canvas on screen on Apple platforms, Android/Windows/Linux, and the web.
 - `examples/demo/`: the reference's example app (its demos and diagnostics), tested headless and in the macOS host; differences in its `KNOWN_ISSUES.md`, licences in its `LICENSES.md`.
@@ -148,7 +148,7 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 - **rust**: Clippy and the tests on Ubuntu, macOS (Metal) and Windows (DX12 on WARP); Linux uses Mesa's software Vulkan (lavapipe) and GL (llvmpipe).
 - **package**: a consumer app adds the package from the checkout, checks, and builds.
 - **cross-check**: Clippy for `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-linux-android` (with the runner's NDK) and `wasm32-unknown-unknown`.
-- **typescript**, on macOS with the NSH 0.8.1 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/tsx-app`.
+- **typescript**, on macOS with the NSH 0.9.0 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/tsx-app`.
 - **demo**, on a push to `master` or by hand: packages `examples/demo` for every target, publishes the builds as the `latest` release, and deploys the web build to Pages.
 
 `.github/workflows/onscreen.yml` runs `<Canvas>` in a window on macOS, Linux and Windows (see Status).

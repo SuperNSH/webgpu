@@ -4,9 +4,9 @@
 
 ## Toolchain
 
-- The CLI of the NSH release 0.8.1: `curl -fsSL https://nsh.dev/install.sh | sh`. The `justfile` uses the `nsh` on `PATH` unless you set one.
+- The CLI of the NSH release 0.9.0: `curl -fsSL https://nsh.dev/install.sh | sh`. The `justfile` uses the `nsh` on `PATH` unless you set one.
 - `NSH_HOME="$PWD/.nsh-home"` for every `nsh` command, so installs and build caches stay in the checkout. The `justfile` sets it.
-- Every `nsh-*` crate comes from crates.io at `0.8.1`, in the crate and in each example's `native/` crate. Example lockfiles are generated and ignored.
+- Every `nsh-*` crate comes from crates.io at `0.9.0`, in the crate and in each example's `native/` crate. Example lockfiles are generated and ignored.
 - Rust stable, with the targets you check: `wasm32-unknown-unknown`, `aarch64-linux-android` (and an NDK), `aarch64-apple-ios-sim`.
 
 ## Areas and worktrees
