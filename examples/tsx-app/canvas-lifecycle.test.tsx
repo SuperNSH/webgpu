@@ -29,13 +29,12 @@ test("unmount calls the ref with null, and the old ref's getContext() throws", a
   await app.waitFor("text:refs: canvas,null,canvas");
 });
 
-test("development warnings: HardwareBufferView below Android 10, a backing view changed on a mounted canvas", async () => {
+test("development warning: a backing view changed on a mounted canvas", async () => {
   const app = await open("./canvas-warnings.app.tsx", { platform: "android" });
   await app.waitFor("text:surface view");
   await app.press("id:surface-view");
-  await app.waitUntil(() => app.texts().filter((t) => t.startsWith("warned: ")).length >= 2);
+  await app.waitUntil(() => app.texts().filter((t) => t.startsWith("warned: ")).length >= 1);
   expect(app.texts().filter((t) => t.startsWith("warned: "))).toEqual([
-    "warned: android.backingView: HardwareBufferView needs Android 10, the canvas uses a TextureView.",
     "warned: Ignoring a change of android.backingView on a mounted canvas: the backing view is chosen when the canvas mounts. Remount the canvas (give it a new key) to change it.",
   ]);
 });

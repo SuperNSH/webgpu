@@ -171,7 +171,6 @@ export function Cube() {
       <Canvas
         ref={ref}
         style={style.webgpu}
-        android={{ backingView: "HardwareBufferView" }}
       />
     </View>
   );

@@ -153,13 +153,6 @@ impl NativeComponent for Canvas {
             "androidBackingView" => {
                 let kind = match value.and_then(JsonValue::as_str) {
                     Some("SurfaceView") => Backing::SurfaceView,
-                    Some("HardwareBufferView") => {
-                        log::warn!(
-                            "webgpu.canvas: backingView \"HardwareBufferView\" is not supported \
-                             by nsh-webgpu; using a TextureView"
-                        );
-                        Backing::TextureView
-                    }
                     _ => Backing::TextureView,
                 };
                 if let Some((made, _)) = &state.child

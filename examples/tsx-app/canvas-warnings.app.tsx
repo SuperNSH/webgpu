@@ -10,7 +10,7 @@ console.warn = (...args: unknown[]) => {
 };
 
 function App() {
-  const android = signal<AndroidCanvasProps>({ backingView: "HardwareBufferView" });
+  const android = signal<AndroidCanvasProps>({ backingView: "TextureView" });
   return (
     <View class="flex-1 gap-2 p-4">
       <Button testID="surface-view" onPress={() => android.set({ backingView: "SurfaceView", zOrderOnTop: true })}>

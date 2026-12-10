@@ -3,7 +3,7 @@ import { CanvasDemo } from "canvas/native";
 
 const WebGPUView = nativeComponent<{
   contextId: number;
-  androidBackingView?: "TextureView" | "SurfaceView" | "HardwareBufferView";
+  androidBackingView?: "TextureView" | "SurfaceView";
   androidOpaque?: boolean;
 }>("webgpu.canvas", { props: ["contextId", "androidBackingView", "androidOpaque"] });
 

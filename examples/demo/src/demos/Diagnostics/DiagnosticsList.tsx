@@ -46,7 +46,7 @@ export const diagnostics: Entry[] = [
     screen: "TransparencyMode",
     title: "⚠️ Android View Props",
     reason:
-      "Switches Android's backing views (TextureView, SurfaceView, HardwareBufferView) and their opacity: Android " +
+      "Switches Android's backing views (TextureView, SurfaceView) and their opacity: Android " +
       "props only, ignored on Apple platforms. Android's canvas belongs to the surfaces-other area and is not " +
       "exercised by this gallery.",
   },

@@ -21,7 +21,7 @@ export type { CanvasRef, NativeCanvas, RNCanvasContext } from "./types";
 
 export const CANVAS_COMPONENT = "webgpu.canvas";
 
-export type AndroidBackingView = "TextureView" | "SurfaceView" | "HardwareBufferView";
+export type AndroidBackingView = "TextureView" | "SurfaceView";
 
 export interface AndroidTextureViewProps {
   backingView?: "TextureView";
@@ -35,11 +35,7 @@ export interface AndroidSurfaceViewProps {
   zOrderMediaOverlay?: boolean;
 }
 
-export interface AndroidHardwareBufferViewProps {
-  backingView: "HardwareBufferView";
-}
-
-export type AndroidCanvasProps = AndroidTextureViewProps | AndroidSurfaceViewProps | AndroidHardwareBufferViewProps;
+export type AndroidCanvasProps = AndroidTextureViewProps | AndroidSurfaceViewProps;
 
 export interface CanvasProps extends Omit<ViewProps, "ref" | "android"> {
   android?: AndroidCanvasProps;
@@ -92,19 +88,12 @@ const options = (android?: AndroidCanvasProps): AndroidOptions => (android ?? {}
 
 const resolveBackingView = (android?: AndroidCanvasProps): AndroidBackingView => {
   const { backingView } = options(android);
-  return backingView === "SurfaceView" || backingView === "HardwareBufferView" ? backingView : "TextureView";
+  return backingView === "SurfaceView" ? backingView : "TextureView";
 };
 
 const resolveOpaque = (android?: AndroidCanvasProps): boolean => {
   const { opaque } = options(android);
-  switch (resolveBackingView(android)) {
-    case "SurfaceView":
-      return opaque !== false;
-    case "TextureView":
-      return opaque === true;
-    case "HardwareBufferView":
-      return false;
-  }
+  return resolveBackingView(android) === "SurfaceView" ? opaque !== false : opaque === true;
 };
 
 export function nativeCanvasProps(
@@ -154,9 +143,6 @@ function useWarnings(own: {
 }, contextId: number, mount: NativeCanvasProps, mountAndroid: AndroidCanvasProps | undefined): void {
   if (!isDev()) return;
   const os = platform.os;
-  if (os === "android" && resolveBackingView(mountAndroid) === "HardwareBufferView" && androidApiLevel() < 29) {
-    console.warn("android.backingView: HardwareBufferView needs Android 10, the canvas uses a TextureView.");
-  }
   let prevAndroid = mountAndroid;
   let prev = mount;
   effect(() => {
