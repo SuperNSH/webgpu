@@ -28,7 +28,7 @@ or two, before any timer or frame is due. The test accepts that only for a time 
 | MNIST Inference | the drawing pad is a WebGPU canvas fed by touch events, the stroke rasterized in TypeScript (1 cell wide, anti-aliased) | react-native-skia, gesture-handler, reanimated and worklets are React Native libraries |
 | Resize | the width animates with a signal driven by requestAnimationFrame (same 4 s inOut(ease) curve, repeat-reverse) | react-native-reanimated |
 | Compute Toys | `async-mutex` replaced by `engine/mutex.ts` (same `acquire`/`isLocked`); the pan gesture is touch events | npm packages, gesture-handler |
-| Import External Texture | `createTestVideoFrame`'s BGRA pattern in a GPUTexture instead of a decoded video | `createVideoPlayer` throws `ERR_WEBGPU_UNSUPPORTED` (no platform decoder, no IOSurface/AHardwareBuffer import in wgpu) |
+| Import External Texture | `createTestVideoFrame`'s BGRA pattern in a GPUTexture instead of a decoded video | `createTestVideoPlayer` throws `ERR_WEBGPU_UNSUPPORTED` (no platform decoder, no IOSurface/AHardwareBuffer import in wgpu) |
 | Import External Texture on the web | the same frame as a `VideoFrame` | the browser's `importExternalTexture` takes no texture |
 | Compute Toys on the web | stays at "Loading" when run live | compute.toys allows no cross-origin request, and the reference's CORS proxy (corsproxy.io), which the demo asks as the reference does, refuses it; the test answers it itself |
 | Sampler Parameters | no controls, as in the reference | the reference's `GUI` (`components/GUI.ts`) is a stub that draws nothing; it is kept as is |

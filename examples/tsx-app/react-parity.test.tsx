@@ -4,11 +4,12 @@ import {
   createNativeBuffer,
   createNativeBufferFromPointer,
   createTestVideoFrame,
-  createVideoPlayer,
+  createTestVideoPlayer,
   getPreferredHighBitDepthCanvasFormat,
   GPUOffscreenCanvas,
   importDevice,
   installWebGPU,
+  purgeGpuResources,
   WebGPUModule,
   type NativeBuffer,
   warnIfNotHardwareAccelerated,
@@ -149,10 +150,29 @@ describe("extensions", () => {
     };
     expect(thrown(() => importDevice(1n))).toMatchObject(unsupported);
     expect(thrown(() => adoptTexture(1n))).toMatchObject(unsupported);
-    expect(thrown(() => createVideoPlayer("file:///v.mp4"))).toMatchObject(unsupported);
-    expect(thrown(() => createNativeBufferFromPointer(1n))).toMatchObject(unsupported);
+    expect(thrown(() => createTestVideoPlayer("file:///v.mp4", { pixelFormat: "nv12" }))).toMatchObject(unsupported);
+    expect(thrown(() => createNativeBufferFromPointer(1n, { colorSpace: { primaries: "display-p3" } }))).toMatchObject(unsupported);
     expect(thrown(() => createNativeBuffer(4, 4))).toMatchObject(unsupported);
     expect(() => importDevice(1n)).toThrow("importDevice is unavailable");
+  });
+
+  test("purgeGpuResources() leaves what is alive as it was", async () => {
+    const adapter = await navigator.gpu.requestAdapter();
+    const device = await adapter!.requestDevice();
+    const usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
+    const kept = device.createBuffer({ size: 16, usage });
+    device.queue.writeBuffer(kept, 0, new Uint32Array([1, 2, 3, 4]));
+    for (let i = 0; i < 4; i++) {
+      const dropped = device.createBuffer({ size: 1 << 20, usage });
+      device.queue.writeBuffer(dropped, 0, new Uint32Array([i]));
+      device.queue.submit([]);
+      dropped.destroy();
+      expect(purgeGpuResources()).toBe(undefined);
+    }
+    await kept.mapAsync(GPUMapMode.READ);
+    expect(Array.from(new Uint32Array(kept.getMappedRange()))).toEqual([1, 2, 3, 4]);
+    device.destroy();
+    purgeGpuResources();
   });
 
   test("getPreferredHighBitDepthCanvasFormat, WebGPUModule.install and installWebGPU", () => {

@@ -143,7 +143,7 @@ export const examples: Entry[] = [
     "SharedTextureMemory",
     "🎞️ Shared Texture Memory",
     "Decodes video (AVPlayer) or a test frame into Dawn's shared texture memory and samples it. wgpu has no shared " +
-      "texture memory (importing an IOSurface or AHardwareBuffer needs wgpu-hal interop), so createVideoPlayer and " +
+      "texture memory (importing an IOSurface or AHardwareBuffer needs wgpu-hal interop), so createTestVideoPlayer and " +
       "createNativeBuffer throw ERR_WEBGPU_UNSUPPORTED.",
   ),
   demo("ImportExternalTexture", "🎬 Import External Texture", ImportExternalTexture),

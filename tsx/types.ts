@@ -76,7 +76,7 @@ export interface GPUCopyExternalNativeFrameSourceInfo {
   mirrored?: boolean;
 }
 
-export interface CreateVideoPlayerOptions {
+export interface CreateTestVideoPlayerOptions {
   pixelFormat?: NativeBufferPixelFormat;
 }
 
@@ -150,6 +150,10 @@ export interface GPUSharedTextureMemory {
   beginAccess(texture: GPUTexture, initialized: boolean, fences?: GPUSharedFenceState[]): void;
   endAccess(texture: GPUTexture): GPUSharedTextureMemoryEndAccessState;
   destroy(): void;
+}
+
+export interface CreateNativeBufferFromPointerOptions {
+  colorSpace?: NativeBufferColorSpace;
 }
 
 export interface CreateNativeBufferOptions {

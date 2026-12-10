@@ -1,7 +1,8 @@
 import { unsupportedError } from "./internal/native";
 import type {
+  CreateNativeBufferFromPointerOptions,
   CreateNativeBufferOptions,
-  CreateVideoPlayerOptions,
+  CreateTestVideoPlayerOptions,
   NativeBuffer,
   NativeBufferPixelFormat,
   VideoPlayer,
@@ -92,15 +93,18 @@ function nv12TestPattern(width: number, height: number): Uint8Array[] {
   return [luma, chroma];
 }
 
-export const createVideoPlayer = (source: string, options?: CreateVideoPlayerOptions): VideoPlayer => {
+export const createTestVideoPlayer = (source: string, options?: CreateTestVideoPlayerOptions): VideoPlayer => {
   void [source, options];
   throw unsupportedError(
-    "createVideoPlayer is unavailable: nsh-webgpu has no platform video decoder (AVPlayer, MediaCodec) and wgpu cannot import its frames (IOSurface, AHardwareBuffer) as textures",
+    "createTestVideoPlayer is unavailable: nsh-webgpu has no platform video decoder (AVPlayer, MediaCodec) and wgpu cannot import its frames (IOSurface, AHardwareBuffer) as textures",
   );
 };
 
-export const createNativeBufferFromPointer = (pointer: bigint): NativeBuffer => {
-  void pointer;
+export const createNativeBufferFromPointer = (
+  pointer: bigint,
+  options?: CreateNativeBufferFromPointerOptions,
+): NativeBuffer => {
+  void [pointer, options];
   throw unsupportedError(
     "createNativeBufferFromPointer is unavailable: wgpu has no shared texture memory to import a CVPixelBufferRef or AHardwareBuffer*",
   );
