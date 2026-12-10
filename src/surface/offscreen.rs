@@ -363,7 +363,7 @@ impl Readback {
 
     fn finish(self, device: &wgpu::Device) -> Result<Frame, NativeError> {
         pump::watch(device, &self.done);
-        // wasm has no thread to block, and only Linux shows frames read back.
+        // why: blocking wasm's one thread would stop the event loop the browser finishes the map on.
         if cfg!(target_arch = "wasm32") && self.outcome().is_none() {
             return Err(NativeError::operation("readback: the GPU did not finish"));
         }

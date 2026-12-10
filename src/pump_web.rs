@@ -1,6 +1,6 @@
 use crate::pending::Slot;
 
-// The browser completes GPU work on its own event loop, and wasm has no thread to poll on.
+// why: a browser completes GPU work on its own event loop, and wasm has no thread to poll on.
 
 pub(crate) fn watch(_device: &wgpu::Device, _slot: &Slot) {}
 

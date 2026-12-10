@@ -8,8 +8,7 @@ use crate::{
     pending::{self, Slot},
 };
 
-// One thread polls wgpu and never waits in it: `Device::poll` with a wait holds the fence lock a submit needs, so a
-// wait for GPU work held up the JS thread's next submit until that work was done.
+// why: a waiting `Device::poll` holds the fence lock `Queue::submit` needs, so only non-waiting polls are safe here.
 
 const AWAITED: [(Duration, Duration); 4] = [
     (Duration::from_micros(500), Duration::from_micros(100)),
@@ -19,7 +18,6 @@ const AWAITED: [(Duration, Duration); 4] = [
 ];
 const AWAITED_LAST: Duration = Duration::from_millis(4);
 
-// Longer than a frame, so that a render loop, whose submits poll wgpu themselves, is never polled.
 const IDLE: [Duration; 8] = [
     Duration::from_millis(100),
     Duration::from_millis(200),
@@ -181,7 +179,6 @@ pub(crate) fn watch(device: &wgpu::Device, slot: &Slot) {
 }
 
 pub(crate) fn submitted(device: &wgpu::Device) {
-    // With no thread to be had, the next submit frees what this one used.
     let _ = schedule(device, |entry, now| {
         entry.idle_polls = Some(0);
         entry.work += 1;
@@ -232,7 +229,7 @@ fn run() {
             state.awake = true;
             continue;
         }
-        // A poll runs wgpu's callbacks, and the last clone of a device may go here: no lock held.
+        // why: wgpu runs its callbacks inside `poll` and inside a device's drop, and they lock `STATE` again.
         drop(state);
         let polled: Vec<Polled> = due
             .into_iter()

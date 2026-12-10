@@ -24,8 +24,7 @@ pub struct RenderPipelineEntry {
     pub(crate) slots: VertexSlots,
 }
 
-// wgpu-core 29 moves the vertex buffer layouts after one without attributes down a slot, without saying so (#9351,
-// fixed in 30): such a layout is left out, and the slots are renumbered here. Empty when no slot moves.
+// why: wgpu-core 29 silently moves the layouts after one without attributes down a slot (#9351, fixed in 30).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VertexSlots(Vec<Option<u32>>);
 

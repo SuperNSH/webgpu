@@ -222,7 +222,7 @@ fn load(bytes: &[u8], oriented: bool) -> image::ImageResult<image::DynamicImage>
     let mut decoder = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()?
         .into_decoder()?;
-    // What `image::load_from_memory` checks before it allocates.
+    // why: `into_decoder` skips the allocation limit that `image::load_from_memory` checks.
     image::Limits::default().reserve(decoder.total_bytes())?;
     let orientation = oriented
         .then(|| decoder.orientation().ok())

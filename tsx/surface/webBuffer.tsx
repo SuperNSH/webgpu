@@ -31,7 +31,7 @@ export function nativeBufferViewIdToId(viewId: number): string {
 const inPixels = (length: SizedSource["width"]): number =>
   typeof length === "object" ? length.baseVal.value : (length ?? 0);
 
-// By their members, not `instanceof`: the app's realm and the page have their own classes.
+// why: NSH's web player runs the app in an iframe, so `instanceof` fails on the page's objects.
 function sizeOfImageSource(source: SizedSource): { width: number; height: number } {
   if (source.displayWidth !== undefined) return { width: source.displayWidth, height: source.displayHeight ?? 0 };
   if (source.videoWidth !== undefined) return { width: source.videoWidth, height: source.videoHeight ?? 0 };
@@ -100,7 +100,7 @@ function observePixelSize(
   try {
     observer.observe(element, { box: "device-pixel-content-box" });
   } catch {
-    // Safari has no device-pixel-content-box.
+    // why: Safari throws on device-pixel-content-box.
     observer.observe(element);
   }
   return observer;

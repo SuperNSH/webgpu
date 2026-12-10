@@ -12,7 +12,6 @@ const record = (event: string) => {
   events.set([...events(), event]);
 };
 
-// The page a browser would have: the headless runner has no DOM.
 class FakeCanvas {
   id = "";
   width = 300;

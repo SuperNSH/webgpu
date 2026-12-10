@@ -206,7 +206,7 @@ describe("GPUBuffer mapping", () => {
 
   test("a view of a range is cut off from the buffer by unmap()", async () => {
     const d = await device();
-    const contents = async (b: GPUBuffer) => {
+    const contents = async (b: ReturnType<GPUDevice["createBuffer"]>) => {
       const target = d.createBuffer({ size: b.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       const encoder = d.createCommandEncoder();
       encoder.copyBufferToBuffer(b, 0, target, 0, b.size);
