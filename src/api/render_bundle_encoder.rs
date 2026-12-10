@@ -12,7 +12,7 @@ use crate::{
         device::DeviceEntry,
         render_bundle::RenderBundleEntry,
         render_pass_encoder::{
-            self, DrawCommand, DrawTarget, Made, Recording, immediates, record, span,
+            self, DrawCommand, DrawTarget, Made, Recording, VertexBuffers, immediates, record, span,
         },
         render_pipeline::RenderPipelineEntry,
     },
@@ -157,8 +157,8 @@ impl WgpuRenderBundleEncoder {
 
     pub fn set_pipeline(encoder: u32, pipeline: u32) -> Result<(), String> {
         rec(encoder, "setPipeline", || {
-            let p = registry::get::<RenderPipelineEntry>(pipeline)?.pipeline;
-            Ok(Ok(DrawCommand::SetPipeline(p)))
+            let p = registry::get::<RenderPipelineEntry>(pipeline)?;
+            Ok(Ok(DrawCommand::SetPipeline(p.pipeline, p.slots)))
         })
     }
 
@@ -306,8 +306,9 @@ impl WgpuRenderBundleEncoder {
                     let made = bundle_desc.with(|d| {
                         catch(|| {
                             let mut wgpu_encoder = entry.device.create_render_bundle_encoder(d);
+                            let mut vertex = VertexBuffers::default();
                             for command in &commands {
-                                wgpu_encoder.replay(command);
+                                wgpu_encoder.replay(command, &mut vertex);
                             }
                             wgpu_encoder.finish(&wgpu::RenderBundleDescriptor {
                                 label: label(&desc.label),

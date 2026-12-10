@@ -63,4 +63,4 @@ wgpu-core, so every backend is expected to be affected (not verified on others).
 
 Do not pass attribute-less layouts before used ones on 29.x: move the used layouts down and remap the slots at
 `set_vertex_buffer`, or give the hole a dummy attribute the shader does not read (needs a free shader location).
-nsh-webgpu does neither yet (docs/parity.md, commands).
+nsh-webgpu does the first (`VertexSlots` in `src/api/render_pipeline.rs`).

@@ -21,6 +21,39 @@ use crate::{
 pub struct RenderPipelineEntry {
     pub pipeline: wgpu::RenderPipeline,
     pub device: Id,
+    pub(crate) slots: VertexSlots,
+}
+
+// wgpu-core 29 moves the vertex buffer layouts after one without attributes down a slot, without saying so (#9351,
+// fixed in 30): such a layout is left out, and the slots are renumbered here. Empty when no slot moves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VertexSlots(Vec<Option<u32>>);
+
+impl VertexSlots {
+    fn new(buffers: &[Option<VertexBufferLayout>]) -> Self {
+        let mut used = 0;
+        let slots: Vec<Option<u32>> = buffers
+            .iter()
+            .map(|layout| {
+                let reads = layout.as_ref().is_some_and(|l| !l.attributes.is_empty());
+                reads.then(|| {
+                    used += 1;
+                    used - 1
+                })
+            })
+            .collect();
+        let moved = (0..)
+            .zip(&slots)
+            .any(|(i, at)| at.is_some_and(|at| at != i));
+        Self(if moved { slots } else { Vec::new() })
+    }
+
+    pub(crate) fn wgpu_slot(&self, slot: u32) -> Option<u32> {
+        match self.0.get(slot as usize) {
+            Some(at) => *at,
+            None => Some(slot),
+        }
+    }
 }
 
 impl RenderPipelineEntry {
@@ -290,6 +323,7 @@ struct Prepared {
     layout: Option<wgpu::PipelineLayout>,
     vertex_module: wgpu::ShaderModule,
     fragment_module: Option<wgpu::ShaderModule>,
+    slots: VertexSlots,
 }
 
 fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> {
@@ -303,6 +337,7 @@ fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> 
     };
     Ok(Prepared {
         device: entry.device.clone(),
+        slots: VertexSlots::new(&desc.vertex.buffers),
         desc,
         layout,
         vertex_module,
@@ -338,7 +373,9 @@ impl Prepared {
             .buffers
             .iter()
             .zip(&attributes)
-            .map(|(b, attributes)| wgpu::VertexBufferLayout {
+            .zip(0..)
+            .filter(|(_, slot)| self.slots.wgpu_slot(*slot).is_some())
+            .map(|((b, attributes), _)| wgpu::VertexBufferLayout {
                 array_stride: b.as_ref().map_or(0, |b| b.array_stride),
                 step_mode: b
                     .as_ref()
@@ -446,18 +483,23 @@ impl WgpuRenderPipeline {
         guard(|| {
             let prepared = prepare(device, descriptor)?;
             let pipeline = prepared.build();
-            Ok(registry::insert(RenderPipelineEntry { pipeline, device }))
+            Ok(registry::insert(RenderPipelineEntry {
+                pipeline,
+                device,
+                slots: prepared.slots,
+            }))
         })
     }
 
     pub async fn create_async(device: u32, descriptor: JsonValue) -> Result<JsonValue, String> {
         let prepared = guard(|| prepare(device, descriptor))?;
+        let slots = prepared.slots.clone();
         let compiled = blocking(move || in_pipeline_scopes(&prepared.device, || prepared.build()))
             .await
             .map_err(|e| NativeError::operation(format!("createRenderPipelineAsync: {e}")))?;
         Ok(match compiled {
             Ok(pipeline) => {
-                json!({ "id": registry::insert(RenderPipelineEntry { pipeline, device }) })
+                json!({ "id": registry::insert(RenderPipelineEntry { pipeline, device, slots }) })
             }
             Err(error) => error.to_json(),
         })

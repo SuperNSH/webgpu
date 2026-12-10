@@ -1,5 +1,6 @@
 use nsh_webgpu::api::{
     command_encoder::WgpuCommandEncoder, device::WgpuDevice, queue::WgpuQueue,
+    render_bundle_encoder::WgpuRenderBundleEncoder as Bundle,
     render_pass_encoder::WgpuRenderPassEncoder as Pass, texture::WgpuTexture,
     texture_view::WgpuTextureView,
 };
@@ -529,4 +530,84 @@ fn a_null_vertex_buffer_unbinds_a_slot_the_pipeline_does_not_read() {
     WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
     submit(device, encoder, pass);
     assert!(pop_error(device).is_some());
+}
+
+const COLOR_ATTRIBUTE: &str = "struct O { @builtin(position) p: vec4f, @location(0) c: vec4f };
+@vertex fn vs(@builtin(vertex_index) i: u32, @location(0) c: vec4f) -> O {
+  let p = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return O(vec4f(p[i], 0.0, 1.0), c);
+}
+@fragment fn fs(@location(0) c: vec4f) -> @location(0) vec4f { return c; }";
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+fn three_vertices(device: u32, color: [f32; 4]) -> u32 {
+    buffer_with(device, usage::VERTEX, &f32s(&[color; 3].concat()))
+}
+
+#[test]
+fn a_vertex_buffer_after_a_null_one_keeps_its_slot() {
+    let device = device();
+    let canvas = Canvas::sized(device, 64);
+    let color = json!({ "arrayStride": 16, "attributes": [
+        { "shaderLocation": 0, "offset": 0, "format": "float32x4" },
+    ] });
+    let reading = |buffers: serde_json::Value| {
+        pipeline(
+            device,
+            COLOR_ATTRIBUTE,
+            COLOR_ATTRIBUTE,
+            &canvas.format,
+            json!({ "vertex": { "buffers": buffers } }),
+        )
+    };
+    let slot0 = reading(json!([color]));
+    let slot1 = reading(json!([null, color]));
+    let slot3 = reading(json!([null, { "arrayStride": 4, "attributes": [] }, null, color]));
+    let red = three_vertices(device, [1.0, 0.0, 0.0, 1.0]);
+    let green = three_vertices(device, [0.0, 1.0, 0.0, 1.0]);
+    let drawn = |record: &dyn Fn(u32)| {
+        let (encoder, pass) = begin(&canvas, [0.0, 0.0, 0.0, 1.0]);
+        record(pass);
+        WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
+        submit(device, encoder, pass);
+        assert_eq!(pop_error(device), None);
+        at(&canvas.rgba(), 32, 32)
+    };
+    let set = |pass, slot, buffer| Pass::set_vertex_buffer(pass, slot, Some(buffer), None, None);
+
+    let bound_first = drawn(&|pass| {
+        set(pass, 0, red).unwrap();
+        set(pass, 1, green).unwrap();
+        Pass::set_pipeline(pass, slot1).unwrap();
+        Pass::draw(pass, 3, None, None, None).unwrap();
+    });
+    assert_eq!(bound_first, GREEN);
+
+    let hole_unbound = drawn(&|pass| {
+        Pass::set_pipeline(pass, slot3).unwrap();
+        set(pass, 3, green).unwrap();
+        Pass::draw(pass, 3, None, None, None).unwrap();
+    });
+    assert_eq!(hole_unbound, GREEN);
+
+    let switched = drawn(&|pass| {
+        set(pass, 0, red).unwrap();
+        set(pass, 1, green).unwrap();
+        for pipeline in [slot1, slot0] {
+            Pass::set_pipeline(pass, pipeline).unwrap();
+            Pass::draw(pass, 3, None, None, None).unwrap();
+        }
+    });
+    assert_eq!(switched, RED);
+
+    let bundle = Bundle::create(device, json!({ "colorFormats": [canvas.format] })).unwrap();
+    Bundle::set_pipeline(bundle, slot1).unwrap();
+    Bundle::set_vertex_buffer(bundle, 0, Some(red), None, None).unwrap();
+    Bundle::set_vertex_buffer(bundle, 1, Some(green), None, None).unwrap();
+    Bundle::draw(bundle, 3, None, None, None).unwrap();
+    let bundle = Bundle::finish(bundle, json!(null)).unwrap();
+    let bundled = drawn(&|pass| Pass::execute_bundles(pass, vec![bundle]).unwrap());
+    assert_eq!(bundled, GREEN);
 }
