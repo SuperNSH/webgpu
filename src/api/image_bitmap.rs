@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
+use image::{ImageDecoder, metadata::Orientation};
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 use serde_json::json;
@@ -217,9 +218,25 @@ fn finish(mut image: Image, options: &Options) -> Result<ImageBitmapEntry, Nativ
     })
 }
 
+fn load(bytes: &[u8], oriented: bool) -> image::ImageResult<image::DynamicImage> {
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    // What `image::load_from_memory` checks before it allocates.
+    image::Limits::default().reserve(decoder.total_bytes())?;
+    let orientation = oriented
+        .then(|| decoder.orientation().ok())
+        .flatten()
+        .unwrap_or(Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
+}
+
 pub fn decode_bitmap(bytes: &[u8], options: JsonValue) -> Result<ImageBitmapEntry, NativeError> {
     let options: Options = parse("ImageBitmapOptions", options)?;
-    let decoded = image::load_from_memory(bytes)
+    let from_image = options.image_orientation.as_deref() == Some("from-image");
+    let decoded = load(bytes, from_image)
         .map_err(|e| {
             invalid_state(format!(
                 "createImageBitmap: the source image could not be decoded ({e})"

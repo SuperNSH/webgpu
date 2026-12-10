@@ -428,3 +428,58 @@ fn image_data_pixels_make_a_bitmap() {
     let e = WgpuImageBitmap::from_pixels(Bytes(vec![0; 7]), 2, 1, json!(null)).unwrap_err();
     assert!(e.starts_with("InvalidStateError:"), "{e}");
 }
+
+fn jpeg_with_orientation(orientation: u8) -> Vec<u8> {
+    let (w, h) = (32, 16);
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            if i % w < w / 2 {
+                [255, 0, 0]
+            } else {
+                [0, 0, 255]
+            }
+        })
+        .collect();
+    let mut plain = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut plain)
+        .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+    let length = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
+    [
+        &plain[..2],
+        &[0xff, 0xe1][..],
+        &length[..],
+        &exif[..],
+        &plain[2..],
+    ]
+    .concat()
+}
+
+#[test]
+fn from_image_applies_the_exif_orientation() {
+    let bytes = jpeg_with_orientation(6);
+    let made = |options: Value| {
+        let bitmap = block(WgpuImageBitmap::decode(Bytes(bytes.clone()), options)).unwrap();
+        let size = (
+            bitmap["width"].as_u64().unwrap() as usize,
+            bitmap["height"].as_u64().unwrap() as usize,
+        );
+        let id = bitmap["id"].as_u64().unwrap() as u32;
+        (size, WgpuImageBitmap::pixels(id).unwrap())
+    };
+    let is_red = |pixels: &[u8], at: usize| pixels[at * 4] > 200 && pixels[at * 4 + 2] < 55;
+
+    let ((w, h), pixels) = made(json!({ "imageOrientation": "from-image" }));
+    assert_eq!((w, h), (16, 32));
+    assert!(is_red(&pixels, 4 * w + 12), "the top, once turned");
+    assert!(!is_red(&pixels, 28 * w + 4), "the bottom, once turned");
+
+    for as_stored in [json!(null), json!({ "imageOrientation": "none" })] {
+        let ((w, h), pixels) = made(as_stored);
+        assert_eq!((w, h), (32, 16));
+        assert!(is_red(&pixels, 12 * w + 4), "the left");
+        assert!(!is_red(&pixels, 4 * w + 28), "the right");
+    }
+}
