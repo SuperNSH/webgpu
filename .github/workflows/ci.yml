@@ -87,6 +87,7 @@ jobs:
           pr-comment: false
       - name: Install Linux packages
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - run: scripts/publish-crates.sh verify
       - name: Install NSH
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh

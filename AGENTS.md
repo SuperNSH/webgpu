@@ -35,6 +35,9 @@ tests everything. Commit, push to `master`, and read the results with `gh run`.
 
 ## Releasing
 
-The crate is `publish = false`: it ships from GitHub, not crates.io. CI's `demo` job packages `examples/demo` on every
-push to `master` and replaces the `latest` GitHub release; there is no version tag to push by hand. Record user-visible
-changes under `## [Unreleased]` in `CHANGELOG.md`.
+Add a `## [X.Y.Z] - YYYY-MM-DD` entry at the top of `CHANGELOG.md` and push to `master`. The Changelog Release workflow
+bumps the version, tags `vX.Y.Z`, creates the GitHub release with that entry as its notes and publishes `nsh-webgpu` to
+crates.io. Do not bump versions or push tags by hand. A crates.io version cannot be replaced, so CI must be green before
+the entry lands. To finish a release that stopped halfway: `gh workflow run changelog-release.yml`, or
+`gh workflow run publish.yml -f tag=vX.Y.Z` for an older tag. CI's `demo` job still packages `examples/demo` on every push
+to `master` and replaces the `latest` GitHub release. Record user-visible changes under `## [Unreleased]`.

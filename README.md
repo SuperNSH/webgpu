@@ -8,7 +8,7 @@ Part of the SuperNSH capability set. Guides in [docs/guide/](docs/guide/README.m
 
 ## Status
 
-**0.1.0, on GitHub (not on crates.io). `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.9.0 or a later 0.9.
+**0.1.0, on crates.io. `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.9.0 or a later 0.9.
 
 | Platform | GPU it ran on | What was checked | Evidence |
 |---|---|---|---|
@@ -39,9 +39,11 @@ curl -fsSL https://nsh.dev/install.sh | sh
 nsh --version   # nsh 0.9.0 or a later 0.9
 ```
 
-Add the package, in the app's directory, from GitHub or from a clone:
+Add the package, in the app's directory, from crates.io, GitHub or a clone:
 
 ```sh
+nsh add nsh-webgpu
+# or
 nsh add github:SuperNSH/webgpu
 # or
 git clone https://github.com/SuperNSH/webgpu ../webgpu

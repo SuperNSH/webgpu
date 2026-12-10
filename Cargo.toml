@@ -11,7 +11,6 @@ readme = "README.md"
 keywords = ["nshm", "webgpu", "wgpu", "gpu", "nsh"]
 categories = ["graphics", "rendering::graphics-api", "gui"]
 documentation = "https://github.com/SuperNSH/webgpu/tree/master/docs/guide"
-publish = false
 include = ["/Cargo.toml", "/nsh.json", "/src", "/tsx", "/tests", "/README.md", "/LICENSE", "/NOTICE.md"]
 
 [workspace]
