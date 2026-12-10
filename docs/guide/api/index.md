@@ -13,7 +13,6 @@ wgpu, not Dawn, is underneath, and some of the spec's surface has no wgpu equiva
 - `GPUSupportedFeatures` lists only spec-named features. `texture-formats-tier2`, `texture-component-swizzle`, `subgroup-size-control`, `texture-compression-unaligned` and `atomic-vec2u-min-max` are never reported, and requiring one is a `TypeError`.
 - `maxBindGroupsPlusVertexBuffers` is `maxBindGroups + maxVertexBuffers`; the per-stage storage limits are wgpu's per-shader-stage ones; `maxAnisotropy` is clamped to 16.
 - `requestAdapter({ featureLevel })` is accepted and ignored: a wgpu device is a core device.
-- A `null` hole before a used slot in a pipeline's `vertex.buffers` reads the wrong buffer, a wgpu-core 29 bug (`docs/parity/commands.md`).
 - `copyExternalImageToTexture` and `importExternalTexture` take no DOM sources (there is no DOM).
 - Exceptions cross from Rust as `TypeError`, `RangeError` or a `DOMException` with the spec's name; a wgpu panic becomes an `OperationError` instead of crashing.
 
@@ -29,11 +28,16 @@ The additions react-native-webgpu makes beyond the spec, and their state here:
 | [requestAnimationFrame](request-animation-frame.md) | NSH's own |
 | [installWebGPU](install-webgpu.md) | implemented; no worklet runtimes |
 | [GPUDevice extensions](gpu-device-extensions.md) | partly: `createImageBitmap`, external textures from a `GPUTexture`, the high-bit-depth format; Dawn toggles ignored; shared texture memory and fences missing |
-| [NativeBuffer](native-buffer.md) | unsupported, except `createTestVideoFrame` |
-| [Video player](video-player.md) | unsupported |
+| [NativeBuffer](native-buffer.md) | unsupported, except `createTestVideoFrame` and `NativeBufferView` on the web |
+| [Test video player](test-video-player.md) | unsupported |
+| [purgeGpuResources](#purgegpuresources) | partly |
 | [drawElementImageToTexture](draw-element-image-to-texture.md) | not exported |
 
 The guides cover [`GPUOffscreenCanvas`](../getting-started/offscreen-canvas.md) and [`importDevice` / `adoptTexture`](../getting-started/native-api.md#importing-an-external-device).
+
+## purgeGpuResources
+
+`purgeGpuResources()` has wgpu free the memory of destroyed and dropped objects that finished GPU work was holding. It returns at once; a background thread does it. Work that has not finished keeps what it uses, and nothing you still hold is freed. The same happens by itself after each submit, within seconds, so a call is only worth making when memory is short. It does nothing on the web. The reference's also empties Dawn's caches and allocators, which wgpu has no call for.
 
 ## ERR_WEBGPU_UNSUPPORTED
 

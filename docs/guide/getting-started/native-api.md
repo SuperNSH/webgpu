@@ -9,7 +9,7 @@ WebGPU runs on NSH's one JS thread. NSH has no worklet runtimes, so there is no 
 Under the API:
 
 - Every WebGPU object is a `u32` id into one process-wide registry in Rust; the TSX classes hold the id. wgpu's objects are `Send + Sync`, so the native views create surfaces on the UI thread and the JS thread configures and presents them.
-- `requestAdapter` and `requestDevice` are async native functions; wgpu's waits run on NSH's blocking threads. `mapAsync` and `onSubmittedWorkDone` start on the JS thread, in call order, and are awaited off it.
+- `requestAdapter` and `requestDevice` are async native functions; wgpu's waits run on NSH's blocking threads. `mapAsync` and `onSubmittedWorkDone` start on the JS thread, in call order. One background thread asks wgpu what has finished, so a pending promise never holds up a submit.
 - `getMappedRange()` returns a copy of the mapped bytes; for a write mapping, `unmap()` writes the copy back and detaches it. No JS object points into memory wgpu may unmap. The cost is one copy each way.
 - `device.lost` and `uncapturederror` are delivered on the JS thread. An uncaptured error with no listener is printed with `console.warn`, as browsers do.
 
@@ -46,7 +46,7 @@ export async function upload(device: GPUDevice, png: Uint8Array): Promise<GPUTex
 }
 ```
 
-(`examples/tsx-app/samples/image.ts`, type-checked. The calls are those of `examples/tsx-app/commands.test.tsx`, "createImageBitmap and copyExternalImageToTexture".) The destination needs `COPY_DST` and `RENDER_ATTACHMENT`, as the spec says. The cast is the one `commands.test.tsx` uses; where the package's `tsx/types/dom.d.ts` declares `createImageBitmap` (the integrated tree does), call the global directly. Get the bytes from a file (`fs/promises`) or `fetch`. Unlike the reference's native decoder, the crop rectangle, `resizeWidth`/`resizeHeight` and `imageOrientation: "flipY"` are applied; `colorSpaceConversion` is ignored and EXIF orientation is not read. See `docs/parity/commands.md`.
+(`examples/tsx-app/samples/image.ts`, type-checked. The calls are those of `examples/tsx-app/commands.test.tsx`, "createImageBitmap and copyExternalImageToTexture".) The destination needs `COPY_DST` and `RENDER_ATTACHMENT`, as the spec says. The cast is the one `commands.test.tsx` uses; where the package's `tsx/types/dom.d.ts` declares `createImageBitmap` (the integrated tree does), call the global directly. Get the bytes from a file (`fs/promises`) or `fetch`. Unlike the reference's native decoder, the crop rectangle, `resizeWidth`/`resizeHeight` and `imageOrientation: "flipY"` are applied. A photo's EXIF orientation is applied when `imageOrientation: "from-image"` asks for it; `colorSpaceConversion` is ignored. See `docs/parity/commands.md`.
 
 ## High bit depth
 
@@ -62,7 +62,7 @@ The function is tested (it returns `"rgba16float"` in the headless runner); an `
 
 ## Native textures
 
-Not supported. The reference moves camera frames, video frames and native buffers to and from the GPU through Dawn's shared texture memory. wgpu 29 has no shared texture memory, so `createNativeBuffer`, `createNativeBufferFromPointer`, `createVideoPlayer` and `NativeBufferView` throw `ERR_WEBGPU_UNSUPPORTED` ([NativeBuffer](../api/native-buffer.md)). `device.importExternalTexture()` works with a `GPUTexture` as its source ([GPUDevice extensions](../api/gpu-device-extensions.md#gpuexternaltexture)).
+Not supported. The reference moves camera frames, video frames and native buffers to and from the GPU through Dawn's shared texture memory. wgpu 29 has no shared texture memory, so `createNativeBuffer`, `createNativeBufferFromPointer`, `createTestVideoPlayer` and (off the web) `NativeBufferView` throw `ERR_WEBGPU_UNSUPPORTED` ([NativeBuffer](../api/native-buffer.md)). `device.importExternalTexture()` works with a `GPUTexture` as its source ([GPUDevice extensions](../api/gpu-device-extensions.md#gpuexternaltexture)).
 
 ## Pipeline cache
 

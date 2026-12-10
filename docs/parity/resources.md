@@ -3,7 +3,7 @@
 `GPUBuffer`, `GPUTexture`, `GPUTextureView`, `GPUSampler`, `GPUBindGroupLayout`, `GPUBindGroup`,
 `GPUPipelineLayout`, `GPUShaderModule` (+ `GPUCompilationInfo` / `GPUCompilationMessage`), `GPURenderPipeline`
 (`getBindGroupLayout`), `GPUComputePipeline` (+ `createComputePipelineAsync`), `GPUQuerySet`,
-`GPUSupportedFeatures`, `GPUSupportedLimits`, `GPUAdapterInfo`, against react-native-webgpu 06599f9 on wgpu 29.0.4.
+`GPUSupportedFeatures`, `GPUSupportedLimits`, `GPUAdapterInfo`, against react-native-webgpu cd04f33 on wgpu 29.0.4.
 Verified on macOS 27.2, Apple Silicon, Metal only (evidence: `docs/evidence/resources/`).
 
 > Area notes from phase 2. The status of every export is in [docs/parity.md](../parity.md), which is current;

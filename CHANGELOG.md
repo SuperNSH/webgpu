@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+Follows react-native-webgpu to v0.27.1 (`cd04f33`).
+
+### Breaking
+
+- `createVideoPlayer` and `CreateVideoPlayerOptions` are `createTestVideoPlayer` and `CreateTestVideoPlayerOptions`, as in the reference. It still throws `ERR_WEBGPU_UNSUPPORTED`.
+- `AndroidBackingView` is `"TextureView" | "SurfaceView"`, and `AndroidHardwareBufferViewProps` is gone, as in the reference. Drop `backingView: "HardwareBufferView"`: the canvas was a `TextureView` with it already, and is one by default.
+- `NativeBufferViewRef.present` takes `NativeBuffer | CanvasImageSource`. Only code that implements the interface is affected.
+
+### Added
+
+- `purgeGpuResources()`: frees the memory finished GPU work was holding.
+- `NativeBufferView` on the web: shows a canvas image source.
+- `createNativeBufferFromPointer` takes `{ colorSpace }` (it still throws `ERR_WEBGPU_UNSUPPORTED`).
+- `createImageBitmap` with `imageOrientation: "from-image"` applies a photo's EXIF orientation.
+
+### Fixed
+
+- A pending `mapAsync` or `onSubmittedWorkDone` no longer blocks the JS thread's next `submit`, and `mapAsync` no longer waits for work submitted after its own.
+- A vertex buffer after a `null` one in a pipeline's `vertex.buffers` is read from its own slot.
+
 ## [0.1.0] - 2026-12-10
 
 The first version: react-native-webgpu (`06599f9`) ported to NSH on wgpu 29, for NSH 0.7.

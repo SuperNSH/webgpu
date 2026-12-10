@@ -1,6 +1,6 @@
 # Gallery licences
 
-The gallery is a port of react-native-webgpu's example app (`apps/example`, commit 06599f9). Every file under
+The gallery is a port of react-native-webgpu's example app (`apps/example`, commit cd04f33). Every file under
 `src/` and `assets/` derives from it unless listed otherwise, and is under react-native-webgpu's MIT licence
 (`assets/LICENSE-react-native-webgpu.md`; both of its licence files are reproduced in the repository's
 [NOTICE.md](../../NOTICE.md)). Groups with further terms:

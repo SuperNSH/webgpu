@@ -29,7 +29,6 @@ the contract of `src/surface/views.rs`: make a `wgpu::Surface<'static>` from `cr
 |---|---|---|
 | `<Canvas android={{ backingView: "TextureView" }}>` | implemented (prop `androidBackingView`) | |
 | `backingView: "SurfaceView"`, `opaque`, `zOrderOnTop`, `zOrderMediaOverlay` | implemented (`androidOpaque`, `androidZOrderOnTop`, `androidZOrderMediaOverlay`; opacity/z-order apply live, TextureView opaque off on API 29 as the reference) | |
-| `backingView: "HardwareBufferView"` | falls back to a TextureView with a warning | needs the reference's Java `HardwareRenderer` path; an nshm ships no Java |
 | Android surface lifecycle | followed on the UI thread's `AChoreographer` each vsync, not `SurfaceHolder.Callback` | an nshm cannot ship Java classes, so no listener interface can be implemented; a surface the system destroys is detached on the next vsync (a present racing it fails with a surface error, nothing is freed under it) |
 | Windows canvas over NSH content | only without DX12: a child window sits above whatever NSH draws over it (airspace) | NSH's child-window hosting; with DX12 the canvas is a composition visual and has no such limit |
 | Linux canvas | offscreen render + one GPU→CPU→GPU copy per presented frame; a frame presented while the previous readback is in flight is dropped | a GTK 4 widget has no native window / `wl_surface` of its own; wgpu 29 cannot export a texture as dmabuf (`GdkDmabufTextureBuilder` would make it zero-copy) |

@@ -1,7 +1,7 @@
 # Parity with react-native-webgpu
 
-Every export of react-native-webgpu (commit `06599f9`, `packages/webgpu/src`; the list is `docs/inventory.md` §1–2)
-and what nsh-webgpu does with it, on wgpu 29.0.4 and NSH 0.8.1. One table per area. Status:
+Every export of react-native-webgpu (v0.27.1, commit `cd04f33`, `packages/webgpu/src`; the list is `docs/inventory.md` §1–2)
+and what nsh-webgpu does with it, on wgpu 29.0.4 and NSH 0.9.0. One table per area. Status:
 
 - **done**: the reference's name, signature, defaults and errors.
 - **partial**: works, with the difference given.
@@ -53,7 +53,7 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | `device.createBindGroup`, `GPUBindGroup` | done | samplers, views, textures, buffers, buffer bindings and `GPUExternalTexture` (phase 3: `Bound::External`) |
 | `device.createPipelineLayout` | done | null slots kept |
 | `device.createShaderModule`, `getCompilationInfo`, `GPUCompilationInfo`, `GPUCompilationMessage` | done | WGSL; messages with every spec field (the reference installs none); `compilationHints`/`sourceMap` accepted, ignored |
-| `createRenderPipeline(Async)`, `GPURenderPipeline.getBindGroupLayout` | partial | see the vertex-buffer hole below |
+| `createRenderPipeline(Async)`, `GPURenderPipeline.getBindGroupLayout` | done | |
 | `createComputePipeline(Async)`, `GPUComputePipeline.getBindGroupLayout` | done | |
 | `device.createQuerySet`, `GPUQuerySet` | partial | `destroy()` marks the set (wgpu's `QuerySet` has no `destroy`); every pass checks it |
 | `GPUSupportedFeatures`, `WGSLLanguageFeatures` | partial | WebGPU names only; `texture-formats-tier2`, `texture-component-swizzle`, `subgroup-size-control`, `texture-compression-unaligned`, `atomic-vec2u-min-max` never reported (wgpu 29 has none) |
@@ -74,16 +74,17 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | `GPUQueue.drawElementImageToTexture` | unsupported | NSH has no hook that draws a view subtree into pixels |
 | `device.importExternalTexture` (`GPUTexture` source), `GPUExternalTexture` (`destroy`) | partial | one RGBA plane through wgpu 29's `ExternalTexture`; crop, `mirrored`, `rotation`, `colorSpace: "display-p3"` applied; binds in a bind group and renders (phase 3). Without wgpu's `EXTERNAL_TEXTURE` on the device: unsupported. Metal and DX12 only: wgpu 29 has no `EXTERNAL_TEXTURE` on Vulkan or GL, so on Linux and Android it throws `ERR_WEBGPU_UNSUPPORTED` |
 | `createImageBitmap`, `ImageBitmap` | done | PNG/JPEG/WebP bytes, `ImageData`, `ImageBitmap`, Blob-like; crop, resize and `flipY`, which the reference's native decoder ignores; declared globally with the bytes overloads (`tsx/types/dom.d.ts`) |
-| `createImageBitmap` `colorSpaceConversion`, `imageOrientation: "from-image"` | partial | accepted; no ICC, no EXIF orientation |
-| A `null` hole in `vertex.buffers` before a used slot | partial (wrong slot) | wgpu-core 29 bug, fixed in wgpu 30 (#9351): repro and draft in `docs/upstream/wgpu-null-vertex-slot/` |
+| `createImageBitmap` `imageOrientation: "from-image"` | partial | applies the EXIF orientation; the default does not, as the reference (the spec's default is `"from-image"`) |
+| `createImageBitmap` `colorSpaceConversion` | partial | accepted; no ICC |
+| A `null` hole in `vertex.buffers` before a used slot | done | a wgpu-core 29 bug, fixed in wgpu 30 (#9351): nsh-webgpu leaves the hole out and renumbers the slots (`VertexSlots`, `src/api/render_pipeline.rs`). Repro and draft in `docs/upstream/wgpu-null-vertex-slot/` |
 
 ## Canvas and surfaces (areas c and d)
 
 | Export | Status | Notes / reason |
 |---|---|---|
 | `<Canvas>` (`CanvasProps`: view props, `ref`, `colorSpace`, `toneMapping`, `children`) | done | outer `View` + native `webgpu.canvas` (`flex: 1`); on the web a `<canvas>` in the view with the browser's WebGPU, as the reference's web entry. `children` are accepted and not rendered, as the reference's native view replaces them. The ref is set once the canvas is mounted (its view's first layout, so `getContext()` sizes to a real layout) and set to `null` on unmount; `getContext()` on an unmounted canvas throws `[WebGPU] Cannot get context before mount` (`examples/tsx-app/canvas-lifecycle.test.tsx`). Change warnings are development-only (`appInfo().development`) and include the reference's Android ones |
-| `CanvasProps.android` (`backingView`, `opaque`, `zOrderOnTop`, `zOrderMediaOverlay`) | partial | resolved as the reference's `androidNativeProps`; `HardwareBufferView` falls back to a `TextureView` with a warning (needs the reference's Java `HardwareRenderer` path; an nshm ships no Java) |
-| `AndroidBackingView`, `AndroidCanvasProps` and its three members | done | |
+| `CanvasProps.android` (`backingView`, `opaque`, `zOrderOnTop`, `zOrderMediaOverlay`) | partial | resolved as the reference's `androidNativeProps`; seen on an emulator only |
+| `AndroidBackingView`, `AndroidCanvasProps` and its two members | done | |
 | `CanvasProps.transparent` | partial | react-native-wgpu's former prop, kept: a `TextureView` on Android, no effect elsewhere |
 | `CanvasRef.getContextId`, `getNativeSurface`, `getContext("webgpu")` | done | `getNativeSurface().surface`: the `CAMetalLayer`/`ANativeWindow` pointer, `0n` on Linux (no native surface), the context id on the web; its size is the layout's until the view reports one. A retired canvas's native state is never made again (`WgpuCanvasContext.make` refuses a destroyed id) |
 | `GPUCanvasContext.configure`, `unconfigure`, `getCurrentTexture`, `present`, `canvas` | done | Fifo always, as the reference; with no surface the frame renders offscreen and shows when one attaches |
@@ -116,8 +117,9 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | `useNativeBufferSize` | done | |
 | `getPreferredHighBitDepthCanvasFormat` | done | `rgb10a2unorm` on Android, `rgba16float` elsewhere |
 | `createTestVideoFrame(width, height)` | partial | the reference export's signature; its bgra8 pattern, in memory (`handle` is `0n`); `plane(i)` (not on the type) gives the bytes. The nv12 frame of the reference's `RNWebGPU` global is the internal `testVideoFrame` |
-| `createVideoPlayer`, `createNativeBuffer`, `createNativeBufferFromPointer` | unsupported | need platform decoders and buffers wgpu cannot import (no shared texture memory) |
-| `NativeBufferView` (and its prop/ref types) | unsupported | throws when rendered: no NSH view shows a platform buffer, and none can be made |
+| `createTestVideoPlayer`, `createNativeBuffer`, `createNativeBufferFromPointer` | unsupported | need platform decoders and buffers wgpu cannot import (no shared texture memory) |
+| `NativeBufferView` (and its prop/ref types) | partial | on the web, a `<canvas>` that `present()` copies a canvas image source into, as the reference's (tested with a stand-in page, not in a browser). Elsewhere unsupported, throws when rendered: no NSH view shows a platform buffer, and none can be made |
+| `purgeGpuResources` | partial | frees what finished work held, on every device; no-op on the web. wgpu has no call that trims its allocators or caches, as Dawn's does. No memory-pressure hook: the poll pump (`src/pump.rs`) frees the same after each submit |
 | `device.importSharedTextureMemory`, `importSharedFence`, `GPUSharedTextureMemory`, `GPUSharedFence` | unsupported | wgpu has no shared texture memory or fences (the types are kept) |
 | `importDevice`, `adoptTexture` | unsupported | wrap Dawn `WGPUDevice*` / `WGPUTexture*`; wgpu objects are not Dawn's |
 | `types.ts` (`NativeCanvas`, `RNCanvasContext`, `CanvasRef`, `NativeBuffer`, video, shared memory, fence, draw-element and Dawn toggle types) | done | same names and members as the reference |
@@ -133,13 +135,13 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | worklets: `"worklet"` functions, `registerWebGPUForReanimated`, `__webgpuWorkletHelpers` | none: NSH has no worklet runtimes |
 | `__webgpuAnimationFrames` | NSH's frame clock |
 | `mock.ts` (Jest) | `nsh test` runs the real module headless on the GPU |
-| Dawn blob cache, Vulkan pipeline cache, Hermes memory pressure, iOS background submit hold | none (Dawn, Hermes and RN lifecycle specific) |
+| Dawn blob cache, Vulkan pipeline cache, Hermes memory pressure, iOS background submit hold, `DawnEventPump` | none, but for the last, whose schedule `src/pump.rs` polls wgpu on (Dawn, Hermes and RN lifecycle specific) |
 
 ## NSH blockers found
 
 Listed with the evidence in `docs/architecture.md` "Blockers and limits in NSH"; in short: `nsh add --path` cannot read `version.workspace`; `#[module]` needs the literal
 `Result`; the web player's realm is an iframe (`parent.document`); no Java in an nshm (Android surface lifecycle by
-`AChoreographer`, no `HardwareBufferView`); GTK 4 widgets have no native surface (Linux reads frames back).
+`AChoreographer`); GTK 4 widgets have no native surface (Linux reads frames back).
 
 ## Known limitations
 
@@ -147,10 +149,10 @@ Found by the audit (`docs/audit/REPORT.md`) and left as they are, with the reaso
 
 | | Limitation | Why it stays |
 |---|---|---|
-| N2 | An error made off the JS thread (a blocking poll in `Wgpu.wait`) lands in the device's innermost open error scope at that moment, which may be a scope the JS thread pushed after the call that caused it. | The error scopes are kept per device (wgpu's are per thread), and wgpu reports such an error without saying which call made it. In practice the work that waits (`mapAsync`, `onSubmittedWorkDone`) reports its own errors on the JS thread first. |
+| N2 | An error made off the JS thread (a poll on the pump's thread) lands in the device's innermost open error scope at that moment, which may be a scope the JS thread pushed after the call that caused it. | The error scopes are kept per device (wgpu's are per thread), and wgpu reports such an error without saying which call made it. In practice the work that waits (`mapAsync`, `onSubmittedWorkDone`) reports its own errors on the JS thread first. |
 | N3 | The UI thread's attach (`surface_attached`) and the JS thread's first `getCurrentTexture()` may both configure the surface. | Each holds the context lock while it configures, so the two configurations are whole and the second wins with the same values; the cost is one redundant `configure`. |
 | N5 | On wasm, `requestAdapter`/`requestDevice` run their wgpu future through `pollster::block_on` in place, which would never finish on the browser's event loop. | No app calls them on wasm: on the web, nsh-webgpu uses the browser's own WebGPU from TSX (`tsx/surface/web.tsx`). |
 | N8 | Linux reads each presented frame back to the CPU on an OS thread of its own. | Linux shows offscreen frames in a `gtk::Picture` (GTK 4 gives a widget no native surface); a thread pool would save the threads. |
-| | `Wgpu.wait` gives up after 8 polls of an unfinished ticket; its ticket is dropped then (N7, fixed), and the `mapAsync` it served rejects with an `OperationError`. | |
+| | A `mapAsync` or `onSubmittedWorkDone` still unfinished 5 s after the GPU ran out of work rejects with an `OperationError`. | wgpu owes the callback and will not call it; a promise that never settles is worse. |
 | | The `RNWebGPU` and `__webgpuAnimationFrames` globals are not installed or declared. | Their functions are the package's exports and NSH's frame clock. |
 | | A destroyed device's wgpu handle stays (out of the registry, its GPU memory freed by `destroy()`) until its `GPUDevice` is collected. | Its objects (queues, buffers, encoders) find their device by id and must keep behaving as a lost device's objects do, without exceptions. |

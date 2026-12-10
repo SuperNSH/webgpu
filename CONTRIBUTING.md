@@ -46,7 +46,7 @@ Code, shaders or data copied or adapted from another project are listed in [NOTI
 
 ## Fidelity
 
-Match [react-native-webgpu at `06599f9`](https://github.com/wcandillon/react-native-webgpu/tree/06599f9): exported names, signatures, prop names, defaults and error behaviour. Where NSH or wgpu cannot do something, keep the name, throw or reject with `code: "ERR_WEBGPU_UNSUPPORTED"` and a message that says why, and add a row to your area's parity file. Never drop an export silently.
+Match [react-native-webgpu at `cd04f33`](https://github.com/wcandillon/react-native-webgpu/tree/cd04f33): exported names, signatures, prop names, defaults and error behaviour. Where NSH or wgpu cannot do something, keep the name, throw or reject with `code: "ERR_WEBGPU_UNSUPPORTED"` and a message that says why, and add a row to your area's parity file. Never drop an export silently.
 
 ## Docs
 

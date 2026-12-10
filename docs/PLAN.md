@@ -1,6 +1,6 @@
 # Plan
 
-Port `react-native-webgpu` ([`wcandillon/react-native-webgpu`](https://github.com/wcandillon/react-native-webgpu/tree/06599f9), commit 06599f9, 2026-11-22) to NSH as the nshm
+Port `react-native-webgpu` ([`wcandillon/react-native-webgpu`](https://github.com/wcandillon/react-native-webgpu/tree/cd04f33), v0.27.1, commit cd04f33, 2026-12-02; at 06599f9, v0.23.0, until 0.1.0) to NSH as the nshm
 `nsh-webgpu`.
 
 ## Architecture (target)
@@ -15,7 +15,7 @@ Port `react-native-webgpu` ([`wcandillon/react-native-webgpu`](https://github.co
 | `GPUOffscreenCanvas` | Same, texture-backed, with readback |
 | `requestAnimationFrame` / `cancelAnimationFrame` | Same names, driven by NSH's frame clock |
 | `createImageBitmap(ArrayBuffer)`, `copyExternalImageToTexture` | Same, decoding with the `image` crate |
-| `NativeBuffer`, `NativeBufferView`, `createVideoPlayer`, `importSharedTextureMemory`, `importSharedFence`, `importDevice`, `adoptTexture`, `drawElementImageToTexture`, Dawn toggles | Names kept; implemented where wgpu/NSH allow, else `ERR_WEBGPU_UNSUPPORTED` and a row in `docs/parity.md` |
+| `NativeBuffer`, `NativeBufferView`, `createTestVideoPlayer`, `importSharedTextureMemory`, `importSharedFence`, `importDevice`, `adoptTexture`, `drawElementImageToTexture`, Dawn toggles | Names kept; implemented where wgpu/NSH allow, else `ERR_WEBGPU_UNSUPPORTED` and a row in `docs/parity.md` |
 | Example app `apps/example/src/*` (Triangle, Cube, ComputeBoids, Particles, ShadowMapping, ...) | `examples/demo` NSH app with the portable demos |
 | Jest spec tests `src/__tests__/*.spec.ts` (headless, compare images) | `nsh test` + `cargo test` that render offscreen and compare pixels |
 

@@ -5,12 +5,12 @@ under its own licence, reproduced here as the licences require.
 
 ## react-native-webgpu (MIT)
 
-Source: https://github.com/wcandillon/react-native-webgpu, commit 06599f9.
+Source: https://github.com/wcandillon/react-native-webgpu, commit cd04f33 (v0.27.1).
 
 What derives from it: the TSX package's public API and the code ported from `packages/webgpu/src` (`tsx/Canvas.tsx`,
 `tsx/hooks.tsx`, `tsx/GPUDeviceProvider.tsx`, `tsx/Offscreen.ts`, `tsx/formats.ts`, `tsx/video.ts`,
-`tsx/NativeBufferView.tsx`, `tsx/importDevice.ts`, `tsx/animationFrame.ts`, `tsx/types.ts`, the doc comments
-and error messages copied from it), the parity tests that follow its tests, and the example gallery
+`tsx/NativeBufferView.tsx`, `tsx/surface/webBuffer.tsx`, `tsx/importDevice.ts`, `tsx/animationFrame.ts`, `tsx/types.ts`, the doc comments
+and error messages copied from it), the schedule of the poll pump (`src/pump.rs`, after its `cpp/rnwgpu/async/DawnEventPump`), the parity tests that follow its tests, and the example gallery
 (`examples/demo/`), ported from its `apps/example` (see `examples/demo/LICENSES.md`).
 
 `packages/webgpu/LICENSE`, verbatim:

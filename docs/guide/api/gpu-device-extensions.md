@@ -28,7 +28,7 @@ Sources: `ImageBitmap` and `ImageData` (`{ data, width, height }`), with `origin
 
 ## createImageBitmap
 
-`createImageBitmap(image, options?)` and `createImageBitmap(image, sx, sy, sw, sh, options?)`. Sources: an `ArrayBuffer` or view of PNG, JPEG or WebP bytes, `ImageData`, `ImageBitmap`, or a Blob-like object with `arrayBuffer()`. Options: `premultiplyAlpha`, the crop rectangle, `resizeWidth` / `resizeHeight` (bilinear; `resizeQuality: "pixelated"` is nearest), `imageOrientation: "flipY"`. `colorSpaceConversion` is ignored and EXIF orientation is not read. Bytes that do not decode reject with `InvalidStateError`; a look-alike buffer with `TypeError`. The [Platform guide](../getting-started/native-api.md#loading-images) has a sample.
+`createImageBitmap(image, options?)` and `createImageBitmap(image, sx, sy, sw, sh, options?)`. Sources: an `ArrayBuffer` or view of PNG, JPEG or WebP bytes, `ImageData`, `ImageBitmap`, or a Blob-like object with `arrayBuffer()`. Options: `premultiplyAlpha`, the crop rectangle, `resizeWidth` / `resizeHeight` (bilinear; `resizeQuality: "pixelated"` is nearest), `imageOrientation: "flipY"` or `"from-image"`, which applies a photo's EXIF orientation (the spec applies it by default too; here, as in the reference, the default does not). `colorSpaceConversion` is ignored. Bytes that do not decode reject with `InvalidStateError`; a look-alike buffer with `TypeError`. The [Platform guide](../getting-started/native-api.md#loading-images) has a sample.
 
 ## getPreferredHighBitDepthCanvasFormat
 

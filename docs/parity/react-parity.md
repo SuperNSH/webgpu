@@ -1,6 +1,6 @@
 # Parity: react-native-webgpu's React API and extensions (area react-parity)
 
-The exports of inventory table 1 that this area owns, against the reference (react-native-webgpu `06599f9`,
+The exports of inventory table 1 that this area owns, against the reference (react-native-webgpu `cd04f33`, v0.27.1,
 `packages/webgpu/src/{hooks.tsx,GPUDeviceProvider.tsx,Offscreen.ts,formats.ts,video.ts,importDevice.ts,NativeBufferView.tsx,NativeWebGPUModule.ts,types.ts}`).
 Files: `tsx/{hooks.tsx,GPUDeviceProvider.tsx,Offscreen.ts,formats.ts,video.ts,importDevice.ts,NativeBufferView.tsx,WebGPUModule.ts,types.ts}`.
 Tests: `examples/tsx-app/react-parity.test.tsx`, which opens `examples/tsx-app/react-parity.app.tsx`.
@@ -43,14 +43,16 @@ destructure because the children only mount once the device exists, as in the re
 | `installWebGPU` | implemented (orchestrator's `install.ts`) | |
 | `WebGPUModule` | implemented | mapping above |
 | `createTestVideoFrame(width, height)` | implemented, in memory | The reference export's signature. The reference's patterns byte for byte (bgra8: R = x·255/(w−1), G = y·255/(h−1), B = 220 if (x+y)&0x20 else 30, A = 255, BGRA order; nv12: BT.709 limited range, Y 63/173, CbCr 102,240 / 42,26, red left half, green right). The frame lives in memory, not an IOSurface: `handle` is `0n`, `acquireFenceFd` `null`. Extension: `plane(i)` gives the bytes (bgra8: plane 0; nv12: 0 = Y, 1 = CbCr), for `queue.writeTexture`. nv12 is what the reference's `RNWebGPU.createTestVideoFrame` global makes with a third argument; here it is the internal `testVideoFrame` (`tsx/video.ts`), not exported. Width/height outside 1..16384 or non-integer throw `RangeError`. |
-| `createVideoPlayer(source, options?)` | `ERR_WEBGPU_UNSUPPORTED` | needs a platform decoder (AVPlayer, MediaCodec) and zero-copy import of its frames; wgpu has no shared texture memory |
-| `createNativeBufferFromPointer(pointer)` | `ERR_WEBGPU_UNSUPPORTED` | wraps a CVPixelBufferRef / AHardwareBuffer*; wgpu cannot import it |
+| `createTestVideoPlayer(source, options?)` | `ERR_WEBGPU_UNSUPPORTED` | needs a platform decoder (AVPlayer, MediaCodec) and zero-copy import of its frames; wgpu has no shared texture memory |
+| `createNativeBufferFromPointer(pointer, options?)` | `ERR_WEBGPU_UNSUPPORTED` | wraps a CVPixelBufferRef / AHardwareBuffer*; wgpu cannot import it |
 | `createNativeBuffer(width, height, options?)` | `ERR_WEBGPU_UNSUPPORTED` | an IOSurface / AHardwareBuffer to render into needs shared texture memory, which wgpu lacks |
-| `NativeBufferView` | `ERR_WEBGPU_UNSUPPORTED` (thrown when rendered) | no NSH native view displays a platform buffer, and no buffers can be made (above). Its prop and ref types (`NativeBufferViewProps`, `NativeBufferViewRef` with `viewId` and `present(frame, done?)`, `NativeBufferResizeMode` incl. `topLeft`, `NativeBufferPixelSize`) match the reference. |
+| `purgeGpuResources()` | implemented | frees what finished work held; wgpu cannot trim its allocators |
+| `NativeBufferView` on the web | implemented | `tsx/surface/webBuffer.tsx`, `examples/tsx-app/native-buffer-web.test.tsx`; not run in a browser |
+| `NativeBufferView` elsewhere | `ERR_WEBGPU_UNSUPPORTED` (thrown when rendered) | no NSH native view displays a platform buffer, and no buffers can be made (above). Its prop and ref types (`NativeBufferViewProps`, `NativeBufferViewRef` with `viewId` and `present(frame, done?)`, `NativeBufferResizeMode` incl. `topLeft`, `NativeBufferPixelSize`) match the reference. |
 | `useNativeBufferSize` | implemented | pure logic, works with any producer of pixel sizes |
 | `importDevice(pointer)` | `ERR_WEBGPU_UNSUPPORTED` | wraps a Dawn `WGPUDevice*` (react-native-skia Graphite); wgpu objects are not Dawn's |
 | `adoptTexture(pointer)` | `ERR_WEBGPU_UNSUPPORTED` | adopts a Dawn `WGPUTexture*`; same reason |
-| Types (`types.ts`) | match the reference | `NativeCanvas` (with the no-op DOM stubs), `RNCanvasContext`, `CanvasRef`, `NativeBuffer` (`handle`, `acquireFenceFd`), `NativeBufferPixelFormat`, `NativeBufferColorSpace`, `GPUExtent2D`, `GPUNativeExternalTextureDescriptor`, `VideoPlayer`, `GPUCopyExternalNativeFrameSourceInfo`, `CreateVideoPlayerOptions`, `GPUDrawElementImageSourceView` (`React.Component` → `object`), `GPUDrawElementImageSource`, `GPUDrawElementImageDestination`, `GPUSharedTextureMemoryDescriptor`, `GPUSharedFenceType`, `GPUSharedFenceDescriptor`, `GPUSharedFenceExportInfo`, `GPUSharedFence`, `GPUSharedFenceState`, `GPUSharedTextureMemoryEndAccessState`, `GPUDawnTogglesDescriptor`, `GPUSharedTextureMemory`, `CreateNativeBufferOptions`. The stub's wrong shapes (`NativeBuffer.pointer`, `VideoPlayer.nextFrame/seek`, `CreateVideoPlayerOptions.source/loop`) were replaced. |
+| Types (`types.ts`) | match the reference | `NativeCanvas` (with the no-op DOM stubs), `RNCanvasContext`, `CanvasRef`, `NativeBuffer` (`handle`, `acquireFenceFd`), `NativeBufferPixelFormat`, `NativeBufferColorSpace`, `GPUExtent2D`, `GPUNativeExternalTextureDescriptor`, `VideoPlayer`, `GPUCopyExternalNativeFrameSourceInfo`, `CreateTestVideoPlayerOptions`, `CreateNativeBufferFromPointerOptions`, `GPUDrawElementImageSourceView` (`React.Component` → `object`), `GPUDrawElementImageSource`, `GPUDrawElementImageDestination`, `GPUSharedTextureMemoryDescriptor`, `GPUSharedFenceType`, `GPUSharedFenceDescriptor`, `GPUSharedFenceExportInfo`, `GPUSharedFence`, `GPUSharedFenceState`, `GPUSharedTextureMemoryEndAccessState`, `GPUDawnTogglesDescriptor`, `GPUSharedTextureMemory`, `CreateNativeBufferOptions`. The stub's wrong shapes (`NativeBuffer.pointer`, `VideoPlayer.nextFrame/seek`, `CreateVideoPlayerOptions.source/loop`) were replaced. |
 
 ## Evidence (macOS, Metal, nightly `nsh 0.6.0 (589a60f nightly 2026-11-23)`)
 

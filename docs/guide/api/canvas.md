@@ -12,10 +12,10 @@
 | `colorSpace` | `"srgb" \| "display-p3"` | `"srgb"` | The primaries of the canvas's values. Tags the layer on macOS and iOS; read at mount. Ignored on Android. |
 | `toneMapping` | `GPUCanvasToneMapping` | `{ mode: "standard" }` | For `rgba16float` canvases; read at mount. See [Canvas, HDR](../getting-started/canvas.md#hdr). |
 | `android` | `AndroidCanvasProps` | `{ backingView: "TextureView" }` | Android only, below. |
-| `transparent` | `boolean` | | react-native-wgpu's former prop. On Android it asks for a `TextureView`; elsewhere `alphaMode` decides. Not in the reference at `06599f9`. |
+| `transparent` | `boolean` | | react-native-wgpu's former prop. On Android it asks for a `TextureView`; elsewhere `alphaMode` decides. Not in the reference at `cd04f33`. |
 | any `ViewProps` | | | Applied to the outer `View` (`style`, `class`, `onLayout`, `testID`, ...). |
 
-Changing `colorSpace`, `toneMapping` or `android.backingView` on a mounted canvas has no effect, as in the reference, and warns in development builds (`appInfo().development`, the reference's `__DEV__`). On Android it also warns, as the reference does, for `HardwareBufferView` below Android 10 and for a `zOrderOnTop`/`zOrderMediaOverlay` change on a `SurfaceView` below Android 11. Remount the canvas with a new `key` instead.
+Changing `colorSpace`, `toneMapping` or `android.backingView` on a mounted canvas has no effect, as in the reference, and warns in development builds (`appInfo().development`, the reference's `__DEV__`). On Android it also warns, as the reference does, for a `zOrderOnTop`/`zOrderMediaOverlay` change on a `SurfaceView` below Android 11. Remount the canvas with a new `key` instead.
 
 ## CanvasRef
 
@@ -45,13 +45,11 @@ All tested headless in `examples/tsx-app/surfaces-apple.test.tsx`; the swap chai
 ```ts
 type AndroidCanvasProps =
   | { backingView?: "TextureView"; opaque?: boolean } // opaque defaults to false
-  | { backingView: "SurfaceView"; opaque?: boolean; zOrderOnTop?: boolean; zOrderMediaOverlay?: boolean } // opaque defaults to true
-  | { backingView: "HardwareBufferView" };
+  | { backingView: "SurfaceView"; opaque?: boolean; zOrderOnTop?: boolean; zOrderMediaOverlay?: boolean }; // opaque defaults to true
 ```
 
 - `TextureView` (default): composited like any view, transparent unless `opaque: true`.
 - `SurfaceView`: its own compositor layer. `zOrderOnTop` puts it above every view of the window, `zOrderMediaOverlay` above other `SurfaceView`s. Opacity and z-order apply live.
-- `HardwareBufferView`: falls back to a `TextureView`, with a warning. The reference draws each frame's `AHardwareBuffer` through a Java `HardwareRenderer`; an nshm ships no Java.
 
 Both `TextureView` and `SurfaceView` were seen on screen on an emulator with the merged code (`docs/evidence/integration/android-canvas-native.png`), and `<Canvas>` itself in `examples/canvas-apple` (`docs/evidence/fixes/android-canvas-apple.png`). The view follows its surface on the UI thread's `AChoreographer` each vsync rather than a `SurfaceHolder.Callback` (no Java), so a surface the system destroys is detached at the next vsync.
 

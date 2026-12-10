@@ -18,6 +18,7 @@ src/error.rs                       exceptions (NativeError) and GPU errors (Erro
 src/convert.rs                     descriptor parsing, shared dictionaries (Extent3D, Origin3D, Color, texel copies)
 src/bytes.rs                       Bytes: ArrayBuffer / ArrayBufferView in
 src/pending.rs                     tickets for awaited work (mapAsync, onSubmittedWorkDone)
+src/pump.rs                        the thread that polls wgpu for finished work
 src/instance.rs                    the process's wgpu::Instance
 src/api/<interface>.rs             one #[module] per spec interface (WgpuBuffer, WgpuTexture, ...)
 src/surface/                       the canvas: views.rs (contract), <platform>.rs, entries.rs
@@ -80,9 +81,11 @@ Rust module's specifier (same file: "is its Rust module's specifier too"). Hence
    `OperationError`. Cost: one copy each way of the mapped range.
 7. **Async.** `requestAdapter` / `requestDevice` are `async fn`s (NSH runs them as core tasks; wgpu's futures run on
    `blocking` threads). Work that must start in order with the JS calls (`mapAsync`, `onSubmittedWorkDone`) is split:
-   a sync call starts it on the JS thread and returns a ticket (`src/pending.rs`); `await Wgpu.wait(ticket)` polls
-   the device on a blocking thread until wgpu's callback fills the ticket. `mapAsync` and `onSubmittedWorkDone`
-   first `queue.submit([])`, because wgpu holds `writeBuffer` data until the next submit while WebGPU's queue
+   a sync call starts it on the JS thread and returns a ticket (`src/pending.rs`); `await Wgpu.wait(ticket)` has
+   the pump (`src/pump.rs`) poll the device until wgpu's callback fills the ticket. The pump is one
+   thread that polls and never waits in wgpu: a waiting `Device::poll` holds the fence lock a submit needs, so the JS
+   thread's next submit stood still until the GPU was done. It also polls a few times after the last submit, to free
+   what finished work held. `mapAsync` and `onSubmittedWorkDone` first `queue.submit([])`, because wgpu holds `writeBuffer` data until the next submit while WebGPU's queue
    timeline orders it before the map.
 8. **GPU errors** never panic. Each device installs wgpu's `on_uncaptured_error`, which hands every error to the
    device's `ErrorSink` (`src/error.rs`). The sink keeps the spec's error-scope stack itself (per device; wgpu's own
@@ -220,8 +223,7 @@ else GL (emulators), unless `WGPU_BACKEND` is set (`android_backends`, tested on
   element, so the `<canvas>` is looked for again every 16 ms (up to a second). NSH shows no registered native
   component on the web, hence the `<canvas>` inside a plain view. (surfaces-other)
 - **An nshm ships no Java**: Android's canvas cannot implement `SurfaceHolder.Callback` or the reference's
-  `HardwareRenderer` path, so the surface lifecycle is polled on `AChoreographer` each vsync and `HardwareBufferView`
-  falls back to a `TextureView`. (surfaces-other)
+  `HardwareRenderer` path, so the surface lifecycle is polled on `AChoreographer` each vsync. (surfaces-other)
 - **GTK 4 widgets have no native window or `wl_surface`**: Linux shows offscreen frames read back each `present()`
   (one GPU→CPU→GPU copy a frame; wgpu 29 cannot export a texture as dmabuf). (surfaces-other)
 - **Windows without DX12**: the canvas is a child `HWND`, opaque and above whatever NSH draws over it (airspace).

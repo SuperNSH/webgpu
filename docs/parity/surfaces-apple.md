@@ -1,7 +1,7 @@
 # Parity: surfaces-apple
 
 `<Canvas>`, `GPUCanvasContext`, `requestAnimationFrame` / `cancelAnimationFrame` and the `webgpu.canvas` native view
-on macOS and iOS, against react-native-webgpu at 06599f9 (`src/Canvas.tsx`, `src/animationFrame.ts`,
+on macOS and iOS, against react-native-webgpu at cd04f33 (`src/Canvas.tsx`, `src/animationFrame.ts`,
 `cpp/rnwgpu/api/GPUCanvasContext.cpp`, `cpp/rnwgpu/SurfaceRegistry.h`, `apple/MetalView.mm`).
 
 ## How a canvas reaches wgpu
@@ -33,7 +33,7 @@ on macOS and iOS, against react-native-webgpu at 06599f9 (`src/Canvas.tsx`, `src
 | `CanvasProps.colorSpace`, `toneMapping` | implemented (Apple) | Read when the canvas mounts and tagged on the layer on the main thread; a later change warns and is ignored, as the reference. `configure()` warns once when it asks for another colorspace. |
 | `CanvasProps.toneMapping` with `rgba16float` and `"standard"` | differs | wgpu's Metal `configure` sets `wantsExtendedDynamicRangeContent` from the format (`rgba16float` → on), overriding the layer tag: values above 1.0 are not clipped. |
 | `CanvasProps.android` | passed through | Resolved as the reference (`androidBackingView`, `androidOpaque`, z-order) and sent to the native view; Android's view is surfaces-other's. Ignored on Apple. |
-| `CanvasProps.transparent` | kept, no effect on Apple | react-native-wgpu's former prop; on Android it asks for a `TextureView`. Not in the reference at 06599f9. |
+| `CanvasProps.transparent` | kept, no effect on Apple | react-native-wgpu's former prop; on Android it asks for a `TextureView`. Not in the reference at cd04f33. |
 | `CanvasProps.ref` | implemented | A callback (react-parity's `useCanvasRef` is a callback with `.current`) or an object with `current`. |
 | `CanvasRef.getContext("webgpu")` | implemented | A new context object per call, sharing the canvas's swap chain; the canvas is the view's layout size in points (from `onLayout`, else the native view's), as the reference's `measureLayout`. Another name throws `[WebGPU] Unsupported context: …`. The reference's "Cannot get context before mount" cannot happen: the ref is set when the element exists. |
 | `CanvasRef.getNativeSurface()` | implemented | `{ surface: BigInt(CAMetalLayer *), width, height, clientWidth, clientHeight }` in points, plus the no-op DOM methods; `0n` and zeros before the view attached. |

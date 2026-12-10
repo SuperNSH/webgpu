@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Goal: a 1:1 Native Shell (NSH) port of [react-native-webgpu](https://github.com/wcandillon/react-native-webgpu), at
-commit [`06599f9`](https://github.com/wcandillon/react-native-webgpu/tree/06599f9) (package in `packages/webgpu`,
+commit [`cd04f33`](https://github.com/wcandillon/react-native-webgpu/tree/cd04f33) (package in `packages/webgpu`,
 example app in `apps/example`). This repository is `github.com/SuperNSH/webgpu`. The plan, API inventory and phase
 log are in [docs/PLAN.md](docs/PLAN.md); the area owners are in its "Ownership" section.
 

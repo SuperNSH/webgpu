@@ -2,7 +2,7 @@
 
 `GPUCommandEncoder`, `GPUCommandBuffer`, `GPURenderPassEncoder`, `GPUComputePassEncoder`, `GPURenderBundleEncoder`,
 `GPURenderBundle`, `GPUQueue`, `GPUExternalTexture`, `createImageBitmap` / `ImageBitmap`, against
-react-native-webgpu 06599f9 on wgpu 29.0.4. Verified on macOS 27.2, Apple Silicon, Metal only (evidence:
+react-native-webgpu cd04f33 on wgpu 29.0.4. Verified on macOS 27.2, Apple Silicon, Metal only (evidence:
 `docs/evidence/commands/`). Built on master `fdcde29` (areas (a) and (e) merged).
 
 > Area notes from phase 2. The status of every export is in [docs/parity.md](../parity.md), which is current;
@@ -75,9 +75,9 @@ resource for `'a`; the JS API hands out pass objects the program calls whenever 
 | `importExternalTexture` / `copyExternalImageToTexture` with a `NativeBuffer` (CVPixelBuffer, AHardwareBuffer) | `ERR_WEBGPU_UNSUPPORTED` | platform frame import is area (e)'s; wgpu needs HAL interop for zero-copy |
 | `GPUQueue.drawElementImageToTexture` | not in this area | needs an NSH view-to-pixels hook (area (e) / platform) |
 | `createImageBitmap` `colorSpaceConversion` | accepted, ignored | no ICC handling: the bytes as encoded (the reference's native path is inconsistent here too) |
-| `createImageBitmap` `imageOrientation: "from-image"` | as `"none"` | EXIF orientation is not read |
+| `createImageBitmap` `imageOrientation: "from-image"` | done | applies the EXIF orientation (`tests/commands/image_bitmap.rs`); the default does not, as the reference |
 | `GPURenderBundleEncoder` debug groups / markers | accepted, not recorded | wgpu's `RenderBundleEncoder` has none |
-| A `null` hole in a pipeline's `vertex.buffers` before a used slot (NullSlots.spec "keeps the index of a vertex buffer after a null one") | wrong slot | wgpu-core 29 drops attribute-less vertex layouts from the HAL pipeline without renumbering later slots (`device/resource.rs`: `if vb_state.attributes.is_empty() { continue; }`), so slot 1's attributes read slot 0's buffer. Seen on Metal with a probe draw while writing the tests; the shipped test covers the null binding itself. Phase 3: standalone repro and issue draft in `docs/upstream/wgpu-null-vertex-slot/`; fixed upstream in wgpu 30 (#9351), so the draft asks for a 29.x backport at most |
+| A `null` hole in a pipeline's `vertex.buffers` before a used slot (NullSlots.spec "keeps the index of a vertex buffer after a null one") | done | worked around (`VertexSlots`, `src/api/render_pipeline.rs`): wgpu-core 29 drops attribute-less vertex layouts from the HAL pipeline without renumbering later slots (`device/resource.rs`: `if vb_state.attributes.is_empty() { continue; }`), so slot 1's attributes would read slot 0's buffer; such a layout is left out and the slots renumbered at each draw's bindings. Phase 3: standalone repro and issue draft in `docs/upstream/wgpu-null-vertex-slot/`; fixed upstream in wgpu 30 (#9351), so the draft asks for a 29.x backport at most |
 | Pass validation timing | at `finish()` | the spec reports pass errors at `finish()` too; nsh-webgpu's own checks of an ended pass/encoder report at the call, as the spec says |
 
 ## Tests (ported from `packages/webgpu/src/__tests__`)
@@ -100,7 +100,10 @@ Snapshots in `examples/tsx-app/snapshots/commands/` (copied from the reference),
 | `ImageBitmapOptions.spec.ts` | `tests/commands/image_bitmap.rs` | against the reference clients' snapshots (implemented, not ignored); `colorSpaceConversion: "none"`; the P3 `"default"` case is browser-only |
 | `ImageBitmapOrigin.spec.ts` | `tests/commands/image_bitmap.rs`, `commands.test.tsx` | 5 origin cases, out-of-bounds rejects |
 | `ExternalTexture.spec.ts` | `tests/commands/external.rs` | Simple (1) `f.png`, Simple (2) and flipY false `f2.png`; the NativeBuffer case is area (e)'s |
-| `NullSlots.spec.ts` (vertex buffer) | `tests/commands/draws.rs` | the null binding; the pipeline-hole case is the wgpu bug above |
+| `NullSlots.spec.ts` (vertex buffer) | `tests/commands/draws.rs` | the null binding and the pipeline hole |
+| `AsyncCompletion.spec.ts` | `tests/commands/queue.rs`, `examples/tsx-app/commands.test.tsx` | submits and earlier maps beside pending work, many promises at once |
+| `MappedRange.spec.ts` | `examples/tsx-app/resources.test.tsx` | here `unmap()` detaches a range, as the spec |
+| `PurgeGpuResources.spec.ts` | `tests/commands/queue.rs`, `examples/tsx-app/react-parity.test.tsx` | |
 | `EnforceRange.spec.ts` ("GPUSize64 as a direct argument") | `tests/commands/encoder.rs`, `commands.test.tsx` | |
 | `demos/RenderBundles.spec.ts` (asteroid) | not ported | needs meshes, textures and `wgpu-matrix`; bundles are covered by `tests/commands/bundles.rs` (triangle and indexed grid through bundles against the same snapshots) |
 | `demos/OcclusionQuery.spec.ts`, `Blur`, `ABuffer`, `Cube`, `FractalCube` | not ported | whole demo scenes (uniforms, matrices); their commands are covered above |
