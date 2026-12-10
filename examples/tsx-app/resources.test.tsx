@@ -204,6 +204,43 @@ describe("GPUBuffer mapping", () => {
     expect(b.mapState).toBe("unmapped");
   });
 
+  test("a view of a range is cut off from the buffer by unmap()", async () => {
+    const d = await device();
+    const contents = async (b: GPUBuffer) => {
+      const target = d.createBuffer({ size: b.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const encoder = d.createCommandEncoder();
+      encoder.copyBufferToBuffer(b, 0, target, 0, b.size);
+      d.queue.submit([encoder.finish()]);
+      await target.mapAsync(GPUMapMode.READ);
+      return Array.from(new Uint32Array(target.getMappedRange()));
+    };
+    for (const usage of [GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, GPUBufferUsage.COPY_SRC]) {
+      const written = d.createBuffer({ size: 16, usage, mappedAtCreation: true });
+      const view = new Uint32Array(written.getMappedRange());
+      view.set([1, 2, 3, 4]);
+      written.unmap();
+      view[0] = 99;
+      expect(await contents(written)).toEqual([1, 2, 3, 4]);
+      if ((usage & GPUBufferUsage.MAP_WRITE) === 0) continue;
+      await written.mapAsync(GPUMapMode.WRITE);
+      const again = new Uint32Array(written.getMappedRange());
+      expect(Array.from(again)).toEqual([1, 2, 3, 4]);
+      again[2] = 7;
+      written.unmap();
+      expect(await contents(written)).toEqual([1, 2, 7, 4]);
+    }
+
+    const read = d.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(read, 0, new Uint32Array([1, 2, 3, 4]));
+    await read.mapAsync(GPUMapMode.READ);
+    const seen = new Uint32Array(read.getMappedRange());
+    seen[0] = 99;
+    read.unmap();
+    expect(seen.length).toBe(0);
+    await read.mapAsync(GPUMapMode.READ);
+    expect(Array.from(new Uint32Array(read.getMappedRange()))).toEqual([1, 2, 3, 4]);
+  });
+
   test("destroy() while mapped or mapping", async () => {
     const d = await device();
     const mapped = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true });
