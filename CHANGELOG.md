@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-11
 
 Follows react-native-webgpu to v0.27.1 (`cd04f33`).
 
