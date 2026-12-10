@@ -222,6 +222,19 @@ impl Busy {
         }
         iterations
     }
+
+    // why: Mesa's software Vulkan, with nothing polling it, blocks a later submit until a compute pass is done.
+    fn driver_waits_in_submit(&self, iterations: u32) -> bool {
+        let (_, queue) = buffer::wgpu_device(self.device).unwrap();
+        let commands = self.commands(iterations);
+        WgpuQueue::submit(self.device, vec![commands]).unwrap();
+        let start = Instant::now();
+        queue.submit([]);
+        queue.submit([]);
+        let waited = start.elapsed();
+        wait(WgpuQueue::on_submitted_work_done(self.device).unwrap()).unwrap();
+        waited > Duration::from_millis(50)
+    }
 }
 
 #[test]
@@ -229,6 +242,10 @@ fn awaited_gpu_work_holds_up_no_submit_and_no_earlier_map() {
     let device = device();
     let busy = Busy::new(device);
     let iterations = busy.iterations_for(Duration::from_millis(200));
+    if busy.driver_waits_in_submit(iterations) {
+        println!("skipped: this driver's own submit waits for the GPU");
+        return;
+    }
     let source = buffer_with(device, usage::COPY_SRC, &[7; 16]);
     let target = || {
         WgpuBuffer::create(
@@ -259,39 +276,9 @@ fn awaited_gpu_work_holds_up_no_submit_and_no_earlier_map() {
     let before = Instant::now();
     WgpuQueue::submit(device, vec![copy_late]).unwrap();
     let submit = before.elapsed();
-    let mapping = WgpuBuffer::map_async(early, 1, None, None).unwrap();
-    let asked = start.elapsed();
-    wait(mapping).unwrap();
+    wait(WgpuBuffer::map_async(early, 1, None, None).unwrap()).unwrap();
     let mapped = start.elapsed();
     let busy = waiting.join().unwrap();
-
-    let (raw, queue) = buffer::wgpu_device(device).unwrap();
-    let (early, late) = (target(), target());
-    let (copy_early, copy_late) = (copy_to(early), copy_to(late));
-    let long = Busy::new(device).commands(iterations);
-    let begin = Instant::now();
-    let when: Arc<std::sync::Mutex<Vec<(u32, Duration)>>> = Arc::default();
-    let note = |n: u32| {
-        let when = Arc::clone(&when);
-        queue.on_submitted_work_done(move || when.lock().unwrap().push((n, begin.elapsed())));
-    };
-    WgpuQueue::submit(device, vec![copy_early]).unwrap();
-    note(1);
-    WgpuQueue::submit(device, vec![long]).unwrap();
-    note(2);
-    let mut slowest = Duration::ZERO;
-    while when.lock().unwrap().len() < 2 {
-        let before = Instant::now();
-        raw.poll(wgpu::PollType::Poll).unwrap();
-        slowest = slowest.max(before.elapsed());
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let before = Instant::now();
-    WgpuQueue::submit(device, vec![copy_late]).unwrap();
-    println!(
-        "asked {asked:?}, raw {when:?}, slowest poll {slowest:?}, submit {:?}",
-        before.elapsed()
-    );
 
     println!("busy {busy:?}, submit {submit:?}, the earlier copy mapped after {mapped:?}");
     assert!(busy > Duration::from_millis(50), "{busy:?}");
