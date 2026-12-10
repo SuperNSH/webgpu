@@ -1,13 +1,6 @@
 # Changelog
 
-## [Unreleased]
-
-- Publish `nsh-webgpu` to crates.io: the Changelog Release and Publish workflows, and CI packages the crate.
-- Move the examples to the standard `examples/demo` and `examples/tsx-app`, with the standard app ids and `capabilities`.
-- Require NSH 0.9.0 for the crate, the examples' native hosts and CI, and adopt the standard CI jobs: format, rust,
-  package, cross-check, typescript, demo, the `latest` release and Pages.
-
-## 0.1.0 (unreleased)
+## [0.1.0] - 2026-12-10
 
 The first version: react-native-webgpu (`06599f9`) ported to NSH on wgpu 29, for NSH 0.7.
 
@@ -77,3 +70,11 @@ The first version: react-native-webgpu (`06599f9`) ported to NSH on wgpu 29, for
 - Unmounting `<Canvas>` no longer unconfigures its context: it renders offscreen, as the reference's.
 - `createRenderPipelineAsync` / `createComputePipelineAsync` compile off the JS thread.
 - `createImageBitmap` is declared in the package's types.
+
+### Since
+
+- Publish `nsh-webgpu` to crates.io: the Changelog Release and Publish workflows, and CI packages the crate.
+- Move the examples to the standard `examples/demo` and `examples/tsx-app`, with the standard app ids and `capabilities`.
+- Require NSH 0.9.0 for the crate, the examples' native hosts and CI, and adopt the standard CI jobs: format, rust,
+  package, cross-check, typescript, demo, the `latest` release and Pages.
+- CI run [48477745702](https://github.com/SuperNSH/webgpu/actions/runs/48477745702) passed every Linux, Windows, Android and web job, including packaging the crate.
