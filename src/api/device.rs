@@ -82,6 +82,13 @@ impl DeviceEntry {
         registry::get::<DeviceEntry>(id).or_else(|e| retired().get(&id).cloned().ok_or(e))
     }
 
+    pub(crate) fn every_device() -> Vec<wgpu::Device> {
+        let mut devices: Vec<wgpu::Device> = retired().values().map(|d| d.device.clone()).collect();
+        let live = registry::find::<DeviceEntry, _>(|d| Some(d.device.clone()));
+        devices.extend(live.into_iter().map(|(_, device)| device));
+        devices
+    }
+
     pub(crate) fn report(&self, kind: GpuErrorKind, message: impl Into<String>) {
         self.errors.report(GpuError {
             kind,

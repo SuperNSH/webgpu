@@ -1,7 +1,25 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
 use nsh_webgpu::{
     api::{
-        buffer::WgpuBuffer, command_encoder::WgpuCommandEncoder, device::WgpuDevice,
-        queue::WgpuQueue, texture::WgpuTexture,
+        bind_group::WgpuBindGroup,
+        buffer::{self, WgpuBuffer},
+        command_encoder::WgpuCommandEncoder,
+        compute_pass_encoder::WgpuComputePassEncoder as ComputePass,
+        compute_pipeline::WgpuComputePipeline,
+        device::WgpuDevice,
+        gpu::Wgpu,
+        queue::WgpuQueue,
+        render_pass_encoder::WgpuRenderPassEncoder,
+        shader_module::WgpuShaderModule,
+        texture::WgpuTexture,
+        texture_view::WgpuTextureView,
     },
     bytes::Bytes,
 };
@@ -128,4 +146,177 @@ fn on_submitted_work_done_settles_after_the_work() {
     let ticket = WgpuQueue::on_submitted_work_done(device).unwrap();
     wait(ticket).unwrap();
     assert_eq!(read_back(device, buffer, 8), u32s(&[5, 6]));
+}
+
+const BUSY_WGSL: &str = "override iterations: u32;
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  var x = data[id.x] + id.x;
+  for (var k = 0u; k < iterations; k++) {
+    x = x * 1664525u + 1013904223u;
+    x = x ^ (x >> 13u);
+  }
+  data[id.x] = x;
+}";
+
+struct Busy {
+    device: u32,
+    module: u32,
+    data: u32,
+}
+
+impl Busy {
+    const WORDS: u32 = 1 << 16;
+
+    fn new(device: u32) -> Self {
+        Self {
+            device,
+            module: WgpuShaderModule::create(device, json!({ "code": BUSY_WGSL })).unwrap(),
+            data: WgpuBuffer::create(
+                device,
+                json!({ "size": Self::WORDS * 4, "usage": usage::STORAGE }),
+            )
+            .unwrap(),
+        }
+    }
+
+    fn commands(&self, iterations: u32) -> u32 {
+        let pipeline = WgpuComputePipeline::create(
+            self.device,
+            json!({ "layout": "auto", "compute": {
+                "module": self.module,
+                "constants": { "iterations": iterations },
+            } }),
+        )
+        .unwrap();
+        let layout = WgpuComputePipeline::get_bind_group_layout(pipeline, 0).unwrap();
+        let group = WgpuBindGroup::create(
+            self.device,
+            json!({ "layout": layout, "entries": [
+                { "binding": 0, "resource": { "buffer": self.data } },
+            ] }),
+        )
+        .unwrap();
+        let encoder = WgpuCommandEncoder::create(self.device, json!(null)).unwrap();
+        let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
+        ComputePass::set_pipeline(pass, pipeline).unwrap();
+        ComputePass::set_bind_group(pass, 0, Some(group), vec![]).unwrap();
+        ComputePass::dispatch_workgroups(pass, Self::WORDS / 64, None, None).unwrap();
+        ComputePass::end(pass).unwrap();
+        WgpuCommandEncoder::finish(encoder, json!(null)).unwrap()
+    }
+
+    fn iterations_for(&self, busy: Duration) -> u32 {
+        let takes = |iterations| {
+            let commands = self.commands(iterations);
+            let start = Instant::now();
+            WgpuQueue::submit(self.device, vec![commands]).unwrap();
+            wait(WgpuQueue::on_submitted_work_done(self.device).unwrap()).unwrap();
+            start.elapsed()
+        };
+        let mut iterations = 64;
+        // Twice, as the first run of a pipeline may include the driver's compilation.
+        while iterations < 1 << 22 && (takes(iterations) < busy || takes(iterations) < busy) {
+            iterations *= 2;
+        }
+        iterations
+    }
+}
+
+#[test]
+fn awaited_gpu_work_holds_up_no_submit_and_no_earlier_map() {
+    let device = device();
+    let busy = Busy::new(device);
+    let iterations = busy.iterations_for(Duration::from_millis(200));
+    let source = buffer_with(device, usage::COPY_SRC, &[7; 16]);
+    let target = || {
+        WgpuBuffer::create(
+            device,
+            json!({ "size": 16, "usage": usage::COPY_DST | usage::MAP_READ }),
+        )
+        .unwrap()
+    };
+    let copy_to = |target| {
+        let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
+        WgpuCommandEncoder::copy_buffer_to_buffer(encoder, source, 0.0, target, 0.0, Some(16.0))
+            .unwrap();
+        WgpuCommandEncoder::finish(encoder, json!(null)).unwrap()
+    };
+    let (early, late) = (target(), target());
+    let (copy_early, copy_late) = (copy_to(early), copy_to(late));
+    let long = busy.commands(iterations);
+
+    WgpuQueue::submit(device, vec![copy_early]).unwrap();
+    let start = Instant::now();
+    WgpuQueue::submit(device, vec![long]).unwrap();
+    let done = WgpuQueue::on_submitted_work_done(device).unwrap();
+    let waiting = std::thread::spawn(move || {
+        runtime().block_on(Wgpu::wait(done)).unwrap();
+        start.elapsed()
+    });
+    std::thread::sleep(Duration::from_millis(10));
+    let before = Instant::now();
+    WgpuQueue::submit(device, vec![copy_late]).unwrap();
+    let submit = before.elapsed();
+    wait(WgpuBuffer::map_async(early, 1, None, None).unwrap()).unwrap();
+    let mapped = start.elapsed();
+    let busy = waiting.join().unwrap();
+
+    println!("busy {busy:?}, submit {submit:?}, the earlier copy mapped after {mapped:?}");
+    assert!(busy > Duration::from_millis(50), "{busy:?}");
+    assert!(submit < busy / 4, "{submit:?} of {busy:?}");
+    assert!(mapped < busy, "{mapped:?} of {busy:?}");
+    assert_eq!(
+        WgpuBuffer::get_mapped_range(early, None, None).unwrap(),
+        [7; 16]
+    );
+    assert_eq!(read_buffer(late), [7; 16]);
+}
+
+#[test]
+fn work_nobody_awaits_is_learned_of_without_another_call() {
+    let device = device();
+    let (_, queue) = buffer::wgpu_device(device).unwrap();
+    let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
+    let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
+    WgpuQueue::submit(device, vec![commands]).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let set = Arc::clone(&done);
+    queue.on_submitted_work_done(move || set.store(true, Ordering::Release));
+    let start = Instant::now();
+    while !done.load(Ordering::Acquire) {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn purging_keeps_what_is_alive() {
+    let device = device();
+    let alive = buffer_with(device, usage::COPY_SRC, &[9; 16]);
+    for _ in 0..20 {
+        let texture = WgpuTexture::create(
+            device,
+            json!({ "size": [256, 256], "format": "rgba8unorm", "usage": usage::T_RENDER_ATTACHMENT }),
+        )
+        .unwrap();
+        let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
+        let view = WgpuTextureView::create(texture, json!(null)).unwrap();
+        let pass = WgpuCommandEncoder::begin_render_pass(
+            encoder,
+            json!({ "colorAttachments": [
+                { "view": view, "clearValue": [1, 0, 0, 1], "loadOp": "clear", "storeOp": "store" },
+            ] }),
+        )
+        .unwrap();
+        WgpuRenderPassEncoder::end(pass).unwrap();
+        let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
+        WgpuQueue::submit(device, vec![commands]).unwrap();
+        WgpuTexture::destroy(texture).unwrap();
+        Wgpu::purge_gpu_resources();
+    }
+    assert_eq!(read_back(device, alive, 16), [9; 16]);
+    WgpuDevice::destroy(device).unwrap();
+    Wgpu::purge_gpu_resources();
 }

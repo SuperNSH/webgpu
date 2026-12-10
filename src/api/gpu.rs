@@ -2,11 +2,11 @@ use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
 use crate::{
-    api::adapter::AdapterEntry,
+    api::{adapter::AdapterEntry, device::DeviceEntry},
     convert::parse,
     error::{NativeError, guard},
     instance::{RequestAdapter, instance, request_adapter},
-    pending,
+    pending, pump,
     registry::{self, Id},
 };
 
@@ -67,24 +67,13 @@ impl Wgpu {
     }
 
     pub async fn wait(ticket: u32) -> Result<(), String> {
-        for _ in 0..8 {
-            let device = match pending::check(ticket)? {
-                Ok(outcome) => return outcome.map_err(String::from),
-                Err(device) => device,
-            };
-            let polled =
-                match blocking(move || device.poll(wgpu::PollType::wait_indefinitely())).await {
-                    Ok(polled) => polled.map(drop).map_err(|e| e.to_string()),
-                    #[allow(unreachable_code, unused_variables)]
-                    Err(e) => Err(e.to_string()),
-                };
-            if let Err(e) = polled {
-                pending::forget(ticket);
-                return Err(NativeError::operation(format!("poll: {e}")).into());
-            }
+        pending::wait(ticket).await.map_err(String::from)
+    }
+
+    pub fn purge_gpu_resources() {
+        for device in DeviceEntry::every_device() {
+            pump::purge(&device);
         }
-        pending::forget(ticket);
-        Err(NativeError::operation("the GPU did not finish the work").into())
     }
 
     pub fn release(id: u32) -> Result<(), String> {

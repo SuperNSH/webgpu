@@ -81,15 +81,19 @@ impl From<NativeError> for String {
 pub type NativeResult<T> = Result<T, String>;
 
 pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, NativeError>) -> NativeResult<T> {
+    caught(f).map_err(String::from)
+}
+
+pub(crate) fn caught<T>(f: impl FnOnce() -> Result<T, NativeError>) -> Result<T, NativeError> {
     match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(result) => result.map_err(String::from),
+        Ok(result) => result,
         Err(panic) => {
             let message = panic
                 .downcast_ref::<String>()
                 .map(String::as_str)
                 .or_else(|| panic.downcast_ref::<&str>().copied())
                 .unwrap_or("a panic in wgpu");
-            Err(NativeError::operation(format!("wgpu: {message}")).into())
+            Err(NativeError::operation(format!("wgpu: {message}")))
         }
     }
 }

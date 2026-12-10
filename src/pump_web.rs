@@ -1,0 +1,9 @@
+use crate::pending::Slot;
+
+// The browser completes GPU work on its own event loop, and wasm has no thread to poll on.
+
+pub(crate) fn watch(_device: &wgpu::Device, _slot: &Slot) {}
+
+pub(crate) fn submitted(_device: &wgpu::Device) {}
+
+pub(crate) fn purge(_device: &wgpu::Device) {}

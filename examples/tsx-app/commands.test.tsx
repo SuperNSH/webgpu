@@ -364,3 +364,25 @@ describe("GPUExternalTexture", () => {
     );
   });
 });
+
+test("hundreds of maps and onSubmittedWorkDone() in flight at once all settle", async () => {
+  const d = await device();
+  const source = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  d.queue.writeBuffer(source, 0, new Uint32Array([1, 2, 3, 4]));
+  const values: Promise<number>[] = [];
+  for (let i = 0; i < 200; i++) {
+    const target = d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const encoder = d.createCommandEncoder();
+    encoder.copyBufferToBuffer(source, 0, target, 0, 16);
+    d.queue.submit([encoder.finish()]);
+    values.push(
+      target.mapAsync(GPUMapMode.READ).then(() => {
+        const value = new Uint32Array(target.getMappedRange())[3];
+        target.destroy();
+        return value;
+      }),
+    );
+    values.push(d.queue.onSubmittedWorkDone().then(() => 4));
+  }
+  expect((await Promise.all(values)).filter((value) => value === 4).length).toBe(400);
+});

@@ -1,14 +1,23 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    future::poll_fn,
+    sync::{Arc, Mutex, MutexGuard},
+    task::{Poll, Waker},
 };
 
 use crate::{
     error::NativeError,
+    pump,
     registry::{Id, next_id},
 };
 
-pub(crate) type Slot = Arc<Mutex<Option<Result<(), NativeError>>>>;
+#[derive(Debug, Default)]
+pub(crate) struct Pending {
+    outcome: Option<Result<(), NativeError>>,
+    waker: Option<Waker>,
+}
+
+pub(crate) type Slot = Arc<Mutex<Pending>>;
 
 struct Ticket {
     device: wgpu::Device,
@@ -17,8 +26,12 @@ struct Ticket {
 
 static TICKETS: Mutex<BTreeMap<Id, Ticket>> = Mutex::new(BTreeMap::new());
 
-fn tickets() -> std::sync::MutexGuard<'static, BTreeMap<Id, Ticket>> {
+fn tickets() -> MutexGuard<'static, BTreeMap<Id, Ticket>> {
     TICKETS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock(slot: &Slot) -> MutexGuard<'_, Pending> {
+    slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(crate) fn start(device: &wgpu::Device) -> (Id, Slot) {
@@ -41,24 +54,43 @@ pub(crate) fn settled(device: &wgpu::Device, outcome: Result<(), NativeError>) -
 }
 
 pub(crate) fn fill(slot: &Slot, outcome: Result<(), NativeError>) {
-    slot.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert(outcome);
+    let waker = {
+        let mut pending = lock(slot);
+        pending.outcome.get_or_insert(outcome);
+        pending.waker.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
 }
 
-pub(crate) fn check(id: Id) -> Result<Result<Result<(), NativeError>, wgpu::Device>, NativeError> {
-    let mut tickets = tickets();
-    let ticket = tickets
-        .get(&id)
-        .ok_or_else(|| NativeError::type_error(format!("no pending work {id}")))?;
-    let outcome = ticket.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    Ok(match outcome {
-        Some(outcome) => {
-            tickets.remove(&id);
-            Ok(outcome)
+pub(crate) fn outcome(slot: &Slot) -> Option<Result<(), NativeError>> {
+    lock(slot).outcome.clone()
+}
+
+pub(crate) async fn finished(slot: &Slot) -> Result<(), NativeError> {
+    poll_fn(|cx| {
+        let mut pending = lock(slot);
+        if let Some(outcome) = pending.outcome.clone() {
+            return Poll::Ready(outcome);
         }
-        None => Err(ticket.device.clone()),
+        pending.waker = Some(cx.waker().clone());
+        Poll::Pending
     })
+    .await
+}
+
+pub(crate) async fn wait(id: Id) -> Result<(), NativeError> {
+    let slot = {
+        let ticket = tickets().remove(&id);
+        let Ticket { device, slot } =
+            ticket.ok_or_else(|| NativeError::type_error(format!("no pending work {id}")))?;
+        if outcome(&slot).is_none() {
+            pump::watch(&device, &slot);
+        }
+        slot
+    };
+    finished(&slot).await
 }
 
 pub(crate) fn forget(id: Id) {

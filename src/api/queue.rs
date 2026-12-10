@@ -13,7 +13,7 @@ use crate::{
     bytes::Bytes,
     convert::{Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, parse},
     error::{GpuErrorKind, NativeError, guard},
-    pending, registry,
+    pending, pump, registry,
 };
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +185,7 @@ impl WgpuQueue {
                 return Ok(());
             }
             entry.queue.submit(buffers);
+            pump::submitted(&entry.device);
             Ok(())
         })
     }

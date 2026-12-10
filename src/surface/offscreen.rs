@@ -14,7 +14,7 @@ use crate::{
     },
     convert::parse,
     error::{NativeError, guard},
-    pending,
+    pending, pump,
     registry::{self, Id},
 };
 
@@ -264,7 +264,7 @@ pub fn deliver(
     let poll = device.device.clone();
     let run = move || {
         let frame = readback.finish(&poll).map(|f| Frame { opaque, ..f });
-        let _ = pending::check(ticket);
+        pending::forget(ticket);
         *in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
         if let Ok(frame) = frame {
             presenter(frame);
@@ -358,23 +358,16 @@ impl Readback {
     }
 
     fn outcome(&self) -> Option<Result<(), NativeError>> {
-        self.done.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        pending::outcome(&self.done)
     }
 
     fn finish(self, device: &wgpu::Device) -> Result<Frame, NativeError> {
-        for _ in 0..8 {
-            if self.outcome().is_some() {
-                break;
-            }
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| NativeError::operation(format!("readback: poll: {e}")))?;
+        pump::watch(device, &self.done);
+        // wasm has no thread to block, and only Linux shows frames read back.
+        if cfg!(target_arch = "wasm32") && self.outcome().is_none() {
+            return Err(NativeError::operation("readback: the GPU did not finish"));
         }
-        match self.outcome() {
-            Some(Ok(())) => {}
-            Some(Err(e)) => return Err(e),
-            None => return Err(NativeError::operation("readback: the GPU did not finish")),
-        }
+        pollster::block_on(pending::finished(&self.done))?;
         Ok(self.unpad())
     }
 
@@ -408,7 +401,7 @@ pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
     let device = DeviceEntry::get(entry.device)?;
     let (readback, ticket) = Readback::start(&device, &entry.texture)?;
     let frame = readback.finish(&device.device);
-    let _ = pending::check(ticket);
+    pending::forget(ticket);
     frame
 }
 

@@ -4,6 +4,8 @@ pub mod convert;
 pub mod error;
 pub mod instance;
 pub mod pending;
+#[cfg_attr(target_arch = "wasm32", path = "pump_web.rs")]
+pub(crate) mod pump;
 pub mod registry;
 pub mod surface;
 
