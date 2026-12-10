@@ -21,6 +21,13 @@ interface ImageData {
   readonly data: Uint8ClampedArray;
 }
 interface VideoFrame {}
+type CanvasImageSource =
+  | HTMLCanvasElement
+  | HTMLImageElement
+  | HTMLVideoElement
+  | ImageBitmap
+  | OffscreenCanvas
+  | VideoFrame;
 type PredefinedColorSpace = "srgb" | "display-p3";
 type AllowSharedBufferSource = ArrayBuffer | ArrayBufferView;
 interface Navigator {}

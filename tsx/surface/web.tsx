@@ -23,10 +23,11 @@ export function contextIdToId(contextId: number): string {
   return "rnwgpu-canvas-" + contextId;
 }
 
-interface DomStyle {
+export interface DomStyle {
   [name: string]: string;
 }
-interface DomElement {
+export interface DomElement {
+  readonly parentElement?: DomElement | null;
   readonly clientWidth: number;
   readonly clientHeight: number;
   readonly style: DomStyle;
@@ -46,8 +47,17 @@ interface DomDocument {
   querySelector(selector: string): DomElement | null;
   createElement(tag: "canvas"): DomElement;
 }
+export interface PixelSizeEntry {
+  readonly devicePixelContentBoxSize?: readonly { inlineSize: number; blockSize: number }[];
+  readonly contentRect: { width: number; height: number };
+}
+export interface PixelSizeObserver {
+  observe(element: DomElement, options?: { box: "device-pixel-content-box" }): void;
+  disconnect(): void;
+}
 interface DomGlobals {
   document?: DomDocument;
+  ResizeObserver?: new (callback: (entries: readonly PixelSizeEntry[]) => void) => PixelSizeObserver;
   devicePixelRatio?: number;
   navigator?: { gpu?: GPU };
   parent?: DomGlobals;
@@ -55,7 +65,7 @@ interface DomGlobals {
 
 const globals = globalThis as unknown as DomGlobals;
 
-function page(): DomGlobals {
+export function page(): DomGlobals {
   try {
     const parent = globals.parent;
     if (parent && parent !== globals && parent.document) return parent;
@@ -75,9 +85,12 @@ export function browserGPU(): GPU | null {
 }
 
 export function webCanvas(contextId: number): DomElement | null {
+  return canvasIn(contextIdToId(contextId));
+}
+
+function canvasIn(id: string): DomElement | null {
   const document = page().document;
   if (!document) return null;
-  const id = contextIdToId(contextId);
   const existing = document.getElementById(id);
   if (existing) return existing;
   const host = document.querySelector(`[data-testid="${id}"]`);
@@ -100,11 +113,16 @@ export interface WebCanvasViewProps {
 }
 
 export function WebCanvasView(props: WebCanvasViewProps): JSX.Element {
+  return <CanvasHost id={contextIdToId(props.contextId)} onCanvas={() => props.onCanvas?.()} />;
+}
+
+export function CanvasHost(props: { id: string; onCanvas: (canvas: DomElement) => void }): JSX.Element {
   let state: "idle" | "looking" | "made" = "idle";
   const look = (tries: number) => {
-    if (webCanvas(props.contextId)) {
+    const canvas = canvasIn(props.id);
+    if (canvas) {
       state = "made";
-      props.onCanvas?.();
+      props.onCanvas(canvas);
     } else if (tries > 0 && page().document) {
       setTimeout(() => look(tries - 1), 16);
     } else {
@@ -113,8 +131,8 @@ export function WebCanvasView(props: WebCanvasViewProps): JSX.Element {
   };
   return (
     <View
-      testID={contextIdToId(props.contextId)}
-      style={{ flex: 1, alignSelf: "stretch" }}
+      testID={props.id}
+      style={{ flex: 1, alignSelf: "stretch", overflow: "hidden" }}
       onLayout={() => {
         if (state !== "idle") return;
         state = "looking";

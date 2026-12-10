@@ -1,5 +1,7 @@
 import { cleanup, type JSX, signal, type ViewProps } from "nsh";
 import { unsupportedError } from "./internal/native";
+import { isWeb } from "./surface/web";
+import { WebNativeBufferView } from "./surface/webBuffer";
 import type { GPUSharedFenceState, NativeBuffer } from "./types";
 
 export type NativeBufferResizeMode = "stretch" | "contain" | "cover" | "topLeft";
@@ -11,7 +13,7 @@ export interface NativeBufferPixelSize {
 
 export interface NativeBufferViewRef {
   readonly viewId: number;
-  present(frame: NativeBuffer, done?: { fences: GPUSharedFenceState[] } | null): void;
+  present(frame: NativeBuffer | CanvasImageSource, done?: { fences: GPUSharedFenceState[] } | null): void;
 }
 
 export interface NativeBufferViewProps extends Omit<ViewProps, "ref"> {
@@ -21,7 +23,7 @@ export interface NativeBufferViewProps extends Omit<ViewProps, "ref"> {
 }
 
 export const NativeBufferView = (props: NativeBufferViewProps): JSX.Element => {
-  void props;
+  if (isWeb()) return WebNativeBufferView(props);
   throw unsupportedError(
     "NativeBufferView is unavailable: nsh-webgpu has no native view that displays an IOSurface or AHardwareBuffer, and no way to make one (createNativeBuffer)",
   );
