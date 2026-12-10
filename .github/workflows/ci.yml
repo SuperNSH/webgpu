@@ -26,7 +26,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   NSH_VERSION: v0.9.0
-  LINUX_PACKAGES: clang pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools
+  LINUX_PACKAGES: clang llvm pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri vulkan-tools
 
 jobs:
   format:
