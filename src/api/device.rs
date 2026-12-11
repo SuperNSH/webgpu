@@ -43,29 +43,27 @@ impl DeviceEntry {
         queue: wgpu::Queue,
         adapter: Option<wgpu::Adapter>,
     ) -> Id {
-        let id = registry::next_id();
-        let errors = ErrorSink::new(id);
-        errors.install(&device);
-        let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
-        let lost_slot = Arc::clone(&lost);
-        device.set_device_lost_callback(move |reason, message| {
-            let reason = match reason {
-                wgpu::DeviceLostReason::Destroyed => "destroyed",
-                _ => "unknown",
-            };
-            let info = (reason.to_owned(), message);
-            lost_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(info.clone());
-            let _ = LOST.try_with(|l| {
-                if let Some(listener) = l.borrow_mut().remove(&id) {
-                    listener.post(info);
-                }
+        registry::insert_with(|id| {
+            let errors = ErrorSink::new(id);
+            errors.install(&device);
+            let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
+            let lost_slot = Arc::clone(&lost);
+            device.set_device_lost_callback(move |reason, message| {
+                let reason = match reason {
+                    wgpu::DeviceLostReason::Destroyed => "destroyed",
+                    _ => "unknown",
+                };
+                let info = (reason.to_owned(), message);
+                lost_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(info.clone());
+                let _ = LOST.try_with(|l| {
+                    if let Some(listener) = l.borrow_mut().remove(&id) {
+                        listener.post(info);
+                    }
+                });
             });
-        });
-        registry::insert_at(
-            id,
             DeviceEntry {
                 id,
                 device,
@@ -73,9 +71,8 @@ impl DeviceEntry {
                 errors,
                 lost,
                 adapter,
-            },
-        );
-        id
+            }
+        })
     }
 
     pub fn get(id: Id) -> Result<DeviceEntry, crate::error::NativeError> {

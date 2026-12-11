@@ -1,15 +1,14 @@
 use std::{
     collections::BTreeMap,
     future::poll_fn,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU32, Ordering},
+    },
     task::{Poll, Waker},
 };
 
-use crate::{
-    error::NativeError,
-    pump,
-    registry::{Id, next_id},
-};
+use crate::{error::NativeError, pump, registry::Id};
 
 #[derive(Debug, Default)]
 pub(crate) struct Pending {
@@ -25,6 +24,7 @@ struct Ticket {
 }
 
 static TICKETS: Mutex<BTreeMap<Id, Ticket>> = Mutex::new(BTreeMap::new());
+static NEXT_TICKET: AtomicU32 = AtomicU32::new(1);
 
 fn tickets() -> MutexGuard<'static, BTreeMap<Id, Ticket>> {
     TICKETS.lock().unwrap_or_else(|e| e.into_inner())
@@ -36,7 +36,7 @@ fn lock(slot: &Slot) -> MutexGuard<'_, Pending> {
 
 pub(crate) fn start(device: &wgpu::Device) -> (Id, Slot) {
     let slot: Slot = Arc::default();
-    let id = next_id();
+    let id = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
     tickets().insert(
         id,
         Ticket {

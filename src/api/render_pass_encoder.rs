@@ -126,7 +126,7 @@ impl RenderPassEntry {
     }
 }
 
-pub(crate) trait Recording: 'static + Send {
+pub(crate) trait Recording: registry::Entry {
     type Command;
     const KIND: &'static str;
     fn device(&self) -> Id;
