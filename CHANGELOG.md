@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `offscreen::read_texture_into` reads a texture synchronously into a caller's buffer, and `Frame::into_rgba8` converts without a copy.
+- `interop` (not on the web): `register_external_device`, `device_info`, `texture_handle` and `presented_texture` share wgpu devices and textures with other Rust code.
+- A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates.
+
+### Changed
+
+- wgpu 30 (was 29).
+- `setVertexBuffer(slot, null)` unbinds the slot instead of binding a new placeholder buffer, offscreen readbacks reuse their staging buffers and one worker thread, and a submit with nothing awaited no longer wakes the poll thread.
+
 ## [0.2.0] - 2026-12-11
 
 Follows react-native-webgpu to v0.27.1 (`cd04f33`).

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
 
 use nsh_core::{JsonValue, prelude::*};
 
@@ -9,7 +9,7 @@ use crate::{
         command_encoder::{self, OwnedRenderPass},
         device::DeviceEntry,
         render_bundle::RenderBundleEntry,
-        render_pipeline::{RenderPipelineEntry, VertexSlots},
+        render_pipeline::RenderPipelineEntry,
     },
     bytes::Bytes,
     convert::{Color, parse},
@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(crate) enum DrawCommand {
-    SetPipeline(wgpu::RenderPipeline, VertexSlots),
+    SetPipeline(wgpu::RenderPipeline),
     SetBindGroup(u32, Option<wgpu::BindGroup>, Vec<u32>),
     SetVertexBuffer(u32, Option<(wgpu::Buffer, Range<u64>)>),
     SetIndexBuffer(wgpu::Buffer, wgpu::IndexFormat, Range<u64>),
@@ -43,42 +43,23 @@ pub(crate) enum RenderCommand {
     InsertDebugMarker(String),
 }
 
-#[derive(Default)]
-pub(crate) struct VertexBuffers<'a> {
-    slots: VertexSlots,
-    bound: BTreeMap<u32, &'a (wgpu::Buffer, Range<u64>)>,
-}
-
 pub(crate) trait DrawTarget<'a> {
-    fn replay(&mut self, command: &'a DrawCommand, vertex: &mut VertexBuffers<'a>);
+    fn replay(&mut self, command: &'a DrawCommand);
 }
 
 macro_rules! draw_target {
     ($ty:ty) => {
         impl<'a> DrawTarget<'a> for $ty {
-            fn replay(&mut self, command: &'a DrawCommand, vertex: &mut VertexBuffers<'a>) {
+            fn replay(&mut self, command: &'a DrawCommand) {
                 match command {
-                    DrawCommand::SetPipeline(p, slots) => {
-                        self.set_pipeline(p);
-                        if vertex.slots != *slots {
-                            vertex.slots = slots.clone();
-                            for (slot, &bound) in &vertex.bound {
-                                if let Some(at) = slots.wgpu_slot(*slot) {
-                                    self.set_vertex_buffer(at, bound.0.slice(bound.1.clone()));
-                                }
-                            }
-                        }
-                    }
+                    DrawCommand::SetPipeline(p) => self.set_pipeline(p),
                     DrawCommand::SetBindGroup(i, g, offsets) => {
                         self.set_bind_group(*i, g.as_ref(), offsets)
                     }
-                    DrawCommand::SetVertexBuffer(slot, Some(bound)) => {
-                        vertex.bound.insert(*slot, bound);
-                        if let Some(at) = vertex.slots.wgpu_slot(*slot) {
-                            self.set_vertex_buffer(at, bound.0.slice(bound.1.clone()));
-                        }
-                    }
-                    DrawCommand::SetVertexBuffer(_, None) => {}
+                    DrawCommand::SetVertexBuffer(slot, bound) => self.set_vertex_buffer(
+                        *slot,
+                        bound.as_ref().map(|(b, range)| b.slice(range.clone())),
+                    ),
                     DrawCommand::SetIndexBuffer(b, format, range) => {
                         self.set_index_buffer(b.slice(range.clone()), *format)
                     }
@@ -99,10 +80,9 @@ draw_target!(wgpu::RenderPass<'_>);
 draw_target!(wgpu::RenderBundleEncoder<'a>);
 
 fn replay(pass: &mut wgpu::RenderPass<'_>, commands: &[RenderCommand]) {
-    let mut vertex = VertexBuffers::default();
     for command in commands {
         match command {
-            RenderCommand::Draw(c) => pass.replay(c, &mut vertex),
+            RenderCommand::Draw(c) => pass.replay(c),
             RenderCommand::SetViewport([x, y, w, h, min, max]) => {
                 pass.set_viewport(*x, *y, *w, *h, *min, *max)
             }
@@ -111,10 +91,7 @@ fn replay(pass: &mut wgpu::RenderPass<'_>, commands: &[RenderCommand]) {
             RenderCommand::SetStencilReference(r) => pass.set_stencil_reference(*r),
             RenderCommand::BeginOcclusionQuery(i) => pass.begin_occlusion_query(*i),
             RenderCommand::EndOcclusionQuery => pass.end_occlusion_query(),
-            RenderCommand::ExecuteBundles(b) => {
-                pass.execute_bundles(b.iter());
-                vertex = VertexBuffers::default();
-            }
+            RenderCommand::ExecuteBundles(b) => pass.execute_bundles(b.iter()),
             RenderCommand::PushDebugGroup(l) => pass.push_debug_group(l),
             RenderCommand::PopDebugGroup => pass.pop_debug_group(),
             RenderCommand::InsertDebugMarker(l) => pass.insert_debug_marker(l),
@@ -149,7 +126,7 @@ impl RenderPassEntry {
     }
 }
 
-pub(crate) trait Recording: 'static + Send {
+pub(crate) trait Recording: registry::Entry {
     type Command;
     const KIND: &'static str;
     fn device(&self) -> Id;
@@ -255,19 +232,8 @@ pub(crate) fn set_vertex_buffer(
     let size = size
         .map(|s| command_encoder::enforce_u64("size", s))
         .transpose()?;
-    let placeholder = || -> Result<Made<DrawCommand>, NativeError> {
-        let dummy = DeviceEntry::get(device)?
-            .device
-            .create_buffer(&wgpu::BufferDescriptor {
-                label: Some("nsh-webgpu: unbound vertex buffer slot"),
-                size: 4,
-                usage: wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            });
-        Ok(Ok(DrawCommand::SetVertexBuffer(slot, Some((dummy, 0..4)))))
-    };
     let Some(id) = buffer else {
-        return placeholder();
+        return Ok(Ok(DrawCommand::SetVertexBuffer(slot, None)));
     };
     let buffer = registry::get::<BufferEntry>(id)?.buffer;
     if !offset.is_multiple_of(4) {
@@ -278,7 +244,10 @@ pub(crate) fn set_vertex_buffer(
             slot,
             Some((buffer, range)),
         ))),
-        Ok(None) => placeholder(),
+        Ok(None) => {
+            let empty = DeviceEntry::get(device)?.empty_vertex_buffer();
+            Ok(Ok(DrawCommand::SetVertexBuffer(slot, Some((empty, 0..4)))))
+        }
         Err(e) => Ok(Err(e)),
     }
 }
@@ -372,7 +341,7 @@ impl WgpuRenderPassEncoder {
     pub fn set_pipeline(pass: u32, pipeline: u32) -> Result<(), String> {
         draw(pass, "setPipeline", || {
             let p = registry::get::<RenderPipelineEntry>(pipeline)?;
-            Ok(Ok(DrawCommand::SetPipeline(p.pipeline, p.slots)))
+            Ok(Ok(DrawCommand::SetPipeline(p.pipeline)))
         })
     }
 

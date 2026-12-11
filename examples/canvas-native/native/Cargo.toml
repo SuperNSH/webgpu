@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 nsh-core = { version = "0.9.0" }
 nsh-webgpu = { path = "../../.." }
-wgpu = { version = "29", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 pollster = "0.4"
 log = "0.4"
 

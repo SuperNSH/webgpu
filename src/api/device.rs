@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use nsh_core::{JsonValue, prelude::*};
@@ -23,6 +23,8 @@ pub struct DeviceEntry {
     pub(crate) errors: Arc<ErrorSink>,
     pub(crate) lost: Arc<Mutex<Option<LostInfo>>>,
     pub(crate) adapter: Option<wgpu::Adapter>,
+    pub(crate) staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    empty_vertex: Arc<OnceLock<wgpu::Buffer>>,
 }
 
 static RETIRED: Mutex<BTreeMap<Id, DeviceEntry>> = Mutex::new(BTreeMap::new());
@@ -43,29 +45,27 @@ impl DeviceEntry {
         queue: wgpu::Queue,
         adapter: Option<wgpu::Adapter>,
     ) -> Id {
-        let id = registry::next_id();
-        let errors = ErrorSink::new(id);
-        errors.install(&device);
-        let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
-        let lost_slot = Arc::clone(&lost);
-        device.set_device_lost_callback(move |reason, message| {
-            let reason = match reason {
-                wgpu::DeviceLostReason::Destroyed => "destroyed",
-                _ => "unknown",
-            };
-            let info = (reason.to_owned(), message);
-            lost_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(info.clone());
-            let _ = LOST.try_with(|l| {
-                if let Some(listener) = l.borrow_mut().remove(&id) {
-                    listener.post(info);
-                }
+        registry::insert_with(|id| {
+            let errors = ErrorSink::new(id);
+            errors.install(&device);
+            let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
+            let lost_slot = Arc::clone(&lost);
+            device.set_device_lost_callback(move |reason, message| {
+                let reason = match reason {
+                    wgpu::DeviceLostReason::Destroyed => "destroyed",
+                    _ => "unknown",
+                };
+                let info = (reason.to_owned(), message);
+                lost_slot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_or_insert(info.clone());
+                let _ = LOST.try_with(|l| {
+                    if let Some(listener) = l.borrow_mut().remove(&id) {
+                        listener.post(info);
+                    }
+                });
             });
-        });
-        registry::insert_at(
-            id,
             DeviceEntry {
                 id,
                 device,
@@ -73,9 +73,10 @@ impl DeviceEntry {
                 errors,
                 lost,
                 adapter,
-            },
-        );
-        id
+                staging: Arc::default(),
+                empty_vertex: Arc::default(),
+            }
+        })
     }
 
     pub fn get(id: Id) -> Result<DeviceEntry, crate::error::NativeError> {
@@ -87,6 +88,19 @@ impl DeviceEntry {
         let live = registry::find::<DeviceEntry, _>(|d| Some(d.device.clone()));
         devices.extend(live.into_iter().map(|(_, device)| device));
         devices
+    }
+
+    pub(crate) fn empty_vertex_buffer(&self) -> wgpu::Buffer {
+        self.empty_vertex
+            .get_or_init(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("nsh-webgpu: empty vertex buffer range"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::VERTEX,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone()
     }
 
     pub(crate) fn report(&self, kind: GpuErrorKind, message: impl Into<String>) {

@@ -32,6 +32,7 @@ pub struct BufferEntry {
     pub device: Id,
     pub(crate) map: Arc<Mutex<MapState>>,
     copy: Option<Arc<Mutex<Option<wgpu::Buffer>>>>,
+    written: Option<Arc<Mutex<Vec<u8>>>>,
     destroyed: Arc<AtomicBool>,
 }
 
@@ -86,6 +87,29 @@ impl BufferEntry {
             .as_ref()
             .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).clone())
             .unwrap_or_else(|| self.buffer.clone())
+    }
+
+    fn written_bytes(&self, offset: u64, size: u64) -> Vec<u8> {
+        let mut out = vec![0; size as usize];
+        if let Some(written) = &self.written {
+            let written = written.lock().unwrap_or_else(|e| e.into_inner());
+            let start = (offset as usize).min(written.len());
+            let end = (offset as usize + out.len()).min(written.len());
+            out[..end - start].copy_from_slice(&written[start..end]);
+        }
+        out
+    }
+
+    fn remember_written(&self, offset: u64, bytes: &[u8]) {
+        let Some(written) = &self.written else {
+            return;
+        };
+        let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+        let end = offset as usize + bytes.len();
+        if written.len() < end {
+            written.resize(end, 0);
+        }
+        written[offset as usize..end].copy_from_slice(bytes);
     }
 
     fn end_map(&self) {
@@ -197,6 +221,9 @@ impl WgpuBuffer {
                 device,
                 map: Arc::new(Mutex::new(map)),
                 copy: copied.then(Arc::default),
+                written: usage
+                    .contains(wgpu::BufferUsages::MAP_WRITE)
+                    .then(Arc::default),
                 destroyed: Arc::default(),
             }))
         })
@@ -297,13 +324,20 @@ impl WgpuBuffer {
     ) -> Result<Vec<u8>, String> {
         guard(|| {
             let entry = registry::get::<BufferEntry>(buffer)?;
-            let (offset, size, _) =
+            let (offset, size, write) =
                 mapped_range(&entry, offset.unwrap_or(0.0) as u64, size.map(|s| s as u64))?;
             if size == 0 {
                 return Ok(Vec::new());
             }
+            // why: wgpu 30 write mappings are write-only, and WebGPU lets only mapped writes change a MAP_WRITE buffer.
+            if write {
+                return Ok(entry.written_bytes(offset, size));
+            }
             let mapped = entry.mapped();
-            let view = mapped.slice(offset..offset + size).get_mapped_range();
+            let view = mapped
+                .slice(offset..offset + size)
+                .get_mapped_range()
+                .map_err(|e| NativeError::operation(format!("getMappedRange: {e}")))?;
             Ok(view.to_vec())
         })
     }
@@ -321,7 +355,9 @@ impl WgpuBuffer {
                     .buffer
                     .slice(offset..offset + size)
                     .get_mapped_range_mut()
+                    .map_err(|e| NativeError::operation(format!("writeMapped: {e}")))?
                     .copy_from_slice(&bytes.0);
+                entry.remember_written(offset, &bytes.0);
             }
             Ok(())
         })

@@ -131,6 +131,27 @@ fn reads_back_bgra_in_its_own_byte_order_and_swizzles_on_request() {
         frame.data
     );
     assert!(close(&frame.to_rgba8().unwrap(), &expected_gradient(5, 3)));
+    assert!(close(
+        &frame.into_rgba8().unwrap(),
+        &expected_gradient(5, 3)
+    ));
+}
+
+#[test]
+fn reads_a_texture_synchronously_into_a_reused_buffer() {
+    let device = device();
+    let mut pixels = Vec::new();
+    for (width, height) in [(13, 7), (64, 2), (13, 7)] {
+        let texture = WgpuTexture::create(
+            device,
+            json!({ "size": [width, height], "format": "rgba8unorm", "usage": USAGE }),
+        )
+        .unwrap();
+        draw_gradient(device, texture, "rgba8unorm");
+        let read = offscreen::read_texture_into(texture, &mut pixels).unwrap();
+        assert_eq!(read, (width, height, wgpu::TextureFormat::Rgba8Unorm));
+        assert!(close(&pixels, &expected_gradient(width, height)));
+    }
 }
 
 #[test]

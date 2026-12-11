@@ -61,6 +61,7 @@ limits! {
     "maxTextureDimension3D" => max_texture_dimension_3d,
     "maxTextureArrayLayers" => max_texture_array_layers,
     "maxBindGroups" => max_bind_groups,
+    "maxBindGroupsPlusVertexBuffers" => max_bind_groups_plus_vertex_buffers,
     "maxBindingsPerBindGroup" => max_bindings_per_bind_group,
     "maxDynamicUniformBuffersPerPipelineLayout" => max_dynamic_uniform_buffers_per_pipeline_layout,
     "maxDynamicStorageBuffersPerPipelineLayout" => max_dynamic_storage_buffers_per_pipeline_layout,
@@ -90,25 +91,20 @@ limits! {
 }
 
 pub(crate) const DERIVED: &[&str] = &[
-    "maxBindGroupsPlusVertexBuffers",
     "maxStorageBuffersInVertexStage",
     "maxStorageBuffersInFragmentStage",
     "maxStorageTexturesInVertexStage",
     "maxStorageTexturesInFragmentStage",
 ];
 
-fn derived(limits: &wgpu::Limits) -> [(&'static str, f64); 5] {
+fn derived(limits: &wgpu::Limits) -> [(&'static str, f64); 4] {
     let buffers = limits.max_storage_buffers_per_shader_stage as f64;
     let textures = limits.max_storage_textures_per_shader_stage as f64;
     [
-        (
-            DERIVED[0],
-            (limits.max_bind_groups + limits.max_vertex_buffers) as f64,
-        ),
+        (DERIVED[0], buffers),
         (DERIVED[1], buffers),
-        (DERIVED[2], buffers),
+        (DERIVED[2], textures),
         (DERIVED[3], textures),
-        (DERIVED[4], textures),
     ]
 }
 
@@ -120,7 +116,7 @@ mod tests {
     fn every_spec_limit_has_a_value() {
         let map = to_map(&wgpu::Limits::default());
         assert_eq!(map.len(), 36);
-        assert_eq!(map["maxBindGroupsPlusVertexBuffers"], 12.0);
+        assert_eq!(map["maxBindGroupsPlusVertexBuffers"], 24.0);
         assert_eq!(map["maxStorageBuffersInVertexStage"], 8.0);
     }
 
@@ -131,12 +127,13 @@ mod tests {
             ("maxBindGroups".to_owned(), 1.0),
             ("maxBufferSize".to_owned(), 4.0 * 1024.0 * 1024.0 * 1024.0),
             ("minUniformBufferOffsetAlignment".to_owned(), 64.0),
-            ("maxBindGroupsPlusVertexBuffers".to_owned(), 24.0),
+            ("maxBindGroupsPlusVertexBuffers".to_owned(), 30.0),
         ]);
         let limits = apply(base.clone(), &required).unwrap();
         assert_eq!(limits.max_bind_groups, base.max_bind_groups);
         assert_eq!(limits.max_buffer_size, 4 * 1024 * 1024 * 1024);
         assert_eq!(limits.min_uniform_buffer_offset_alignment, 64);
+        assert_eq!(limits.max_bind_groups_plus_vertex_buffers, 30);
         let odd = BTreeMap::from([("minStorageBufferOffsetAlignment".to_owned(), 48.0)]);
         assert!(
             apply(base.clone(), &odd)

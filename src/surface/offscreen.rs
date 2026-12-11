@@ -29,17 +29,20 @@ pub struct Frame {
 
 impl Frame {
     pub fn to_rgba8(&self) -> Option<Vec<u8>> {
+        self.clone().into_rgba8()
+    }
+
+    pub fn into_rgba8(self) -> Option<Vec<u8>> {
         use wgpu::TextureFormat as F;
         match self.format {
-            F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(self.data.clone()),
-            F::Bgra8Unorm | F::Bgra8UnormSrgb => Some(
-                self.data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|&[b, g, r, a]| [r, g, b, a])
-                    .collect(),
-            ),
+            F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(self.data),
+            F::Bgra8Unorm | F::Bgra8UnormSrgb => {
+                let mut data = self.data;
+                for pixel in data.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+                Some(data)
+            }
             _ => None,
         }
     }
@@ -65,6 +68,7 @@ struct Target {
     width: u32,
     height: u32,
     current: Option<(Id, wgpu::Texture)>,
+    presented: Option<(Id, wgpu::Texture)>,
 }
 
 #[derive(Default)]
@@ -159,6 +163,7 @@ pub fn configure(
             width: width.max(1),
             height: height.max(1),
             current: None,
+            presented: None,
         },
     );
     Ok(())
@@ -210,6 +215,13 @@ pub fn current_texture(context_id: u32) -> Result<Id, NativeError> {
     Ok(id)
 }
 
+pub fn presented_texture(context_id: u32) -> Option<(Id, wgpu::Texture)> {
+    state()
+        .targets
+        .get(&context_id)
+        .and_then(|t| t.presented.clone())
+}
+
 pub fn size(context_id: u32) -> Option<(u32, u32)> {
     state()
         .targets
@@ -223,9 +235,10 @@ pub fn present(context_id: u32) -> Result<(), NativeError> {
         let Some(target) = state.targets.get_mut(&context_id) else {
             return Ok(());
         };
-        let Some((_, texture)) = target.current.take() else {
+        let Some((id, texture)) = target.current.take() else {
             return Ok(());
         };
+        target.presented = Some((id, texture.clone()));
         (texture, target.clone())
     };
     let device = DeviceEntry::get(target.device)?;
@@ -271,14 +284,74 @@ pub fn deliver(
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(run);
+    worker::run(Box::new(run));
     #[cfg(target_arch = "wasm32")]
     run();
     Ok(true)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod worker {
+    use std::sync::{Mutex, mpsc};
+
+    pub(super) type Job = Box<dyn FnOnce() + Send>;
+
+    static WORKER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
+
+    pub(super) fn run(job: Job) {
+        let mut worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        let job = match worker.as_ref() {
+            Some(tx) => match tx.send(job) {
+                Ok(()) => return,
+                Err(mpsc::SendError(job)) => job,
+            },
+            None => job,
+        };
+        let (tx, rx) = mpsc::channel::<Job>();
+        let spawned = std::thread::Builder::new()
+            .name("nsh-webgpu offscreen".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            });
+        match spawned {
+            Ok(_) => {
+                let _ = tx.send(job);
+                *worker = Some(tx);
+            }
+            Err(_) => {
+                drop(worker);
+                job();
+            }
+        }
+    }
+}
+
+const POOLED: usize = 4;
+
+type Staging = Arc<Mutex<Vec<wgpu::Buffer>>>;
+
+fn staging(device: &DeviceEntry, size: u64) -> wgpu::Buffer {
+    let pooled = {
+        let mut pool = device.staging.lock().unwrap_or_else(|e| e.into_inner());
+        pool.iter()
+            .position(|b| b.size() == size)
+            .map(|i| pool.swap_remove(i))
+    };
+    pooled.unwrap_or_else(|| {
+        device.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nsh-webgpu readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    })
+}
+
 struct Readback {
     buffer: wgpu::Buffer,
+    pool: Staging,
     width: u32,
     height: u32,
     format: wgpu::TextureFormat,
@@ -288,7 +361,11 @@ struct Readback {
 }
 
 impl Readback {
-    fn start(device: &DeviceEntry, texture: &wgpu::Texture) -> Result<(Self, Id), NativeError> {
+    fn copy(
+        device: &DeviceEntry,
+        texture: &wgpu::Texture,
+        ticket: Option<pending::Slot>,
+    ) -> Result<(Self, wgpu::SubmissionIndex), NativeError> {
         let format = texture.format();
         let bpp = format
             .block_copy_size(None)
@@ -307,12 +384,7 @@ impl Readback {
         let row = width * bpp;
         let padded_row =
             row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = device.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("nsh-webgpu readback"),
-            size: u64::from(padded_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let buffer = staging(device, u64::from(padded_row) * u64::from(height));
         let mut encoder = device
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -334,27 +406,38 @@ impl Readback {
                 depth_or_array_layers: 1,
             },
         );
-        device.queue.submit([encoder.finish()]);
-        let (ticket, slot) = pending::start(&device.device);
+        let submitted = device.queue.submit([encoder.finish()]);
         let done = pending::Slot::default();
         let filled = Arc::clone(&done);
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let outcome = result.map_err(|e| NativeError::operation(format!("readback: {e}")));
-            pending::fill(&filled, outcome.clone());
-            pending::fill(&slot, outcome);
+            if let Some(ticket) = ticket {
+                pending::fill(&ticket, outcome.clone());
+            }
+            pending::fill(&filled, outcome);
         });
-        Ok((
-            Self {
-                buffer,
-                width,
-                height,
-                format,
-                row,
-                padded_row,
-                done,
-            },
-            ticket,
-        ))
+        let readback = Self {
+            buffer,
+            pool: Arc::clone(&device.staging),
+            width,
+            height,
+            format,
+            row,
+            padded_row,
+            done,
+        };
+        Ok((readback, submitted))
+    }
+
+    fn start(device: &DeviceEntry, texture: &wgpu::Texture) -> Result<(Self, Id), NativeError> {
+        let (ticket, slot) = pending::start(&device.device);
+        match Self::copy(device, texture, Some(slot)) {
+            Ok((readback, _)) => Ok((readback, ticket)),
+            Err(e) => {
+                pending::forget(ticket);
+                Err(e)
+            }
+        }
     }
 
     fn outcome(&self) -> Option<Result<(), NativeError>> {
@@ -368,25 +451,46 @@ impl Readback {
             return Err(NativeError::operation("readback: the GPU did not finish"));
         }
         pollster::block_on(pending::finished(&self.done))?;
-        Ok(self.unpad())
+        self.unpad()
     }
 
-    fn unpad(self) -> Frame {
-        let mapped = self.buffer.slice(..).get_mapped_range();
-        let mut data = Vec::with_capacity((self.row * self.height) as usize);
-        for y in 0..self.height as usize {
-            let start = y * self.padded_row as usize;
-            data.extend_from_slice(&mapped[start..start + self.row as usize]);
-        }
-        drop(mapped);
-        self.buffer.unmap();
-        Frame {
-            width: self.width,
-            height: self.height,
-            format: self.format,
+    fn unpad(self) -> Result<Frame, NativeError> {
+        let mut data = Vec::new();
+        let (width, height, format) = self.read_into(&mut data)?;
+        Ok(Frame {
+            width,
+            height,
+            format,
             data,
             opaque: false,
+        })
+    }
+
+    fn read_into(self, dst: &mut Vec<u8>) -> Result<(u32, u32, wgpu::TextureFormat), NativeError> {
+        let (row, padded_row) = (self.row as usize, self.padded_row as usize);
+        let read = self
+            .buffer
+            .slice(..)
+            .get_mapped_range()
+            .map(|mapped| {
+                dst.clear();
+                if row == padded_row {
+                    dst.extend_from_slice(&mapped[..row * self.height as usize]);
+                } else {
+                    dst.reserve(row * self.height as usize);
+                    for line in mapped.chunks_exact(padded_row) {
+                        dst.extend_from_slice(&line[..row]);
+                    }
+                }
+            })
+            .map_err(|e| NativeError::operation(format!("readback: {e}")));
+        self.buffer.unmap();
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < POOLED {
+            pool.push(self.buffer);
         }
+        drop(pool);
+        read.map(|()| (self.width, self.height, self.format))
     }
 }
 
@@ -403,6 +507,28 @@ pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
     let frame = readback.finish(&device.device);
     pending::forget(ticket);
     frame
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_texture_into(
+    texture: Id,
+    dst: &mut Vec<u8>,
+) -> Result<(u32, u32, wgpu::TextureFormat), NativeError> {
+    let entry = registry::get::<TextureEntry>(texture)?;
+    let device = DeviceEntry::get(entry.device)?;
+    let (readback, submitted) = Readback::copy(&device, &entry.texture, None)?;
+    device
+        .device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted),
+            timeout: Some(std::time::Duration::from_secs(5)),
+        })
+        .map_err(|e| NativeError::operation(format!("readback: {e}")))?;
+    match readback.outcome() {
+        Some(Ok(())) => readback.read_into(dst),
+        Some(Err(e)) => Err(e),
+        None => Err(NativeError::operation("readback: the GPU did not finish")),
+    }
 }
 
 #[module]
@@ -426,7 +552,7 @@ impl WgpuOffscreenCanvas {
                 .remove(&ticket)
                 .ok_or_else(|| NativeError::type_error(format!("no readback {ticket}")))?;
             match readback.outcome() {
-                Some(Ok(())) => Ok(readback.unpad().data),
+                Some(Ok(())) => Ok(readback.unpad()?.data),
                 Some(Err(e)) => Err(e),
                 None => Err(NativeError::operation(
                     "takePixels: the readback has not finished (await Wgpu.wait first)",

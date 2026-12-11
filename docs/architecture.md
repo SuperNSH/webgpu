@@ -10,7 +10,7 @@ verified" for where it runs.
 ```text
 Cargo.toml                         the nshm's crate `nsh-webgpu` (keywords = ["nshm"], MIT) and its workspace
                                    (members = ["."]; examples/ and docs/upstream/ excluded); nsh crates from Git
-                                   0.9.0, wgpu 29
+                                   0.9.0, wgpu 30
 nsh.json                           { "exports": { "nsh-webgpu": "tsx/index.tsx" } }
 src/lib.rs                         #[native_module("nsh-webgpu/native")]: the module list
 src/registry.rs                    the handle registry
@@ -52,10 +52,11 @@ Rust module's specifier (same file: "is its Rust module's specifier too"). Hence
 
 ## Binding design
 
-1. **Handles.** Every WebGPU object is a `u32` id into one process-wide registry (`src/registry.rs`:
-   `Mutex<BTreeMap<u32, Box<dyn Any + Send>>>`). Ids are unique across kinds, so a descriptor names any object by
-   number and the reader downcasts (`registry::get::<BufferEntry>(id)`; the wrong kind is a `TypeError`). Each kind's
-   entry type (`BufferEntry`, `TextureEntry`, ...) lives in its own `api/*.rs`; the registry knows none of them.
+1. **Handles.** Every WebGPU object is a `u32` id into a process-wide registry (`src/registry.rs`): one
+   `RwLock<Slab<T>>` per entry type, and an id packs the type's tag (5 bits), a generation (8 bits) and a slab index
+   (19 bits). Ids are unique across kinds, so a descriptor names any object by number and the reader asks for the kind
+   it needs (`registry::get::<BufferEntry>(id)`; the wrong kind is a `TypeError`). Each kind's entry type
+   (`BufferEntry`, `TextureEntry`, ...) lives in its own `api/*.rs`; the `entries!` list in `registry.rs` gives each one its tag.
 2. **One native module per interface.** `WgpuBuffer.create(device, desc)`, `WgpuBuffer.mapAsync(...)`,
    `WgpuRenderPassEncoder.draw(...)`: plain functions taking ids, a descriptor and bytes. A device's `create*` lives
    in the file of the kind it creates, so `device.rs` never grows. Rust callers use the same functions.

@@ -190,6 +190,7 @@ impl CanvasDemo {
                     desired_maximum_frame_latency: 2,
                     alpha_mode: caps.alpha_modes[0],
                     view_formats: vec![],
+                    color_space: wgpu::SurfaceColorSpace::Auto,
                 },
             );
             gpu.configured.insert(context, size);
@@ -205,7 +206,7 @@ impl CanvasDemo {
         let pipeline = pipeline(gpu, format);
         let target = texture.texture.create_view(&Default::default());
         encode(gpu, &target, &pipeline, frame);
-        texture.present();
+        gpu.queue.present(texture);
         Ok(format!(
             "context {context}: {}x{} {format:?} on {}, frame {frame}",
             view.width, view.height, gpu.name

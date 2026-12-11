@@ -7,7 +7,7 @@ Port `react-native-webgpu` ([`wcandillon/react-native-webgpu`](https://github.co
 
 | react-native-webgpu | nsh-webgpu |
 |---|---|
-| Dawn (C++), JSI host objects in `cpp/rnwgpu/api/*` | `wgpu` 29 in the root crate `nsh-webgpu`, exposed to TSX by `#[native_module("nsh-webgpu")]` |
+| Dawn (C++), JSI host objects in `cpp/rnwgpu/api/*` | `wgpu` 30 in the root crate `nsh-webgpu`, exposed to TSX by `#[native_module("nsh-webgpu")]` |
 | `navigator.gpu`, `GPUAdapter`, `GPUDevice`, ... (spec objects) | Spec-shaped TS classes in `packages/nsh-webgpu/src/api/*` over a handle-based Rust module; `installWebGPU()` puts `navigator.gpu` and the `GPU*` globals in place |
 | `<Canvas>` (Fabric `WebGPUView`: CAMetalLayer / SurfaceView / TextureView) | `<Canvas>` on an NSH native component `webgpu.canvas`, registered per platform with `#[native_components(...)]`, surface made by `wgpu::Instance::create_surface_unsafe` from the platform's raw handle |
 | `canvasRef.current.getContext("webgpu")` -> `RNCanvasContext` (`present()`) | Same shape: `GPUCanvasContext` with `configure`, `unconfigure`, `getConfiguration`, `getCurrentTexture`, `present` |

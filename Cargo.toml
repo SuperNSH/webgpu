@@ -29,7 +29,7 @@ unreachable_pub = "deny"
 
 [workspace.dependencies]
 nsh-core = { version = "0.9.0" }
-wgpu = { version = "29", default-features = false, features = ["serde", "std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
+wgpu = { version = "30", default-features = false, features = ["serde", "std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,6 +40,24 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 workspace = true
 
 [features]
+default = ["surfaces"]
+surfaces = [
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
+    "dep:objc2-quartz-core",
+    "dep:nsh-platform-macos",
+    "dep:objc2-app-kit",
+    "dep:nsh-platform-ios",
+    "dep:objc2-ui-kit",
+    "dep:nsh-platform-windows",
+    "dep:windows",
+    "dep:windows-numerics",
+    "dep:nsh-platform-linux",
+    "dep:nsh-platform-android",
+    "dep:log",
+]
 static-dxc = ["wgpu/static-dxc"]
 
 [dependencies]
@@ -49,6 +67,11 @@ pollster.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[[test]]
+name = "surfaces_apple"
+path = "tests/surfaces_apple/main.rs"
+required-features = ["surfaces"]
+
 [dev-dependencies]
 tokio.workspace = true
 image.workspace = true
@@ -57,33 +80,33 @@ image.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSObject"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFString"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
+objc2 = { version = "0.6.5", optional = true }
+objc2-foundation = { optional = true, version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSObject"] }
+objc2-core-foundation = { optional = true, version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFString"] }
+objc2-core-graphics = { optional = true, version = "0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
+objc2-quartz-core = { optional = true, version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.9.0", default-features = false }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSScreen", "objc2-core-foundation", "objc2-quartz-core"] }
+nsh-platform-macos = { version = "0.9.0", default-features = false, optional = true }
+objc2-app-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSScreen", "objc2-core-foundation", "objc2-quartz-core"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-nsh-platform-ios = { version = "0.9.0", default-features = false }
-objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIResponder", "UIView", "UIScreen", "UITraitCollection", "objc2-core-foundation", "objc2-quartz-core"] }
+nsh-platform-ios = { version = "0.9.0", default-features = false, optional = true }
+objc2-ui-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "UIResponder", "UIView", "UIScreen", "UITraitCollection", "objc2-core-foundation", "objc2-quartz-core"] }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "0.9.0", default-features = false }
-log = "0.4"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi_Common"] }
-windows-numerics = "0.3"
+nsh-platform-windows = { version = "0.9.0", default-features = false, optional = true }
+log = { version = "0.4", optional = true }
+windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi_Common"] }
+windows-numerics = { version = "0.3", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.9.0", default-features = false }
-log = "0.4"
+nsh-platform-linux = { version = "0.9.0", default-features = false, optional = true }
+log = { version = "0.4", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-platform-android = { version = "0.9.0", default-features = false }
-log = "0.4"
+nsh-platform-android = { version = "0.9.0", default-features = false, optional = true }
+log = { version = "0.4", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"] }
