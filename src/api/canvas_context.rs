@@ -429,7 +429,7 @@ fn configure_view(
     extra: wgpu::TextureUsages,
 ) {
     reconfigure(context_id, surface, config, extra);
-    #[cfg(windows)]
+    #[cfg(all(feature = "surfaces", windows))]
     crate::surface::windows::buffer_size(context_id, config.width, config.height);
 }
 

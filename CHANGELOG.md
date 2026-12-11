@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates.
+
 ### Changed
 
 - wgpu 30 (was 29).
