@@ -168,6 +168,7 @@ struct Busy {
 
 impl Busy {
     const WORDS: u32 = 1 << 16;
+    const MOST_ITERATIONS: u32 = 1 << 22;
 
     fn new(device: u32) -> Self {
         Self {
@@ -217,7 +218,9 @@ impl Busy {
         };
         let mut iterations = 64;
         // why: drivers may compile a pipeline on its first run, so one slow run proves nothing.
-        while iterations < 1 << 22 && (takes(iterations) < busy || takes(iterations) < busy) {
+        while iterations < Self::MOST_ITERATIONS
+            && (takes(iterations) < busy || takes(iterations) < busy)
+        {
             iterations *= 2;
         }
         iterations
@@ -237,15 +240,14 @@ impl Busy {
     }
 }
 
-#[test]
-fn awaited_gpu_work_holds_up_no_submit_and_no_earlier_map() {
-    let device = device();
-    let busy = Busy::new(device);
-    let iterations = busy.iterations_for(Duration::from_millis(200));
-    if busy.driver_waits_in_submit(iterations) {
-        println!("skipped: this driver's own submit waits for the GPU");
-        return;
-    }
+struct Timings {
+    busy: Duration,
+    submit: Duration,
+    mapped: Duration,
+}
+
+fn time_work_around(busy: &Busy, iterations: u32) -> Timings {
+    let device = busy.device;
     let source = buffer_with(device, usage::COPY_SRC, &[7; 16]);
     let target = || {
         WgpuBuffer::create(
@@ -278,17 +280,47 @@ fn awaited_gpu_work_holds_up_no_submit_and_no_earlier_map() {
     let submit = before.elapsed();
     wait(WgpuBuffer::map_async(early, 1, None, None).unwrap()).unwrap();
     let mapped = start.elapsed();
-    let busy = waiting.join().unwrap();
+    let took = waiting.join().unwrap();
 
-    println!("busy {busy:?}, submit {submit:?}, the earlier copy mapped after {mapped:?}");
-    assert!(busy > Duration::from_millis(50), "{busy:?}");
-    assert!(submit < busy / 4, "{submit:?} of {busy:?}");
-    assert!(mapped < busy, "{mapped:?} of {busy:?}");
     assert_eq!(
         WgpuBuffer::get_mapped_range(early, None, None).unwrap(),
         [7; 16]
     );
     assert_eq!(read_buffer(late), [7; 16]);
+    Timings {
+        busy: took,
+        submit,
+        mapped,
+    }
+}
+
+#[test]
+fn awaited_gpu_work_holds_up_no_submit_and_no_earlier_map() {
+    const LONG: Duration = Duration::from_millis(50);
+    let busy = Busy::new(device());
+    let mut iterations = busy.iterations_for(Duration::from_millis(200));
+    if busy.driver_waits_in_submit(iterations) {
+        println!("skipped: this driver's own submit waits for the GPU");
+        return;
+    }
+    let mut timings = time_work_around(&busy, iterations);
+    // why: a loaded CI machine stalls for longer than the work runs, which calibrates it far too short.
+    while timings.busy <= LONG && iterations < Busy::MOST_ITERATIONS {
+        iterations *= 2;
+        timings = time_work_around(&busy, iterations);
+    }
+    let Timings {
+        busy,
+        submit,
+        mapped,
+    } = timings;
+
+    println!(
+        "{iterations} iterations: busy {busy:?}, submit {submit:?}, the earlier copy mapped after {mapped:?}"
+    );
+    assert!(busy > LONG, "{busy:?}");
+    assert!(submit < busy / 4, "{submit:?} of {busy:?}");
+    assert!(mapped < busy, "{mapped:?} of {busy:?}");
 }
 
 #[test]
