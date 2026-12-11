@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use nsh_core::{JsonValue, prelude::*};
@@ -23,6 +23,8 @@ pub struct DeviceEntry {
     pub(crate) errors: Arc<ErrorSink>,
     pub(crate) lost: Arc<Mutex<Option<LostInfo>>>,
     pub(crate) adapter: Option<wgpu::Adapter>,
+    pub(crate) staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    empty_vertex: Arc<OnceLock<wgpu::Buffer>>,
 }
 
 static RETIRED: Mutex<BTreeMap<Id, DeviceEntry>> = Mutex::new(BTreeMap::new());
@@ -71,6 +73,8 @@ impl DeviceEntry {
                 errors,
                 lost,
                 adapter,
+                staging: Arc::default(),
+                empty_vertex: Arc::default(),
             }
         })
     }
@@ -84,6 +88,19 @@ impl DeviceEntry {
         let live = registry::find::<DeviceEntry, _>(|d| Some(d.device.clone()));
         devices.extend(live.into_iter().map(|(_, device)| device));
         devices
+    }
+
+    pub(crate) fn empty_vertex_buffer(&self) -> wgpu::Buffer {
+        self.empty_vertex
+            .get_or_init(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("nsh-webgpu: empty vertex buffer range"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::VERTEX,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone()
     }
 
     pub(crate) fn report(&self, kind: GpuErrorKind, message: impl Into<String>) {

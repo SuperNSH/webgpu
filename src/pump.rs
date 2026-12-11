@@ -179,13 +179,11 @@ pub(crate) fn watch(device: &wgpu::Device, slot: &Slot) {
 }
 
 pub(crate) fn submitted(device: &wgpu::Device) {
-    let _ = schedule(device, |entry, now| {
+    let mut state = lock();
+    if let Some(entry) = state.entries.iter_mut().find(|e| e.device == *device) {
         entry.idle_polls = Some(0);
         entry.work += 1;
-        if entry.awaited.is_empty() {
-            entry.due = now + IDLE[0];
-        }
-    });
+    }
 }
 
 pub(crate) fn purge(device: &wgpu::Device) {

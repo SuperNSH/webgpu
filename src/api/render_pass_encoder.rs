@@ -232,19 +232,8 @@ pub(crate) fn set_vertex_buffer(
     let size = size
         .map(|s| command_encoder::enforce_u64("size", s))
         .transpose()?;
-    let placeholder = || -> Result<Made<DrawCommand>, NativeError> {
-        let dummy = DeviceEntry::get(device)?
-            .device
-            .create_buffer(&wgpu::BufferDescriptor {
-                label: Some("nsh-webgpu: unbound vertex buffer slot"),
-                size: 4,
-                usage: wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: false,
-            });
-        Ok(Ok(DrawCommand::SetVertexBuffer(slot, Some((dummy, 0..4)))))
-    };
     let Some(id) = buffer else {
-        return placeholder();
+        return Ok(Ok(DrawCommand::SetVertexBuffer(slot, None)));
     };
     let buffer = registry::get::<BufferEntry>(id)?.buffer;
     if !offset.is_multiple_of(4) {
@@ -255,7 +244,10 @@ pub(crate) fn set_vertex_buffer(
             slot,
             Some((buffer, range)),
         ))),
-        Ok(None) => placeholder(),
+        Ok(None) => {
+            let empty = DeviceEntry::get(device)?.empty_vertex_buffer();
+            Ok(Ok(DrawCommand::SetVertexBuffer(slot, Some((empty, 0..4)))))
+        }
         Err(e) => Ok(Err(e)),
     }
 }
