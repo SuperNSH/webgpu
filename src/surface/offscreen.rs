@@ -68,6 +68,7 @@ struct Target {
     width: u32,
     height: u32,
     current: Option<(Id, wgpu::Texture)>,
+    presented: Option<(Id, wgpu::Texture)>,
 }
 
 #[derive(Default)]
@@ -162,6 +163,7 @@ pub fn configure(
             width: width.max(1),
             height: height.max(1),
             current: None,
+            presented: None,
         },
     );
     Ok(())
@@ -213,6 +215,13 @@ pub fn current_texture(context_id: u32) -> Result<Id, NativeError> {
     Ok(id)
 }
 
+pub fn presented_texture(context_id: u32) -> Option<(Id, wgpu::Texture)> {
+    state()
+        .targets
+        .get(&context_id)
+        .and_then(|t| t.presented.clone())
+}
+
 pub fn size(context_id: u32) -> Option<(u32, u32)> {
     state()
         .targets
@@ -226,9 +235,10 @@ pub fn present(context_id: u32) -> Result<(), NativeError> {
         let Some(target) = state.targets.get_mut(&context_id) else {
             return Ok(());
         };
-        let Some((_, texture)) = target.current.take() else {
+        let Some((id, texture)) = target.current.take() else {
             return Ok(());
         };
+        target.presented = Some((id, texture.clone()));
         (texture, target.clone())
     };
     let device = DeviceEntry::get(target.device)?;

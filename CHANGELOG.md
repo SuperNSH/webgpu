@@ -5,6 +5,7 @@
 ### Added
 
 - `offscreen::read_texture_into` reads a texture synchronously into a caller's buffer, and `Frame::into_rgba8` converts without a copy.
+- `interop` (not on the web): `register_external_device`, `device_info`, `texture_handle` and `presented_texture` share wgpu devices and textures with other Rust code.
 - A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates.
 
 ### Changed

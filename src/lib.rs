@@ -3,6 +3,8 @@ pub mod bytes;
 pub mod convert;
 pub mod error;
 pub mod instance;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod interop;
 pub mod pending;
 #[cfg_attr(target_arch = "wasm32", path = "pump_web.rs")]
 pub(crate) mod pump;
