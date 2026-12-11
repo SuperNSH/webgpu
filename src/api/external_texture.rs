@@ -356,6 +356,7 @@ mod tests {
         let words: Vec<u32> = read
             .slice(..)
             .get_mapped_range()
+            .expect("a read mapping")
             .chunks(4)
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect();

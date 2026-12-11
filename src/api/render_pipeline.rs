@@ -21,38 +21,6 @@ use crate::{
 pub struct RenderPipelineEntry {
     pub pipeline: wgpu::RenderPipeline,
     pub device: Id,
-    pub(crate) slots: VertexSlots,
-}
-
-// why: wgpu-core 29 silently moves the layouts after one without attributes down a slot (#9351, fixed in 30).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct VertexSlots(Vec<Option<u32>>);
-
-impl VertexSlots {
-    fn new(buffers: &[Option<VertexBufferLayout>]) -> Self {
-        let mut used = 0;
-        let slots: Vec<Option<u32>> = buffers
-            .iter()
-            .map(|layout| {
-                let reads = layout.as_ref().is_some_and(|l| !l.attributes.is_empty());
-                reads.then(|| {
-                    used += 1;
-                    used - 1
-                })
-            })
-            .collect();
-        let moved = (0..)
-            .zip(&slots)
-            .any(|(i, at)| at.is_some_and(|at| at != i));
-        Self(if moved { slots } else { Vec::new() })
-    }
-
-    pub(crate) fn wgpu_slot(&self, slot: u32) -> Option<u32> {
-        match self.0.get(slot as usize) {
-            Some(at) => *at,
-            None => Some(slot),
-        }
-    }
 }
 
 impl RenderPipelineEntry {
@@ -322,7 +290,6 @@ struct Prepared {
     layout: Option<wgpu::PipelineLayout>,
     vertex_module: wgpu::ShaderModule,
     fragment_module: Option<wgpu::ShaderModule>,
-    slots: VertexSlots,
 }
 
 fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> {
@@ -336,7 +303,6 @@ fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> 
     };
     Ok(Prepared {
         device: entry.device.clone(),
-        slots: VertexSlots::new(&desc.vertex.buffers),
         desc,
         layout,
         vertex_module,
@@ -367,19 +333,19 @@ impl Prepared {
                 })
             })
             .collect();
-        let buffers: Vec<wgpu::VertexBufferLayout<'_>> = desc
+        let buffers: Vec<Option<wgpu::VertexBufferLayout<'_>>> = desc
             .vertex
             .buffers
             .iter()
             .zip(&attributes)
-            .zip(0..)
-            .filter(|(_, slot)| self.slots.wgpu_slot(*slot).is_some())
-            .map(|((b, attributes), _)| wgpu::VertexBufferLayout {
-                array_stride: b.as_ref().map_or(0, |b| b.array_stride),
-                step_mode: b
-                    .as_ref()
-                    .map_or(wgpu::VertexStepMode::Vertex, |b| b.step_mode),
-                attributes,
+            .map(|(b, attributes)| {
+                b.as_ref()
+                    .filter(|_| !attributes.is_empty())
+                    .map(|b| wgpu::VertexBufferLayout {
+                        array_stride: b.array_stride,
+                        step_mode: b.step_mode,
+                        attributes,
+                    })
             })
             .collect();
         let fragment = desc
@@ -482,23 +448,18 @@ impl WgpuRenderPipeline {
         guard(|| {
             let prepared = prepare(device, descriptor)?;
             let pipeline = prepared.build();
-            Ok(registry::insert(RenderPipelineEntry {
-                pipeline,
-                device,
-                slots: prepared.slots,
-            }))
+            Ok(registry::insert(RenderPipelineEntry { pipeline, device }))
         })
     }
 
     pub async fn create_async(device: u32, descriptor: JsonValue) -> Result<JsonValue, String> {
         let prepared = guard(|| prepare(device, descriptor))?;
-        let slots = prepared.slots.clone();
         let compiled = blocking(move || in_pipeline_scopes(&prepared.device, || prepared.build()))
             .await
             .map_err(|e| NativeError::operation(format!("createRenderPipelineAsync: {e}")))?;
         Ok(match compiled {
             Ok(pipeline) => {
-                json!({ "id": registry::insert(RenderPipelineEntry { pipeline, device, slots }) })
+                json!({ "id": registry::insert(RenderPipelineEntry { pipeline, device }) })
             }
             Err(error) => error.to_json(),
         })

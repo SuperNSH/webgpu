@@ -10,7 +10,7 @@ verified" for where it runs.
 ```text
 Cargo.toml                         the nshm's crate `nsh-webgpu` (keywords = ["nshm"], MIT) and its workspace
                                    (members = ["."]; examples/ and docs/upstream/ excluded); nsh crates from Git
-                                   0.9.0, wgpu 29
+                                   0.9.0, wgpu 30
 nsh.json                           { "exports": { "nsh-webgpu": "tsx/index.tsx" } }
 src/lib.rs                         #[native_module("nsh-webgpu/native")]: the module list
 src/registry.rs                    the handle registry

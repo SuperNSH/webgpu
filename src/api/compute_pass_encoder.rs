@@ -257,7 +257,11 @@ mod tests {
         let out = registry::get::<BufferEntry>(out).unwrap().buffer;
         out.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let bytes = out.slice(..).get_mapped_range().to_vec();
+        let bytes = out
+            .slice(..)
+            .get_mapped_range()
+            .expect("a read mapping")
+            .to_vec();
         out.unmap();
         bytes
     }

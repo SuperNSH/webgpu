@@ -19,7 +19,7 @@ tests everything. Commit, push to `master`, and read the results with `gh run`.
   third-party frameworks are linked into NSH, system frameworks go through `objc2` / `windows` / `jni`.
 - NSH is the release **0.9.0**; every `nsh-*` crate comes from crates.io at `0.9.0`. Read NSH's source at the tag
   `v0.9.0`, or in Cargo's registry (`cargo metadata --format-version 1` gives the path).
-- GPU backend: `wgpu` 29 (the version NSH itself uses), standing in for Dawn. WebGPU in Rust, so the JS API maps
+- GPU backend: `wgpu` 30, standing in for Dawn. WebGPU in Rust, so the JS API maps
   onto wgpu calls almost one to one.
 - Stay inside this checkout. Do not write to any other repository. Do not run `killall`, `shutdown-all`,
   `erase-all`, `kill-server`, and never kill a process you did not start. Simulators/AVDs you create are named

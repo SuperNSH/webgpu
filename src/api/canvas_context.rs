@@ -173,6 +173,7 @@ impl Config {
                 desired_maximum_frame_latency: 2,
                 alpha_mode: alpha_mode(self.alpha_mode, &offered),
                 view_formats: Vec::new(),
+                color_space: wgpu::SurfaceColorSpace::Auto,
             };
         }
         let usage = match &caps {
@@ -188,6 +189,7 @@ impl Config {
             desired_maximum_frame_latency: 2,
             alpha_mode: alpha_mode(self.alpha_mode, &offered),
             view_formats: self.view_formats.clone(),
+            color_space: wgpu::SurfaceColorSpace::Auto,
         }
     }
 
@@ -232,6 +234,7 @@ enum Source {
 struct SurfaceFrame {
     texture: wgpu::SurfaceTexture,
     surface: Arc<wgpu::Surface<'static>>,
+    queue: wgpu::Queue,
 }
 
 struct Frame {
@@ -561,7 +564,7 @@ fn blit_and_present(
         ),
     }
     config.queue.submit([encoder.finish()]);
-    texture.present();
+    config.queue.present(texture);
     true
 }
 
@@ -790,11 +793,16 @@ impl WgpuCanvasContext {
             };
             drop(orphan);
             if let Some(Frame {
-                source: Source::Surface(SurfaceFrame { texture, surface }),
+                source:
+                    Source::Surface(SurfaceFrame {
+                        texture,
+                        surface,
+                        queue,
+                    }),
                 ..
             }) = frame
             {
-                texture.present();
+                queue.present(texture);
                 drop(surface);
             }
             if let Some((texture, config)) = offscreen {
@@ -893,6 +901,7 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
             Ok(texture) => Some(SurfaceFrame {
                 texture,
                 surface: Arc::clone(s),
+                queue: config.queue.clone(),
             }),
             Err(missed) => {
                 occluded = missed == Missed::Occluded;
@@ -1058,7 +1067,10 @@ mod tests {
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the frame");
-        let pixel: Vec<i32> = readback.slice(..4).get_mapped_range()[..]
+        let pixel: Vec<i32> = readback
+            .slice(..4)
+            .get_mapped_range()
+            .expect("a read mapping")[..]
             .iter()
             .map(|b| i32::from(*b))
             .collect();

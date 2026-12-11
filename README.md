@@ -136,7 +136,7 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 
 ## Layout
 
-- The root is the nshm: `Cargo.toml` (the `nsh-webgpu` package and its workspace; NSH crates 0.9, `wgpu` 29) and `nsh.json` (its TSX exports). `src/` is the Rust module `nsh-webgpu/native` (one `#[module]` per spec interface, the handle registry, the canvas views per platform in `src/surface/`); `tsx/` is the TSX package `nsh-webgpu` (the spec classes in `tsx/api/`, react-native-webgpu's own exports beside them, the vendored `@webgpu/types` in `tsx/types/`); `tests/` holds the cargo tests.
+- The root is the nshm: `Cargo.toml` (the `nsh-webgpu` package and its workspace; NSH crates 0.9, `wgpu` 30) and `nsh.json` (its TSX exports). `src/` is the Rust module `nsh-webgpu/native` (one `#[module]` per spec interface, the handle registry, the canvas views per platform in `src/surface/`); `tsx/` is the TSX package `nsh-webgpu` (the spec classes in `tsx/api/`, react-native-webgpu's own exports beside them, the vendored `@webgpu/types` in `tsx/types/`); `tests/` holds the cargo tests.
 - `examples/tsx-app/`: the TSX tests (`nsh test`), using the package as an app does.
 - `examples/canvas-apple/`, `examples/canvas-native/`, `examples/canvas-web/`: the canvas on screen on Apple platforms, Android/Windows/Linux, and the web.
 - `examples/demo/`: the reference's example app (its demos and diagnostics), tested headless and in the macOS host; differences in its `KNOWN_ISSUES.md`, licences in its `LICENSES.md`.

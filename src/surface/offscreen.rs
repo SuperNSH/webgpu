@@ -372,7 +372,11 @@ impl Readback {
     }
 
     fn unpad(self) -> Frame {
-        let mapped = self.buffer.slice(..).get_mapped_range();
+        let mapped = self
+            .buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("a finished read mapping");
         let mut data = Vec::with_capacity((self.row * self.height) as usize);
         for y in 0..self.height as usize {
             let start = y * self.padded_row as usize;
