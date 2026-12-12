@@ -1,3 +1,8 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard},
+};
+
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
@@ -55,14 +60,47 @@ impl TextureViewEntry {
     }
 }
 
+static FRAMES: Mutex<BTreeMap<u32, Vec<Id>>> = Mutex::new(BTreeMap::new());
+
+fn frames() -> MutexGuard<'static, BTreeMap<u32, Vec<Id>>> {
+    FRAMES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn track_frame(context: Option<u32>, id: Id) {
+    if let Some(context) = context {
+        let mut frames = frames();
+        let ids = frames.entry(context).or_default();
+        // why: a context can present for its whole life without a reconfigure draining this.
+        if ids.len() >= 64 && ids.len().is_power_of_two() {
+            ids.retain(|id| registry::contains(*id));
+        }
+        ids.push(id);
+    }
+}
+
+pub(crate) fn forget_frames(context: u32) {
+    frames().remove(&context);
+}
+
 pub(crate) fn expire_frames(context: u32) {
-    let textures = registry::find(|t: &TextureEntry| {
-        (t.frame_of == Some(context)).then(|| {
-            let texture = &t.texture;
-            let size = texture.size();
-            (t.device, size, texture.format(), texture.usage())
-        })
-    });
+    let ids = frames().remove(&context).unwrap_or_default();
+    let mut textures = Vec::new();
+    let mut views = Vec::new();
+    for id in ids {
+        if let Ok(t) = registry::get::<TextureEntry>(id) {
+            if t.frame_of == Some(context) {
+                let texture = &t.texture;
+                textures.push((
+                    id,
+                    (t.device, texture.size(), texture.format(), texture.usage()),
+                ));
+            }
+        } else if let Ok(v) = registry::get::<TextureViewEntry>(id)
+            && v.frame_of == Some(context)
+        {
+            views.push((id, (v.device, v.view.texture().format())));
+        }
+    }
     for (id, (device, size, format, usage)) in textures {
         let Ok(entry) = DeviceEntry::get(device) else {
             registry::release(id);
@@ -79,9 +117,6 @@ pub(crate) fn expire_frames(context: u32) {
             },
         );
     }
-    let views = registry::find(|v: &TextureViewEntry| {
-        (v.frame_of == Some(context)).then(|| (v.device, v.view.texture().format()))
-    });
     for (id, (device, format)) in views {
         let Ok(entry) = DeviceEntry::get(device) else {
             registry::release(id);
@@ -168,11 +203,13 @@ impl WgpuTextureView {
                 base_array_layer: desc.base_array_layer,
                 array_layer_count: desc.array_layer_count,
             });
-            Ok(registry::insert(TextureViewEntry {
+            let id = registry::insert(TextureViewEntry {
                 view,
                 device: entry.device,
                 frame_of: entry.frame_of,
-            }))
+            });
+            track_frame(entry.frame_of, id);
+            Ok(id)
         })
     }
 }

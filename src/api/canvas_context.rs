@@ -11,7 +11,11 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    api::{device::DeviceEntry, texture::TextureEntry, texture_view::expire_frames},
+    api::{
+        device::DeviceEntry,
+        texture::TextureEntry,
+        texture_view::{expire_frames, forget_frames, track_frame},
+    },
     convert::parse,
     error::{ErrorName, GpuErrorKind, NativeError, guard},
     registry::{self, Id},
@@ -442,13 +446,18 @@ fn detach_view(context_id: u32) {
         }
         let view = views::take(context_id);
         let gone = match all.get(&context_id) {
-            Some(ctx) if ctx.retired(context_id) => all.remove(&context_id),
+            Some(ctx) if ctx.retired(context_id) => retire(&mut all, context_id),
             _ => None,
         };
         (view, gone)
     };
     drop(gone);
     drop(view);
+}
+
+fn retire(all: &mut BTreeMap<u32, Context>, context_id: u32) -> Option<Context> {
+    forget_frames(context_id);
+    all.remove(&context_id)
 }
 
 fn log_error(context_id: u32, error: &str) {
@@ -668,7 +677,7 @@ impl WgpuCanvasContext {
                 Some(ctx) => {
                     ctx.holders = ctx.holders.saturating_sub(1);
                     if ctx.retired(context) {
-                        all.remove(&context)
+                        retire(&mut all, context)
                     } else {
                         None
                     }
@@ -687,7 +696,7 @@ impl WgpuCanvasContext {
                 Some(ctx) => {
                     ctx.destroyed = true;
                     if ctx.retired(context) {
-                        all.remove(&context)
+                        retire(&mut all, context)
                     } else {
                         None
                     }
@@ -969,6 +978,7 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
         device: config.device_id,
         frame_of,
     });
+    track_frame(frame_of, id);
     ctx.frame = Some(Frame { id, source });
     drop(all);
     drop(busy);
