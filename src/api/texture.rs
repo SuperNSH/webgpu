@@ -122,7 +122,7 @@ impl WgpuTexture {
 
     pub fn destroy(texture: u32) -> Result<(), String> {
         guard(|| {
-            registry::get::<TextureEntry>(texture)?.texture.destroy();
+            registry::with(texture, |t: &TextureEntry| t.texture.clone())?.destroy();
             Ok(())
         })
     }

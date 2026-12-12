@@ -1,9 +1,8 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::sync::Arc;
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::{Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::Deserialize;
 
 use crate::{
@@ -11,6 +10,7 @@ use crate::{
         device::DeviceEntry,
         texture::{TextureEntry, WgpuTexture, spec_format, spec_usage},
     },
+    bytes::swap_red_blue,
     convert::parse,
     error::{NativeError, guard},
     pending, pump,
@@ -37,9 +37,7 @@ impl Frame {
             F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(self.data),
             F::Bgra8Unorm | F::Bgra8UnormSrgb => {
                 let mut data = self.data;
-                for pixel in data.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
+                swap_red_blue(&mut data);
                 Some(data)
             }
             _ => None,
@@ -72,17 +70,17 @@ struct Target {
 
 #[derive(Default)]
 struct State {
-    targets: BTreeMap<u32, Target>,
-    shown: BTreeMap<u32, Shown>,
+    targets: FxHashMap<u32, Target>,
+    shown: FxHashMap<u32, Shown>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    targets: BTreeMap::new(),
-    shown: BTreeMap::new(),
+    targets: FxHashMap::with_hasher(FxBuildHasher),
+    shown: FxHashMap::with_hasher(FxBuildHasher),
 });
 
 fn state() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    STATE.lock()
 }
 
 pub fn show(context_id: u32, presenter: Presenter, width: u32, height: u32) {
@@ -220,7 +218,7 @@ pub fn current_texture(context_id: u32) -> Result<Id, NativeError> {
             view_formats: &target.view_formats,
         },
     );
-    let texture = registry::get::<TextureEntry>(id)?.texture;
+    let texture = registry::with(id, |t: &TextureEntry| t.texture.clone())?;
     target.current = Some((id, texture));
     state().targets.insert(context_id, target);
     Ok(id)
@@ -267,16 +265,16 @@ pub fn deliver(
         return Ok(false);
     };
     {
-        let mut busy = shown.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut busy = shown.in_flight.lock();
         if *busy {
             return Ok(true);
         }
         *busy = true;
     }
-    let (readback, ticket) = match Readback::start(device, texture) {
-        Ok(started) => started,
+    let readback = match Readback::copy(device, texture, None) {
+        Ok((readback, _)) => readback,
         Err(e) => {
-            *shown.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            *shown.in_flight.lock() = false;
             return Err(e);
         }
     };
@@ -285,32 +283,41 @@ pub fn deliver(
         in_flight,
         ..
     } = shown;
-    let poll = device.device.clone();
-    let run = move || {
-        let frame = readback.finish(&poll).map(|f| Frame { opaque, ..f });
-        pending::forget(ticket);
-        *in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        if let Ok(frame) = frame {
-            presenter(frame);
-        }
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    worker::run(Box::new(run));
-    #[cfg(target_arch = "wasm32")]
-    run();
+    let done = Arc::clone(&readback.done);
+    pump::watch(&device.device, &done);
+    pending::then(
+        &done,
+        Box::new(move |outcome| {
+            let present = move || {
+                let frame = outcome
+                    .and_then(|()| readback.unpad())
+                    .map(|f| Frame { opaque, ..f });
+                *in_flight.lock() = false;
+                if let Ok(frame) = frame {
+                    presenter(frame);
+                }
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            worker::run(Box::new(present));
+            #[cfg(target_arch = "wasm32")]
+            present();
+        }),
+    );
     Ok(true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod worker {
-    use std::sync::{Mutex, mpsc};
+    use std::sync::mpsc;
+
+    use parking_lot::Mutex;
 
     pub(super) type Job = Box<dyn FnOnce() + Send>;
 
     static WORKER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
     pub(super) fn run(job: Job) {
-        let mut worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut worker = WORKER.lock();
         let job = match worker.as_ref() {
             Some(tx) => match tx.send(job) {
                 Ok(()) => return,
@@ -340,20 +347,25 @@ mod worker {
 }
 
 const POOLED: usize = 4;
+const STAGING_GRANULE: u64 = 64 * 1024;
 
 type Staging = Arc<Mutex<Vec<wgpu::Buffer>>>;
 
-fn staging(device: &DeviceEntry, size: u64) -> wgpu::Buffer {
+fn staging(device: &DeviceEntry, used: u64) -> wgpu::Buffer {
     let pooled = {
-        let mut pool = device.staging.lock().unwrap_or_else(|e| e.into_inner());
-        pool.iter()
-            .position(|b| b.size() == size)
-            .map(|i| pool.remove(i))
+        let mut pool = device.staging.lock();
+        let best = pool
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.size() >= used)
+            .min_by_key(|(_, b)| b.size())
+            .map(|(i, _)| i);
+        best.map(|i| pool.remove(i))
     };
     pooled.unwrap_or_else(|| {
         device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nsh-webgpu readback"),
-            size,
+            size: used.next_multiple_of(STAGING_GRANULE),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         })
@@ -368,6 +380,7 @@ struct Readback {
     format: wgpu::TextureFormat,
     row: u32,
     padded_row: u32,
+    used: u64,
     done: pending::Slot,
 }
 
@@ -395,7 +408,8 @@ impl Readback {
         let row = width * bpp;
         let padded_row =
             row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = staging(device, u64::from(padded_row) * u64::from(height));
+        let used = u64::from(padded_row) * u64::from(height);
+        let buffer = staging(device, used);
         let mut encoder = device
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -418,13 +432,11 @@ impl Readback {
             },
         );
         let submitted = device.queue.submit([encoder.finish()]);
-        let done = pending::Slot::default();
+        pump::submitted(&device.device, &device.submits);
+        let done = ticket.unwrap_or_default();
         let filled = Arc::clone(&done);
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        buffer.map_async(wgpu::MapMode::Read, ..used, move |result| {
             let outcome = result.map_err(|e| NativeError::operation(format!("readback: {e}")));
-            if let Some(ticket) = ticket {
-                pending::fill(&ticket, outcome.clone());
-            }
             pending::fill(&filled, outcome);
         });
         let readback = Self {
@@ -435,6 +447,7 @@ impl Readback {
             format,
             row,
             padded_row,
+            used,
             done,
         };
         Ok((readback, submitted))
@@ -455,6 +468,7 @@ impl Readback {
         pending::outcome(&self.done)
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn finish(self, device: &wgpu::Device) -> Result<Frame, NativeError> {
         pump::watch(device, &self.done);
         // why: blocking wasm's one thread would stop the event loop the browser finishes the map on.
@@ -481,7 +495,7 @@ impl Readback {
         let (row, padded_row) = (self.row as usize, self.padded_row as usize);
         let read = self
             .buffer
-            .slice(..)
+            .slice(..self.used)
             .get_mapped_range()
             .map(|mapped| {
                 dst.clear();
@@ -496,7 +510,7 @@ impl Readback {
             })
             .map_err(|e| NativeError::operation(format!("readback: {e}")));
         self.buffer.unmap();
-        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool = self.pool.lock();
         if pool.len() >= POOLED {
             pool.remove(0);
         }
@@ -506,10 +520,11 @@ impl Readback {
     }
 }
 
-static READBACKS: Mutex<BTreeMap<Id, Readback>> = Mutex::new(BTreeMap::new());
+static READBACKS: Mutex<FxHashMap<Id, Readback>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
-fn readbacks() -> MutexGuard<'static, BTreeMap<Id, Readback>> {
-    READBACKS.lock().unwrap_or_else(|e| e.into_inner())
+fn readbacks() -> MutexGuard<'static, FxHashMap<Id, Readback>> {
+    READBACKS.lock()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -615,59 +630,133 @@ impl WgpuOffscreenCanvas {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{POOLED, Readback, staging};
-    use crate::{api::device::DeviceEntry, registry};
+    use std::{sync::mpsc, time::Duration};
 
-    #[test]
-    fn the_staging_pool_keeps_the_most_recent_sizes() {
+    use super::{POOLED, Readback, STAGING_GRANULE, deliver, hide, show, staging};
+    use crate::{api::device::DeviceEntry, pending, registry};
+
+    fn device() -> (crate::registry::Id, DeviceEntry) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .expect("a device");
         let id = DeviceEntry::register(device, queue, Some(adapter));
-        let entry = DeviceEntry::get(id).expect("the device");
-        let sizes = [64u32, 96, 128, 160, 192, 224];
-        let mut buffer_sizes = Vec::new();
+        (id, DeviceEntry::get(id).expect("the device"))
+    }
+
+    fn pattern(entry: &DeviceEntry, side: u32) -> (wgpu::Texture, Vec<u8>) {
+        let texture = entry.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let pixels: Vec<u8> = (0..side * side * 4).map(|i| (i * 7 % 251) as u8).collect();
+        entry.queue.write_texture(
+            texture.as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        (texture, pixels)
+    }
+
+    fn read(entry: &DeviceEntry, texture: &wgpu::Texture) -> (wgpu::Buffer, Vec<u8>) {
+        let (readback, submitted) = Readback::copy(entry, texture, None).expect("a copy");
+        let buffer = readback.buffer.clone();
+        entry
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submitted),
+                timeout: None,
+            })
+            .expect("the copy");
         let mut pixels = Vec::new();
-        for side in sizes {
-            let texture = entry.device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let (readback, submitted) = Readback::copy(&entry, &texture, None).expect("a copy");
-            buffer_sizes.push(readback.buffer.size());
-            entry
-                .device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submitted),
-                    timeout: None,
-                })
-                .expect("the copy");
-            let (w, h, _) = readback.read_into(&mut pixels).expect("the pixels");
-            assert_eq!(pixels.len(), (w * h * 4) as usize);
-            assert!(entry.staging.lock().unwrap().len() <= POOLED);
+        readback.read_into(&mut pixels).expect("the pixels");
+        (buffer, pixels)
+    }
+
+    #[test]
+    fn staged_readbacks_come_in_buckets_and_the_pool_keeps_the_most_recent() {
+        let (id, entry) = device();
+        for side in [64u32, 96, 128, 160, 192, 224, 256] {
+            let (texture, pixels) = pattern(&entry, side);
+            let (buffer, read) = read(&entry, &texture);
+            assert!(buffer.size().is_multiple_of(STAGING_GRANULE));
+            assert_eq!(read, pixels);
+            assert!(entry.staging.lock().len() <= POOLED);
         }
-        let pooled: Vec<u64> = entry
-            .staging
-            .lock()
-            .unwrap()
-            .iter()
-            .map(wgpu::Buffer::size)
-            .collect();
-        assert_eq!(pooled, buffer_sizes[sizes.len() - POOLED..]);
-        let hit = staging(&entry, buffer_sizes[sizes.len() - 2]);
-        assert_eq!(hit.size(), buffer_sizes[sizes.len() - 2]);
-        assert_eq!(entry.staging.lock().unwrap().len(), POOLED - 1);
+        let largest = entry.staging.lock().iter().map(wgpu::Buffer::size).max();
+        let hit = staging(&entry, STAGING_GRANULE + 1);
+        assert!(hit.size() > STAGING_GRANULE);
+        assert!(Some(hit.size()) <= largest);
+        registry::release(id);
+    }
+
+    #[test]
+    fn a_resize_within_a_bucket_reuses_the_pooled_buffer() {
+        let (id, entry) = device();
+        let (small, small_pixels) = pattern(&entry, 64);
+        let (first, read_small) = read(&entry, &small);
+        let (large, large_pixels) = pattern(&entry, 96);
+        let (second, read_large) = read(&entry, &large);
+        assert_eq!(first, second);
+        assert_eq!(read_small, small_pixels);
+        assert_eq!(read_large, large_pixels);
+        registry::release(id);
+    }
+
+    #[test]
+    fn a_readback_reports_what_its_ticket_was_filled_with() {
+        let (id, entry) = device();
+        let (texture, _) = pattern(&entry, 8);
+        let (ticket, slot) = pending::start(&entry.device);
+        let (readback, _) = Readback::copy(&entry, &texture, Some(slot.clone())).expect("a copy");
+        pending::fill(
+            &slot,
+            Err(crate::error::NativeError::operation("the GPU stalled")),
+        );
+        let shown = |o: Option<Result<(), crate::error::NativeError>>| format!("{o:?}");
+        assert_eq!(shown(readback.outcome()), shown(pending::outcome(&slot)));
+        assert!(std::sync::Arc::ptr_eq(&readback.done, &slot));
+        pending::forget(ticket);
+        drop(readback);
+        registry::release(id);
+    }
+
+    #[test]
+    fn a_delivered_frame_takes_no_ticket_and_wakes_the_pump() {
+        let (id, entry) = device();
+        let context = crate::api::canvas_context::WgpuCanvasContext::allocate_context_id();
+        let (tx, rx) = mpsc::channel();
+        show(
+            context,
+            std::sync::Arc::new(move |frame| {
+                let _ = tx.send(frame);
+            }),
+            8,
+            8,
+        );
+        let (texture, pixels) = pattern(&entry, 8);
+        assert!(deliver(context, &entry, &texture, true).expect("a delivery"));
+        assert_eq!(pending::count_for(&entry.device), 0);
+        assert!(entry.submits.tracked());
+        let frame = rx.recv_timeout(Duration::from_secs(5)).expect("the frame");
+        assert_eq!(frame.data, pixels);
+        assert!(frame.opaque);
+        hide(context);
         registry::release(id);
     }
 }

@@ -9,7 +9,7 @@ use crate::{
         image_bitmap::{ImageBitmapEntry, convert_alpha},
         texture::TextureEntry,
     },
-    bytes::Bytes,
+    bytes::{Bytes, swap_red_blue},
     convert::{Dict, FromJson, TexelCopyTextureInfo, read},
     error::{GpuErrorKind, NativeError, guard},
     pending, pump, registry,
@@ -49,21 +49,70 @@ impl<'a> FromJson<'a> for DestInfo<'a> {
     }
 }
 
-fn srgb_to_linear(v: f32) -> f32 {
+const fn ln(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mantissa = f64::from_bits((bits & !(0x7ff << 52)) | (1023 << 52));
+    let z = (mantissa - 1.0) / (mantissa + 1.0);
+    let (mut term, mut sum, mut n) = (z, 0.0, 1.0);
+    while n < 80.0 {
+        sum += term / n;
+        term *= z * z;
+        n += 2.0;
+    }
+    2.0 * sum + exponent as f64 * std::f64::consts::LN_2
+}
+
+const fn exp(x: f64) -> f64 {
+    let k = (x / std::f64::consts::LN_2).round();
+    let r = x - k * std::f64::consts::LN_2;
+    let (mut term, mut sum, mut n) = (1.0, 1.0, 1.0);
+    while n < 30.0 {
+        term *= r / n;
+        sum += term;
+        n += 1.0;
+    }
+    sum * f64::from_bits(((k as i64 + 1023) as u64) << 52)
+}
+
+const fn exact_srgb_to_linear(v: f64) -> f64 {
     if v <= 0.04045 {
         v / 12.92
     } else {
-        ((v + 0.055) / 1.055).powf(2.4)
+        exp(2.4 * ln((v + 0.055) / 1.055))
     }
 }
 
-fn linear_to_srgb(v: f32) -> f32 {
+const fn exact_linear_to_srgb(v: f64) -> f64 {
     if v <= 0.003_130_8 {
         v * 12.92
     } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
+        1.055 * exp(ln(v) / 2.4) - 0.055
     }
 }
+
+const SRGB_TO_LINEAR: [f32; 256] = {
+    let mut table = [0.0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = exact_srgb_to_linear(i as f64 / 255.0) as f32;
+        i += 1;
+    }
+    table
+};
+
+const LINEAR_STEPS: usize = 4096;
+
+const LINEAR_TO_SRGB: [u8; LINEAR_STEPS + 1] = {
+    let mut table = [0; LINEAR_STEPS + 1];
+    let mut i = 0;
+    while i <= LINEAR_STEPS {
+        let srgb = exact_linear_to_srgb(i as f64 / LINEAR_STEPS as f64) * 255.0;
+        table[i] = (srgb + 0.5) as u8;
+        i += 1;
+    }
+    table
+};
 
 fn srgb_to_display_p3(data: &mut [u8]) {
     const M: [[f32; 3]; 3] = [
@@ -72,10 +121,10 @@ fn srgb_to_display_p3(data: &mut [u8]) {
         [0.017_082_7, 0.072_397_4, 0.910_519_9],
     ];
     for px in data.as_chunks_mut::<4>().0 {
-        let lin = [0, 1, 2].map(|c| srgb_to_linear(f32::from(px[c]) / 255.0));
+        let lin = [0, 1, 2].map(|c| SRGB_TO_LINEAR[usize::from(px[c])]);
         for (c, row) in M.iter().enumerate() {
             let v = row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2];
-            px[c] = (linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
+            px[c] = LINEAR_TO_SRGB[(v.clamp(0.0, 1.0) * LINEAR_STEPS as f32).round() as usize];
         }
     }
 }
@@ -102,65 +151,56 @@ fn f16_bits(v: f32) -> u16 {
     half + u16::from(round)
 }
 
-fn encode(rgba: &[u8], format: wgpu::TextureFormat) -> Option<(Vec<u8>, u32)> {
+fn encode(mut rgba: Vec<u8>, format: wgpu::TextureFormat) -> Option<(Vec<u8>, u32)> {
     use wgpu::TextureFormat as F;
     let unit = |v: u8| f32::from(v) / 255.0;
-    let pixels = rgba.as_chunks::<4>().0.iter();
-    let (bytes, size): (Vec<u8>, u32) = match format {
-        F::Rgba8Unorm | F::Rgba8UnormSrgb => (rgba.to_vec(), 4),
+    let texel_size = match format {
+        F::Rgba8Unorm | F::Rgba8UnormSrgb => return Some((rgba, 4)),
         F::Bgra8Unorm | F::Bgra8UnormSrgb => {
-            (pixels.flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(), 4)
+            swap_red_blue(&mut rgba);
+            return Some((rgba, 4));
         }
-        F::R8Unorm => (pixels.map(|p| p[0]).collect(), 1),
-        F::Rg8Unorm => (pixels.flat_map(|p| [p[0], p[1]]).collect(), 2),
-        F::R16Float => (
-            pixels
-                .flat_map(|p| f16_bits(unit(p[0])).to_le_bytes())
-                .collect(),
-            2,
-        ),
-        F::Rg16Float => (
-            pixels
-                .flat_map(|p| [p[0], p[1]].map(|v| f16_bits(unit(v)).to_le_bytes()))
-                .flatten()
-                .collect(),
-            4,
-        ),
-        F::Rgba16Float => (
-            pixels
-                .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| f16_bits(unit(v)).to_le_bytes()))
-                .flatten()
-                .collect(),
-            8,
-        ),
-        F::R32Float => (pixels.flat_map(|p| unit(p[0]).to_le_bytes()).collect(), 4),
-        F::Rg32Float => (
-            pixels
-                .flat_map(|p| [p[0], p[1]].map(|v| unit(v).to_le_bytes()))
-                .flatten()
-                .collect(),
-            8,
-        ),
-        F::Rgba32Float => (
-            pixels
-                .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| unit(v).to_le_bytes()))
-                .flatten()
-                .collect(),
-            16,
-        ),
-        F::Rgb10a2Unorm => (
-            pixels
-                .flat_map(|p| {
-                    let ten = |v: u8| ((f32::from(v) / 255.0) * 1023.0).round() as u32;
-                    let two = ((f32::from(p[3]) / 255.0) * 3.0).round() as u32;
-                    (ten(p[0]) | (ten(p[1]) << 10) | (ten(p[2]) << 20) | (two << 30)).to_le_bytes()
-                })
-                .collect(),
-            4,
-        ),
+        F::R8Unorm => 1,
+        F::Rg8Unorm | F::R16Float => 2,
+        F::Rg16Float | F::R32Float | F::Rgb10a2Unorm => 4,
+        F::Rgba16Float | F::Rg32Float => 8,
+        F::Rgba32Float => 16,
         _ => return None,
     };
-    Some((bytes, size))
+    let pixels = rgba.as_chunks::<4>().0.iter();
+    let mut bytes = Vec::with_capacity(pixels.len() * texel_size);
+    match format {
+        F::R8Unorm => bytes.extend(pixels.map(|p| p[0])),
+        F::Rg8Unorm => bytes.extend(pixels.flat_map(|p| [p[0], p[1]])),
+        F::R16Float => bytes.extend(pixels.flat_map(|p| f16_bits(unit(p[0])).to_le_bytes())),
+        F::Rg16Float => bytes.extend(
+            pixels
+                .flat_map(|p| [p[0], p[1]].map(|v| f16_bits(unit(v)).to_le_bytes()))
+                .flatten(),
+        ),
+        F::Rgba16Float => bytes.extend(
+            pixels
+                .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| f16_bits(unit(v)).to_le_bytes()))
+                .flatten(),
+        ),
+        F::R32Float => bytes.extend(pixels.flat_map(|p| unit(p[0]).to_le_bytes())),
+        F::Rg32Float => bytes.extend(
+            pixels
+                .flat_map(|p| [p[0], p[1]].map(|v| unit(v).to_le_bytes()))
+                .flatten(),
+        ),
+        F::Rgba32Float => bytes.extend(
+            pixels
+                .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| unit(v).to_le_bytes()))
+                .flatten(),
+        ),
+        _ => bytes.extend(pixels.flat_map(|p| {
+            let ten = |v: u8| ((f32::from(v) / 255.0) * 1023.0).round() as u32;
+            let two = ((f32::from(p[3]) / 255.0) * 3.0).round() as u32;
+            (ten(p[0]) | (ten(p[1]) << 10) | (ten(p[2]) << 20) | (two << 30)).to_le_bytes()
+        })),
+    }
+    Some((bytes, texel_size as u32))
 }
 
 #[module]
@@ -268,7 +308,8 @@ impl WgpuQueue {
             let layout: wgpu::TexelCopyBufferLayout =
                 read("GPUTexelCopyBufferLayout", &data_layout)?;
             let size: wgpu::Extent3d = read("GPUExtent3D", &size)?;
-            let texture = registry::get::<TextureEntry>(destination.texture)?.texture;
+            let texture =
+                registry::with(destination.texture, |t: &TextureEntry| t.texture.clone())?;
             if layout.offset > data.0.len() as u64 {
                 entry.report(
                     GpuErrorKind::Validation,
@@ -326,7 +367,9 @@ impl WgpuQueue {
                     bitmap.height
                 )));
             }
-            let texture = registry::get::<TextureEntry>(destination.texture.texture)?.texture;
+            let texture = registry::with(destination.texture.texture, |t: &TextureEntry| {
+                t.texture.clone()
+            })?;
             let needed = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
             let problem = if !texture.usage().contains(needed) {
                 Some(
@@ -373,7 +416,8 @@ impl WgpuQueue {
                     destination.premultiplied_alpha,
                 );
             }
-            let Some((texels, texel_size)) = encode(&staged, texture.format()) else {
+            let format = texture.format();
+            let Some((texels, texel_size)) = encode(staged, format) else {
                 entry.report(
                     GpuErrorKind::Validation,
                     format!(
@@ -421,6 +465,84 @@ mod tests {
         let mant = f32::from(h & 0x3ff);
         let back = 2f32.powi(exp - 15) * (1.0 + mant / 1024.0);
         assert!((back - 1.0 / 255.0).abs() < 1e-5, "{back}");
+    }
+
+    fn srgb_to_linear(v: f32) -> f32 {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn linear_to_srgb(v: f32) -> f32 {
+        if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    fn reference_display_p3(data: &mut [u8]) {
+        const M: [[f32; 3]; 3] = [
+            [0.822_462_1, 0.177_538, 0.0],
+            [0.033_194_2, 0.966_805_8, 0.0],
+            [0.017_082_7, 0.072_397_4, 0.910_519_9],
+        ];
+        for px in data.as_chunks_mut::<4>().0 {
+            let lin = [0, 1, 2].map(|c| srgb_to_linear(f32::from(px[c]) / 255.0));
+            for (c, row) in M.iter().enumerate() {
+                let v = row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2];
+                px[c] = (linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn the_srgb_tables_stay_within_one_step_of_powf() {
+        for (i, linear) in SRGB_TO_LINEAR.iter().enumerate() {
+            let reference = srgb_to_linear(i as f32 / 255.0);
+            assert!((linear - reference).abs() <= reference * 1e-6 + 1e-9, "{i}");
+        }
+        for i in 0..=1_000_000 {
+            let v = i as f32 / 1_000_000.0;
+            let reference = (linear_to_srgb(v) * 255.0).round();
+            let table = f32::from(LINEAR_TO_SRGB[(v * LINEAR_STEPS as f32).round() as usize]);
+            assert!(
+                (table - reference).abs() <= 1.0,
+                "{v}: {table} vs {reference}"
+            );
+        }
+        let mut pixels = Vec::new();
+        for r in (0..=255u8).step_by(3) {
+            for g in (0..=255u8).step_by(3) {
+                for b in (0..=255u8).step_by(3) {
+                    pixels.extend([r, g, b, 255]);
+                }
+            }
+        }
+        let mut expected = pixels.clone();
+        reference_display_p3(&mut expected);
+        srgb_to_display_p3(&mut pixels);
+        for (got, want) in pixels.iter().zip(&expected) {
+            assert!(got.abs_diff(*want) <= 1, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn eight_bit_targets_take_the_staged_pixels_without_copying() {
+        for format in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        ] {
+            let staged = vec![1, 2, 3, 4, 5, 6, 7, 8];
+            let address = staged.as_ptr();
+            let (texels, size) = encode(staged, format).expect("an 8-bit format");
+            assert_eq!(size, 4);
+            assert_eq!(texels.as_ptr(), address, "{format:?}");
+        }
+        let (bgra, _) = encode(vec![1, 2, 3, 4], wgpu::TextureFormat::Bgra8Unorm).expect("bgra");
+        assert_eq!(bgra, [3, 2, 1, 4]);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod alloc_count;
 pub mod api;
 pub mod bytes;
 pub mod convert;

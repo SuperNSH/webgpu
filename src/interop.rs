@@ -20,10 +20,6 @@ pub struct HalDeviceInfo {
     pub adapter: Option<wgpu::Adapter>,
 }
 
-/// Registers a device the host made, leaving its uncaptured-error and device-lost callbacks in place.
-///
-/// JS then sees no `uncapturederror` events or `device.lost` for it; use
-/// [`register_external_device_with`] with [`ExternalCallbacks::Install`] to route them to JS instead.
 pub fn register_external_device(
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -32,12 +28,9 @@ pub fn register_external_device(
     register_external_device_with(device, queue, adapter, ExternalCallbacks::Keep)
 }
 
-/// Who handles an external device's uncaptured errors and device loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalCallbacks {
-    /// The host's callbacks stay installed.
     Keep,
-    /// nsh-webgpu's callbacks replace the host's, as for a device JS requested.
     Install,
 }
 
@@ -63,9 +56,9 @@ pub fn device_info(device_id: Id) -> Result<HalDeviceInfo, NativeError> {
     };
     Ok(HalDeviceInfo {
         backend,
-        device: entry.device,
-        queue: entry.queue,
-        adapter: entry.adapter,
+        device: entry.device.clone(),
+        queue: entry.queue.clone(),
+        adapter: entry.adapter.clone(),
     })
 }
 
@@ -88,10 +81,6 @@ pub fn texture_metal_ptr(texture: &wgpu::Texture) -> Option<*mut core::ffi::c_vo
     }
 }
 
-/// Wraps an IOSurface as a texture on a Metal device.
-///
-/// The surface's size and pixel format must match `desc`, and it must have at most one plane.
-///
 /// # Safety
 ///
 /// `iosurface` is null or a live `IOSurfaceRef` for the duration of the call. The texture
@@ -114,8 +103,6 @@ pub unsafe fn import_iosurface(
     texture.map(|t| register(&entry, t))
 }
 
-/// Wraps a single-plane DMA-BUF as a texture on a Vulkan device.
-///
 /// # Safety
 ///
 /// `fd` is a DMA-BUF whose layout is described by `stride`, `modifier` and `desc` (size and
@@ -142,11 +129,6 @@ pub unsafe fn import_dmabuf(
     texture.map(|t| register(&entry, t))
 }
 
-/// Opens an NT shared handle to a Direct3D 12 texture on a Direct3D 12 device.
-///
-/// The resource must be a 2D texture with one layer, mip level and sample whose size and DXGI
-/// format match `desc`.
-///
 /// # Safety
 ///
 /// `handle` is a live NT handle to a shareable D3D12 resource for the duration of the call. The

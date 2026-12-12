@@ -41,13 +41,22 @@ pub(crate) fn label(label: &str) -> Option<&str> {
     Some(label).filter(|l| !l.is_empty())
 }
 
-fn admit(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
-    let (device, state) = registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
-        if e.state == EncoderState::Locked {
-            e.invalid
-                .get_or_insert_with(|| format!("{what} was called while a pass was open"));
-        }
-        (e.device, e.state)
+fn admit<R>(
+    id: Id,
+    what: &str,
+    if_open: impl FnOnce(&mut CommandEncoderEntry) -> R,
+) -> Result<(Id, Option<R>), NativeError> {
+    let (device, state, out) = registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
+        let out = match e.state {
+            EncoderState::Open => Some(if_open(e)),
+            EncoderState::Locked => {
+                e.invalid
+                    .get_or_insert_with(|| format!("{what} was called while a pass was open"));
+                None
+            }
+            EncoderState::Ended => None,
+        };
+        (e.device, e.state, out)
     })?;
     if state == EncoderState::Ended {
         DeviceEntry::get(device)?.report(
@@ -55,7 +64,7 @@ fn admit(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
             format!("{what}: the command encoder is finished"),
         );
     }
-    Ok((device, state == EncoderState::Open))
+    Ok((device, out))
 }
 
 pub(crate) fn with_encoder<R>(
@@ -63,25 +72,13 @@ pub(crate) fn with_encoder<R>(
     what: &str,
     f: impl FnOnce(&mut wgpu::CommandEncoder) -> R,
 ) -> Result<Option<R>, NativeError> {
-    let (_, open) = admit(id, what)?;
-    if !open {
-        return Ok(None);
-    }
-    registry::with_mut::<CommandEncoderEntry, _>(id, |e| e.encoder.as_mut().map(f))
-}
-
-pub(crate) fn invalidate(id: Id, reason: String) -> Result<(), NativeError> {
-    registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
-        e.invalid.get_or_insert(reason);
-    })
+    let (_, out) = admit(id, what, |e| e.encoder.as_mut().map(f))?;
+    Ok(out.flatten())
 }
 
 pub(crate) fn lock(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
-    let (device, open) = admit(id, what)?;
-    if open {
-        registry::with_mut::<CommandEncoderEntry, _>(id, |e| e.state = EncoderState::Locked)?;
-    }
-    Ok((device, open))
+    let (device, locked) = admit(id, what, |e| e.state = EncoderState::Locked)?;
+    Ok((device, locked.is_some()))
 }
 
 pub(crate) fn unlock(
@@ -364,7 +361,7 @@ impl OwnedComputePass {
 }
 
 fn view(id: Id) -> Result<wgpu::TextureView, NativeError> {
-    Ok(registry::get::<TextureViewEntry>(id)?.view)
+    registry::with(id, |v: &TextureViewEntry| v.view.clone())
 }
 
 fn aspect_ops<V: Copy>(
@@ -497,11 +494,11 @@ impl RenderPassDescriptor<'_> {
 }
 
 fn buffer(id: Id) -> Result<wgpu::Buffer, NativeError> {
-    Ok(registry::get::<BufferEntry>(id)?.buffer)
+    registry::with(id, |b: &BufferEntry| b.buffer.clone())
 }
 
 fn texture(id: Id) -> Result<wgpu::Texture, NativeError> {
-    Ok(registry::get::<TextureEntry>(id)?.texture)
+    registry::with(id, |t: &TextureEntry| t.texture.clone())
 }
 
 fn texture_info<'t>(
@@ -525,15 +522,14 @@ impl WgpuCommandEncoder {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let Label(name) = read("GPUCommandEncoderDescriptor", &descriptor)?;
-            let encoder = entry
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: label(name) });
-            Ok(registry::insert(CommandEncoderEntry {
-                encoder: Some(encoder),
-                device,
-                state: EncoderState::Open,
-                invalid: None,
-            }))
+            Ok(open(&entry, name))
+        })
+    }
+
+    pub fn create_labeled(device: u32, label: Option<String>) -> Result<u32, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            Ok(open(&entry, label.as_deref().unwrap_or("")))
         })
     }
 
@@ -795,40 +791,59 @@ impl WgpuCommandEncoder {
     pub fn finish(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let _: Label = read("GPUCommandBufferDescriptor", &descriptor)?;
-            let (device, state, invalid, finished) =
-                registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| {
-                    let state = e.state;
-                    e.state = EncoderState::Ended;
-                    (e.device, state, e.invalid.take(), e.encoder.take())
-                })?;
-            let problem = match state {
-                EncoderState::Ended => Some("the command encoder is already finished".to_owned()),
-                EncoderState::Locked => Some("a pass is still open".to_owned()),
-                EncoderState::Open => invalid,
-            };
-            let buffer = match (problem, finished) {
-                (None, Some(e)) => Some(e.finish()),
-                (problem, _) => {
-                    DeviceEntry::get(device)?.report(
-                        GpuErrorKind::Validation,
-                        format!(
-                            "finish: {}",
-                            problem.unwrap_or_else(|| "the command encoder is invalid".into())
-                        ),
-                    );
-                    None
-                }
-            };
-            Ok(registry::insert(CommandBufferEntry { buffer, device }))
+            finish(encoder)
         })
+    }
+
+    pub fn finish_plain(encoder: u32) -> Result<u32, String> {
+        guard(|| finish(encoder))
     }
 }
 
+fn open(entry: &DeviceEntry, name: &str) -> u32 {
+    let encoder = entry
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: label(name) });
+    registry::insert(CommandEncoderEntry {
+        encoder: Some(encoder),
+        device: entry.id,
+        state: EncoderState::Open,
+        invalid: None,
+    })
+}
+
+fn finish(encoder: u32) -> Result<u32, NativeError> {
+    let (device, state, invalid, finished) =
+        registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| {
+            let state = e.state;
+            e.state = EncoderState::Ended;
+            (e.device, state, e.invalid.take(), e.encoder.take())
+        })?;
+    let problem = match state {
+        EncoderState::Ended => Some("the command encoder is already finished".to_owned()),
+        EncoderState::Locked => Some("a pass is still open".to_owned()),
+        EncoderState::Open => invalid,
+    };
+    let buffer = match (problem, finished) {
+        (None, Some(e)) => Some(e.finish()),
+        (problem, _) => {
+            DeviceEntry::get(device)?.report(
+                GpuErrorKind::Validation,
+                format!(
+                    "finish: {}",
+                    problem.unwrap_or_else(|| "the command encoder is invalid".into())
+                ),
+            );
+            None
+        }
+    };
+    Ok(registry::insert(CommandBufferEntry { buffer, device }))
+}
+
 fn invalidate_open(id: Id, what: &str, reason: String) -> Result<(), NativeError> {
-    let (_, open) = admit(id, what)?;
-    if open {
-        invalidate(id, reason)?;
-    }
+    admit(id, what, |e| {
+        e.invalid.get_or_insert(reason);
+    })?;
     Ok(())
 }
 
@@ -871,4 +886,33 @@ fn row_alignment_problem(layout: &wgpu::TexelCopyBufferLayout) -> Option<String>
                 wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
             )
         })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_encoder_command_takes_one_write_lock() {
+        let encoder = registry::insert(CommandEncoderEntry {
+            encoder: None,
+            device: 0,
+            state: EncoderState::Open,
+            invalid: None,
+        });
+        let writes = || registry::locks_taken().1;
+        let before = writes();
+        assert_eq!(with_encoder(encoder, "test", |_| ()).unwrap(), None);
+        assert_eq!(writes() - before, 1);
+        let before = writes();
+        invalidate_open(encoder, "test", "broken".into()).unwrap();
+        assert_eq!(writes() - before, 1);
+        let before = writes();
+        assert_eq!(lock(encoder, "test").unwrap(), (0, true));
+        assert_eq!(writes() - before, 1);
+        assert_eq!(with_encoder(encoder, "test", |_| ()).unwrap(), None);
+        let invalid = registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| e.invalid.clone());
+        assert_eq!(invalid.unwrap().as_deref(), Some("broken"));
+        registry::release(encoder);
+    }
 }

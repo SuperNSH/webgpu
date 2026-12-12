@@ -1,6 +1,13 @@
 import { Buffer } from "buffer";
 import { describe, expect, test } from "nsh/test";
 import {
+  WgpuBuffer,
+  WgpuCommandEncoder,
+  WgpuComputePassEncoder,
+  WgpuRenderPassEncoder,
+  WgpuTextureView,
+} from "nsh-webgpu/native";
+import {
   GPUBufferUsage,
   GPUCommandBuffer as CommandBufferClass,
   GPUCommandEncoder as CommandEncoderClass,
@@ -385,4 +392,124 @@ test("hundreds of maps and onSubmittedWorkDone() in flight at once all settle", 
     values.push(d.queue.onSubmittedWorkDone().then(() => 4));
   }
   expect((await Promise.all(values)).filter((value) => value === 4).length).toBe(400);
+});
+
+describe("pass command batching", () => {
+  function counted<T extends object>(module: T): { calls: string[]; restore: () => void } {
+    const calls: string[] = [];
+    const table = module as Record<string, unknown>;
+    const originals = Object.keys(table).filter((name) => typeof table[name] === "function");
+    const saved = originals.map((name) => [name, table[name]] as const);
+    for (const [name, original] of saved) {
+      table[name] = (...args: unknown[]) => {
+        calls.push(name);
+        return (original as (...a: unknown[]) => unknown)(...args);
+      };
+    }
+    return {
+      calls,
+      restore: () => {
+        for (const [name, original] of saved) table[name] = original;
+      },
+    };
+  }
+
+  test("a pass's draws reach native in one call at end()", async () => {
+    const d = await device();
+    const target = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const vertices = d.createBuffer({ size: 64, usage: GPUBufferUsage.VERTEX });
+    const encoder = d.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store" }],
+    });
+    const render = counted(WgpuRenderPassEncoder);
+    try {
+      pass.setVertexBuffer(0, vertices);
+      pass.setViewport(0, 0, 4, 4, 0, 1);
+      pass.setScissorRect(0, 0, 4, 4);
+      pass.setStencilReference(1);
+      pass.end();
+    } finally {
+      render.restore();
+    }
+    expect(render.calls).toEqual(["encodeAndEnd"]);
+    d.queue.submit([encoder.finish()]);
+
+    const compute = d.createCommandEncoder();
+    const computePass = compute.beginComputePass();
+    const counting = counted(WgpuComputePassEncoder);
+    try {
+      computePass.pushDebugGroup("a");
+      computePass.popDebugGroup();
+      computePass.end();
+    } finally {
+      counting.restore();
+    }
+    expect(counting.calls).toEqual(["pushDebugGroup", "popDebugGroup", "encodeAndEnd"]);
+  });
+
+  test("per-frame objects come from flat native calls, odd descriptors from the checked path", async () => {
+    const d = await device();
+    const target = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const encoders = counted(WgpuCommandEncoder);
+    const buffers = counted(WgpuBuffer);
+    const views = counted(WgpuTextureView);
+    try {
+      const encoder = d.createCommandEncoder({ label: "frame" });
+      d.createCommandEncoder();
+      expect(thrown(() => d.createCommandEncoder({ label: 5 as unknown as string }))).toBe("TypeError");
+      encoder.finish();
+      d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST, label: "b" });
+      const odd = { size: 16, usage: GPUBufferUsage.COPY_DST, mappedAtCreation: 1 as unknown as boolean };
+      expect(thrown(() => d.createBuffer(odd))).toBe("TypeError");
+      target.createView();
+      target.createView({ label: "v" });
+    } finally {
+      encoders.restore();
+      buffers.restore();
+      views.restore();
+    }
+    expect(encoders.calls).toEqual(["createLabeled", "createLabeled", "create", "finishPlain"]);
+    expect(buffers.calls).toEqual(["createPlain", "create"]);
+    expect(views.calls).toEqual(["createDefault", "create"]);
+  });
+
+  test("an array is not a descriptor on the flat paths", async () => {
+    const d = await device();
+    expect(thrown(() => d.createCommandEncoder([] as unknown as GPUCommandEncoderDescriptor))).toBe("TypeError");
+    const encoder = d.createCommandEncoder();
+    expect(thrown(() => encoder.finish([] as unknown as GPUCommandBufferDescriptor))).toBe("TypeError");
+  });
+
+  test("a batched command still throws its TypeError where it is called", async () => {
+    const d = await device();
+    const target = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const buffer = d.createBuffer({ size: 64, usage: GPUBufferUsage.INDEX });
+    const pass = d.createCommandEncoder().beginRenderPass({
+      colorAttachments: [{ view: target.createView(), loadOp: "clear", storeOp: "store" }],
+    });
+    const message = (fn: () => unknown): string => {
+      try {
+        fn();
+        return "ok";
+      } catch (e) {
+        return `${(e as Error).name}: ${(e as Error).message}`;
+      }
+    };
+    expect(message(() => pass.setPipeline(buffer as unknown as GPURenderPipeline))).toMatch(
+      /^TypeError: object \d+ is not a RenderPipelineEntry$/,
+    );
+    expect(message(() => pass.setIndexBuffer(buffer, "uint8" as GPUIndexFormat))).toBe(
+      'TypeError: GPUIndexFormat: unknown variant `uint8`, expected one of ["uint16", "uint32"]',
+    );
+    expect(message(() => pass.setVertexBuffer(0, target as unknown as GPUBuffer))).toMatch(
+      /^TypeError: object \d+ is not a BufferEntry$/,
+    );
+    pass.end();
+    const errors: string[] = [];
+    d.pushErrorScope("validation");
+    pass.draw(3);
+    errors.push((await d.popErrorScope())?.message ?? "none");
+    expect(errors).toEqual(["draw: the render pass has ended"]);
+  });
 });

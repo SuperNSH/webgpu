@@ -1,10 +1,12 @@
 use std::{
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::{
     error::{NativeError, caught},
@@ -44,7 +46,9 @@ fn awaited_interval(since: Duration) -> Duration {
 const TRACKED: u64 = 1;
 const SUBMIT: u64 = 2;
 
+// why: Apple Silicon prefetches 128-byte pairs of lines, so a 64-byte alignment still shares one.
 #[derive(Default)]
+#[repr(align(128))]
 pub(crate) struct Submits(AtomicU64);
 
 impl Submits {
@@ -54,6 +58,11 @@ impl Submits {
 
     fn track(&self) {
         self.0.fetch_or(TRACKED, Ordering::AcqRel);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> bool {
+        self.load() & TRACKED != 0
     }
 
     fn untrack(&self, seen: u64) -> bool {
@@ -160,7 +169,7 @@ static STATE: Mutex<State> = Mutex::new(State {
 static WAKE: Condvar = Condvar::new();
 
 fn lock() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    STATE.lock()
 }
 
 fn schedule(
@@ -243,41 +252,39 @@ fn poll(device: &wgpu::Device) -> Result<bool, NativeError> {
 }
 
 fn run() {
+    let mut due: Vec<(wgpu::Device, u64)> = Vec::new();
+    let mut polled: Vec<Polled> = Vec::new();
+    let mut failed: Vec<(Slot, NativeError)> = Vec::new();
+    let mut gone: Vec<Entry> = Vec::new();
     let mut state = lock();
     loop {
         let now = Instant::now();
-        let due: Vec<(wgpu::Device, u64)> = state
-            .entries
-            .iter()
-            .filter(|e| e.due <= now)
-            .map(|e| (e.device.clone(), e.submits.load()))
-            .collect();
+        due.extend(
+            state
+                .entries
+                .iter()
+                .filter(|e| e.due <= now)
+                .map(|e| (e.device.clone(), e.submits.load())),
+        );
         if due.is_empty() {
             state.awake = false;
             state.wake_at = state.entries.iter().map(|e| e.due).min();
-            state = match state.wake_at {
-                None => WAKE.wait(state).unwrap_or_else(|e| e.into_inner()),
+            match state.wake_at {
+                None => WAKE.wait(&mut state),
                 Some(at) => {
-                    WAKE.wait_timeout(state, at.saturating_duration_since(now))
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0
+                    WAKE.wait_for(&mut state, at.saturating_duration_since(now));
                 }
-            };
+            }
             state.awake = true;
             continue;
         }
         // why: wgpu runs its callbacks inside `poll` and inside a device's drop, and they lock `STATE` again.
         drop(state);
-        let polled: Vec<Polled> = due
-            .into_iter()
-            .map(|(device, work)| Polled {
-                queue_empty: poll(&device),
-                device,
-                work,
-            })
-            .collect();
-        let mut failed = Vec::new();
-        let mut gone = Vec::new();
+        polled.extend(due.drain(..).map(|(device, work)| Polled {
+            queue_empty: poll(&device),
+            device,
+            work,
+        }));
         let now = Instant::now();
         state = lock();
         for polled in &polled {
@@ -289,11 +296,11 @@ fn run() {
             }
         }
         drop(state);
-        for (slot, error) in failed {
+        for (slot, error) in failed.drain(..) {
             pending::fill(&slot, Err(error));
         }
-        drop(gone);
-        drop(polled);
+        gone.clear();
+        polled.clear();
         state = lock();
     }
 }
@@ -310,6 +317,11 @@ mod tests {
         assert_eq!(at(10), Duration::from_millis(1));
         assert_eq!(at(100), Duration::from_millis(2));
         assert_eq!(at(60_000), Duration::from_millis(4));
+    }
+
+    #[test]
+    fn submit_counters_sit_on_cache_lines_of_their_own() {
+        assert_eq!(align_of::<Submits>(), 128);
     }
 
     #[test]

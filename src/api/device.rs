@@ -1,10 +1,12 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock},
+    ops::Deref,
+    sync::{Arc, OnceLock},
 };
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::{Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde_json::json;
 
 use crate::{
@@ -16,8 +18,7 @@ use crate::{
 
 pub(crate) type LostInfo = (String, String);
 
-#[derive(Clone)]
-pub struct DeviceEntry {
+pub struct DeviceInner {
     pub id: Id,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -25,20 +26,32 @@ pub struct DeviceEntry {
     pub(crate) lost: Arc<Mutex<Option<LostInfo>>>,
     pub(crate) adapter: Option<wgpu::Adapter>,
     pub(crate) staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
-    empty_vertex: Arc<OnceLock<wgpu::Buffer>>,
+    empty_vertex: OnceLock<wgpu::Buffer>,
     pub(crate) submits: Arc<pump::Submits>,
 }
 
-static RETIRED: Mutex<BTreeMap<Id, DeviceEntry>> = Mutex::new(BTreeMap::new());
+#[derive(Clone)]
+pub struct DeviceEntry(Arc<DeviceInner>);
 
-fn retired() -> std::sync::MutexGuard<'static, BTreeMap<Id, DeviceEntry>> {
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner())
+impl Deref for DeviceEntry {
+    type Target = DeviceInner;
+
+    fn deref(&self) -> &DeviceInner {
+        &self.0
+    }
+}
+
+static RETIRED: Mutex<FxHashMap<Id, DeviceEntry>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
+fn retired() -> MutexGuard<'static, FxHashMap<Id, DeviceEntry>> {
+    RETIRED.lock()
 }
 
 thread_local! {
-        #[allow(clippy::missing_const_for_thread_local)]
-    static LOST: RefCell<BTreeMap<Id, Callback<(String, String)>>> =
-        const { RefCell::new(BTreeMap::new()) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static LOST: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
+        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }
 
 impl DeviceEntry {
@@ -63,7 +76,7 @@ impl DeviceEntry {
                 errors.install(&device);
                 Self::forward_lost(&device, id, Arc::clone(&lost));
             }
-            DeviceEntry {
+            DeviceEntry(Arc::new(DeviceInner {
                 id,
                 device,
                 queue,
@@ -71,9 +84,9 @@ impl DeviceEntry {
                 lost,
                 adapter,
                 staging: Arc::default(),
-                empty_vertex: Arc::default(),
+                empty_vertex: OnceLock::new(),
                 submits: Arc::default(),
-            }
+            }))
         })
     }
 
@@ -84,10 +97,7 @@ impl DeviceEntry {
                 _ => "unknown",
             };
             let info = (reason.to_owned(), message);
-            lost_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(info.clone());
+            lost_slot.lock().get_or_insert(info.clone());
             let _ = LOST.try_with(|l| {
                 if let Some(listener) = l.borrow_mut().remove(&id) {
                     listener.post(info);
@@ -187,7 +197,7 @@ impl WgpuDevice {
     pub fn lost_info(device: u32) -> Result<JsonValue, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let lost = entry.lost.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let lost = entry.lost.lock().clone();
             Ok(match lost {
                 Some((reason, message)) => json!({ "reason": reason, "message": message }),
                 None => JsonValue::Null,
@@ -202,7 +212,6 @@ impl WgpuDevice {
             entry
                 .lost
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
                 .get_or_insert_with(|| ("destroyed".into(), String::new()));
             entry.errors.silence();
             forget_listeners(device);
@@ -236,4 +245,14 @@ fn forget_listeners(device: Id) {
         .ok()
         .flatten();
     drop(listener);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeviceEntry;
+
+    #[test]
+    fn a_device_entry_clones_one_reference() {
+        assert_eq!(size_of::<DeviceEntry>(), size_of::<usize>());
+    }
 }

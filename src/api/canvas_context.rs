@@ -1,21 +1,16 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::{Condvar, Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    api::{
-        device::DeviceEntry,
-        texture::TextureEntry,
-        texture_view::{expire_frames, forget_frames, track_frame},
-    },
+    api::{device::DeviceEntry, texture::TextureEntry, texture_view::TextureViewEntry},
     convert::parse,
     error::{ErrorName, GpuErrorKind, NativeError, guard},
     registry::{self, Id},
@@ -291,6 +286,7 @@ struct Context {
     occluded: bool,
     destroyed: bool,
     holders: u32,
+    frames: Vec<Id>,
 }
 
 impl Context {
@@ -307,6 +303,14 @@ impl Context {
     fn retired(&self, id: u32) -> bool {
         self.destroyed && self.holders == 0 && views::get(id).is_none()
     }
+
+    fn track_frame(&mut self, id: Id) {
+        // why: a context can present for its whole life without a reconfigure draining this.
+        if self.frames.len() >= 64 && self.frames.len().is_power_of_two() {
+            self.frames.retain(|id| registry::contains(*id));
+        }
+        self.frames.push(id);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -315,26 +319,32 @@ struct Native {
     width: f64,
     height: f64,
     scale: f64,
+    version: u32,
 }
 
-static CONTEXTS: Mutex<BTreeMap<u32, Context>> = Mutex::new(BTreeMap::new());
-static DESTROYED: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+static CONTEXTS: Mutex<FxHashMap<u32, Context>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+static DESTROYED: Mutex<FxHashSet<u32>> = Mutex::new(FxHashSet::with_hasher(FxBuildHasher));
 static IDLE: Condvar = Condvar::new();
-static NATIVE: Mutex<BTreeMap<u32, Native>> = Mutex::new(BTreeMap::new());
+static NATIVE: Mutex<FxHashMap<u32, Native>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 static NEXT_CONTEXT: AtomicU32 = AtomicU32::new(1);
+static NATIVE_VERSION: AtomicU32 = AtomicU32::new(1);
 static TEARDOWN_PANICS: AtomicUsize = AtomicUsize::new(0);
 
-fn contexts() -> MutexGuard<'static, BTreeMap<u32, Context>> {
-    CONTEXTS.lock().unwrap_or_else(|e| e.into_inner())
+fn contexts() -> MutexGuard<'static, FxHashMap<u32, Context>> {
+    CONTEXTS.lock()
 }
 
-fn idle_contexts(context_id: u32) -> MutexGuard<'static, BTreeMap<u32, Context>> {
+fn idle_contexts(context_id: u32) -> MutexGuard<'static, FxHashMap<u32, Context>> {
     let mut all = contexts();
     while all.get(&context_id).is_some_and(|ctx| ctx.busy) {
-        all = IDLE.wait(all).unwrap_or_else(|e| e.into_inner());
+        IDLE_WAITERS.fetch_add(1, Ordering::Relaxed);
+        IDLE.wait(&mut all);
+        IDLE_WAITERS.fetch_sub(1, Ordering::Relaxed);
     }
     all
 }
+
+static IDLE_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
 struct Busy(u32);
 
@@ -343,6 +353,20 @@ impl Busy {
         ctx.busy = true;
         Self(context_id)
     }
+
+    fn finish(self, all: &mut FxHashMap<u32, Context>) {
+        if let Some(ctx) = all.get_mut(&self.0) {
+            ctx.busy = false;
+        }
+        std::mem::forget(self);
+        wake_idle();
+    }
+}
+
+fn wake_idle() {
+    if IDLE_WAITERS.load(Ordering::Relaxed) > 0 {
+        IDLE.notify_all();
+    }
 }
 
 impl Drop for Busy {
@@ -350,16 +374,16 @@ impl Drop for Busy {
         if let Some(ctx) = contexts().get_mut(&self.0) {
             ctx.busy = false;
         }
-        IDLE.notify_all();
+        wake_idle();
     }
 }
 
-fn destroyed() -> MutexGuard<'static, BTreeSet<u32>> {
-    DESTROYED.lock().unwrap_or_else(|e| e.into_inner())
+fn destroyed() -> MutexGuard<'static, FxHashSet<u32>> {
+    DESTROYED.lock()
 }
 
-fn natives() -> MutexGuard<'static, BTreeMap<u32, Native>> {
-    NATIVE.lock().unwrap_or_else(|e| e.into_inner())
+fn natives() -> MutexGuard<'static, FxHashMap<u32, Native>> {
+    NATIVE.lock()
 }
 
 pub fn set_native(context_id: u32, pointer: usize, width: f64, height: f64, scale: f64) {
@@ -370,6 +394,7 @@ pub fn set_native(context_id: u32, pointer: usize, width: f64, height: f64, scal
             width,
             height,
             scale,
+            version: NATIVE_VERSION.fetch_add(1, Ordering::Relaxed),
         },
     );
 }
@@ -455,9 +480,97 @@ fn detach_view(context_id: u32) {
     drop(view);
 }
 
-fn retire(all: &mut BTreeMap<u32, Context>, context_id: u32) -> Option<Context> {
-    forget_frames(context_id);
+fn retire(all: &mut FxHashMap<u32, Context>, context_id: u32) -> Option<Context> {
     all.remove(&context_id)
+}
+
+pub(crate) fn track_frame(context: Option<u32>, id: Id) {
+    if let Some(context) = context
+        && let Some(ctx) = contexts().get_mut(&context)
+    {
+        ctx.track_frame(id);
+    }
+}
+
+fn expire_frames(context: u32) {
+    let ids = contexts()
+        .get_mut(&context)
+        .map(|ctx| std::mem::take(&mut ctx.frames))
+        .unwrap_or_default();
+    let mut textures = Vec::new();
+    let mut views = Vec::new();
+    for id in ids {
+        if let Ok(t) = registry::get::<TextureEntry>(id) {
+            if t.frame_of == Some(context) {
+                let texture = &t.texture;
+                textures.push((
+                    id,
+                    (t.device, texture.size(), texture.format(), texture.usage()),
+                ));
+            }
+        } else if let Ok(v) = registry::get::<TextureViewEntry>(id)
+            && v.frame_of == Some(context)
+        {
+            views.push((id, (v.device, v.view.texture().format())));
+        }
+    }
+    for (id, (device, size, format, usage)) in textures {
+        let Ok(entry) = DeviceEntry::get(device) else {
+            registry::release(id);
+            continue;
+        };
+        let texture = expired(&entry.device, size, format, usage);
+        texture.destroy();
+        registry::replace(
+            id,
+            TextureEntry {
+                texture,
+                device,
+                frame_of: None,
+            },
+        );
+    }
+    for (id, (device, format)) in views {
+        let Ok(entry) = DeviceEntry::get(device) else {
+            registry::release(id);
+            continue;
+        };
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let texture = expired(&entry.device, size, format, usage);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        texture.destroy();
+        registry::replace(
+            id,
+            TextureViewEntry {
+                view,
+                device,
+                frame_of: None,
+            },
+        );
+    }
+}
+
+fn expired(
+    device: &wgpu::Device,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("an expired canvas frame"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
 }
 
 fn log_error(context_id: u32, error: &str) {
@@ -705,6 +818,12 @@ impl WgpuCanvasContext {
             }
         };
         drop(gone);
+    }
+
+    pub fn native_size(context: u32, seen: u32) -> Option<Vec<f64>> {
+        let native = natives().get(&context).copied().unwrap_or_default();
+        (native.version != seen)
+            .then(|| vec![f64::from(native.version), native.width, native.height])
     }
 
     pub fn native_surface(context: u32) -> JsonValue {
@@ -978,10 +1097,12 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
         device: config.device_id,
         frame_of,
     });
-    track_frame(frame_of, id);
+    if frame_of.is_some() {
+        ctx.track_frame(id);
+    }
     ctx.frame = Some(Frame { id, source });
+    busy.finish(&mut all);
     drop(all);
-    drop(busy);
     Ok(id)
 }
 
@@ -1025,7 +1146,8 @@ pub fn context_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        Fit, Shown, alpha_mode, color_space, fitted, requested_color_space, show, shown_as,
+        Fit, Shown, WgpuCanvasContext, alpha_mode, color_space, fitted, natives,
+        requested_color_space, set_native, show, shown_as,
     };
     use wgpu::CompositeAlphaMode as A;
 
@@ -1198,6 +1320,23 @@ mod tests {
             color_space(S::ExtendedDisplayP3, C::SRGB | C::EXTENDED_SRGB),
             S::ExtendedSrgb
         );
+    }
+
+    #[test]
+    fn a_canvas_reports_its_view_size_only_when_it_changed() {
+        let context = WgpuCanvasContext::allocate_context_id();
+        set_native(context, 1, 30.0, 20.0, 2.0);
+        let size = WgpuCanvasContext::native_size(context, 0).expect("a first size");
+        assert_eq!(size[1..], [30.0, 20.0]);
+        assert_eq!(
+            WgpuCanvasContext::native_size(context, size[0] as u32),
+            None
+        );
+        set_native(context, 1, 40.0, 20.0, 2.0);
+        let resized =
+            WgpuCanvasContext::native_size(context, size[0] as u32).expect("the new size");
+        assert_eq!(resized[1..], [40.0, 20.0]);
+        natives().remove(&context);
     }
 
     #[test]

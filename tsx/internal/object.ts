@@ -35,6 +35,14 @@ export function handleOf(value: unknown, what: string): number {
   return value[HANDLE];
 }
 
+export function handleOfKind(value: unknown, what: string, entry: string): number {
+  const id = handleOf(value, what);
+  if ((value as { [Symbol.toStringTag]?: unknown })[Symbol.toStringTag] !== what) {
+    throw new TypeError(`object ${id} is not a ${entry}`);
+  }
+  return id;
+}
+
 export class ObjectBase implements Handled {
   label: string;
   readonly [HANDLE]: number;

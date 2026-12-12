@@ -1,9 +1,13 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    ops::Deref,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::Mutex;
 use serde::Deserialize;
 
 use crate::{
@@ -26,14 +30,24 @@ pub(crate) enum MapState {
     Mapped { offset: u64, size: u64, write: bool },
 }
 
-#[derive(Clone)]
-pub struct BufferEntry {
+pub struct BufferInner {
     pub buffer: wgpu::Buffer,
     pub device: Id,
     pub(crate) map: Arc<Mutex<MapState>>,
-    copy: Option<Arc<Mutex<Option<wgpu::Buffer>>>>,
-    written: Option<Arc<Mutex<Vec<u8>>>>,
-    destroyed: Arc<AtomicBool>,
+    copy: Option<Mutex<Option<wgpu::Buffer>>>,
+    written: Option<Mutex<Vec<u8>>>,
+    destroyed: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct BufferEntry(Arc<BufferInner>);
+
+impl Deref for BufferEntry {
+    type Target = BufferInner;
+
+    fn deref(&self) -> &BufferInner {
+        &self.0
+    }
 }
 
 fn reads_copies(device: &DeviceEntry, usage: wgpu::BufferUsages, mapped: bool) -> bool {
@@ -47,7 +61,9 @@ fn reads_copies(device: &DeviceEntry, usage: wgpu::BufferUsages, mapped: bool) -
 }
 
 pub fn wgpu_device(device: u32) -> Option<(wgpu::Device, wgpu::Queue)> {
-    DeviceEntry::get(device).ok().map(|d| (d.device, d.queue))
+    DeviceEntry::get(device)
+        .ok()
+        .map(|d| (d.device.clone(), d.queue.clone()))
 }
 
 impl BufferEntry {
@@ -56,11 +72,11 @@ impl BufferEntry {
     }
 
     fn map_state(&self) -> MapState {
-        self.map.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.map.lock().clone()
     }
 
     fn set_map_state(&self, state: MapState) {
-        *self.map.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        *self.map.lock() = state;
     }
 
     fn to_map(&self, device: &DeviceEntry, offset: u64, size: u64) -> wgpu::Buffer {
@@ -78,21 +94,21 @@ impl BufferEntry {
             encoder.copy_buffer_to_buffer(&self.buffer, offset, &fresh, offset, size);
             device.queue.submit([encoder.finish()]);
         }
-        *copy.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
+        *copy.lock() = Some(fresh.clone());
         fresh
     }
 
     fn mapped(&self) -> wgpu::Buffer {
         self.copy
             .as_ref()
-            .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .and_then(|c| c.lock().clone())
             .unwrap_or_else(|| self.buffer.clone())
     }
 
     fn written_bytes(&self, offset: u64, size: u64) -> Vec<u8> {
         let mut out = vec![0; size as usize];
         if let Some(written) = &self.written {
-            let written = written.lock().unwrap_or_else(|e| e.into_inner());
+            let written = written.lock();
             let start = (offset as usize).min(written.len());
             let end = (offset as usize + out.len()).min(written.len());
             out[..end - start].copy_from_slice(&written[start..end]);
@@ -104,7 +120,7 @@ impl BufferEntry {
         let Some(written) = &self.written else {
             return;
         };
-        let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written = written.lock();
         let end = offset as usize + bytes.len();
         if written.len() < end {
             written.resize(end, 0);
@@ -113,10 +129,7 @@ impl BufferEntry {
     }
 
     fn end_map(&self) {
-        let copy = self
-            .copy
-            .as_ref()
-            .and_then(|c| c.lock().unwrap_or_else(|e| e.into_inner()).take());
+        let copy = self.copy.as_ref().and_then(|c| c.lock().take());
         match copy {
             Some(copy) => copy.unmap(),
             None => self.buffer.unmap(),
@@ -166,6 +179,61 @@ fn mapped_range(
     Ok((offset, size, write))
 }
 
+fn create_buffer(entry: &DeviceEntry, desc: BufferDescriptor) -> Result<u32, NativeError> {
+    let device = entry.id;
+    if desc.mapped_at_creation && !desc.size.is_multiple_of(4) {
+        return Err(NativeError::new(
+            crate::error::ErrorName::RangeError,
+            format!(
+                "createBuffer: mappedAtCreation needs a size that is a multiple of 4, not {}",
+                desc.size
+            ),
+        ));
+    }
+    let usage = if desc.usage & !SPEC_USAGE != 0 {
+        entry.report(
+            GpuErrorKind::Validation,
+            format!(
+                "createBuffer: usage 0x{:x} has bits WebGPU does not define",
+                desc.usage
+            ),
+        );
+        wgpu::BufferUsages::empty()
+    } else {
+        wgpu::BufferUsages::from_bits_truncate(desc.usage)
+    };
+    let copied = reads_copies(entry, usage, desc.mapped_at_creation);
+    let buffer = entry.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
+        size: desc.size,
+        usage: if copied {
+            wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST
+        } else {
+            usage
+        },
+        mapped_at_creation: desc.mapped_at_creation,
+    });
+    let map = if desc.mapped_at_creation {
+        MapState::Mapped {
+            offset: 0,
+            size: desc.size,
+            write: true,
+        }
+    } else {
+        MapState::Unmapped
+    };
+    Ok(registry::insert(BufferEntry(Arc::new(BufferInner {
+        buffer,
+        device,
+        map: Arc::new(Mutex::new(map)),
+        copy: copied.then(Mutex::default),
+        written: usage
+            .contains(wgpu::BufferUsages::MAP_WRITE)
+            .then(Mutex::default),
+        destroyed: AtomicBool::new(false),
+    }))))
+}
+
 #[module]
 pub struct WgpuBuffer;
 
@@ -175,57 +243,26 @@ impl WgpuBuffer {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let desc: BufferDescriptor = parse("GPUBufferDescriptor", descriptor)?;
-            if desc.mapped_at_creation && !desc.size.is_multiple_of(4) {
-                return Err(NativeError::new(
-                    crate::error::ErrorName::RangeError,
-                    format!(
-                        "createBuffer: mappedAtCreation needs a size that is a multiple of 4, not {}",
-                        desc.size
-                    ),
-                ));
-            }
-            let usage = if desc.usage & !SPEC_USAGE != 0 {
-                entry.report(
-                    GpuErrorKind::Validation,
-                    format!(
-                        "createBuffer: usage 0x{:x} has bits WebGPU does not define",
-                        desc.usage
-                    ),
-                );
-                wgpu::BufferUsages::empty()
-            } else {
-                wgpu::BufferUsages::from_bits_truncate(desc.usage)
+            create_buffer(&entry, desc)
+        })
+    }
+
+    pub fn create_plain(
+        device: u32,
+        size: f64,
+        usage: u32,
+        mapped_at_creation: bool,
+        label: Option<String>,
+    ) -> Result<u32, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let desc = BufferDescriptor {
+                label: label.unwrap_or_default(),
+                size: size as u64,
+                usage,
+                mapped_at_creation,
             };
-            let copied = reads_copies(&entry, usage, desc.mapped_at_creation);
-            let buffer = entry.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
-                size: desc.size,
-                usage: if copied {
-                    wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST
-                } else {
-                    usage
-                },
-                mapped_at_creation: desc.mapped_at_creation,
-            });
-            let map = if desc.mapped_at_creation {
-                MapState::Mapped {
-                    offset: 0,
-                    size: desc.size,
-                    write: true,
-                }
-            } else {
-                MapState::Unmapped
-            };
-            Ok(registry::insert(BufferEntry {
-                buffer,
-                device,
-                map: Arc::new(Mutex::new(map)),
-                copy: copied.then(Arc::default),
-                written: usage
-                    .contains(wgpu::BufferUsages::MAP_WRITE)
-                    .then(Arc::default),
-                destroyed: Arc::default(),
-            }))
+            create_buffer(&entry, desc)
         })
     }
 
@@ -291,7 +328,7 @@ impl WgpuBuffer {
                 wgpu_mode,
                 offset..offset + size,
                 move |result| {
-                    let mut state = map.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = map.lock();
                     if matches!(&*state, MapState::Pending(s) if Arc::ptr_eq(s, &slot)) {
                         match result {
                             Ok(()) => {
@@ -418,16 +455,26 @@ mod tests {
     use crate::api::{gpu::Wgpu, queue::WgpuQueue};
 
     #[test]
+    fn a_buffer_entry_clones_one_reference() {
+        assert_eq!(size_of::<BufferEntry>(), size_of::<usize>());
+    }
+
+    #[test]
     fn a_buffer_read_through_copies_reads_what_it_holds() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
         let device = DeviceEntry::register(device, queue, None);
         let plain = WgpuBuffer::create(device, json!({ "size": 16, "usage": 0x0c })).unwrap();
-        let buffer = registry::insert(BufferEntry {
-            copy: Some(Arc::default()),
-            ..registry::get::<BufferEntry>(plain).unwrap()
-        });
+        let plain = registry::get::<BufferEntry>(plain).unwrap();
+        let buffer = registry::insert(BufferEntry(Arc::new(BufferInner {
+            buffer: plain.buffer.clone(),
+            device: plain.device,
+            map: Arc::new(Mutex::new(MapState::Unmapped)),
+            copy: Some(Mutex::default()),
+            written: None,
+            destroyed: AtomicBool::new(false),
+        })));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a runtime");

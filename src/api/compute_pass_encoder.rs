@@ -1,36 +1,48 @@
 use nsh_core::prelude::*;
+use smallvec::SmallVec;
 
 use crate::{
     api::{
-        bind_group::BindGroupEntry,
         buffer::BufferEntry,
         command_encoder::{self, OwnedComputePass},
         compute_pipeline::ComputePipelineEntry,
         device::DeviceEntry,
-        render_pass_encoder::{Made, Recording, immediates, record},
+        render_pass_encoder::{
+            Command, Late, Made, Offsets, Recording, bind_group, decode_batch, immediates, record,
+            record_batch, report_ended,
+        },
     },
-    bytes::{Bytes, DynamicOffsets},
+    bytes::{Batch, Bytes, DynamicOffsets, op, unknown_op},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
 
 pub(crate) enum ComputeCommand {
     SetPipeline(wgpu::ComputePipeline),
-    SetBindGroup(u32, Option<wgpu::BindGroup>, Vec<u32>),
+    SetBindGroup(u32, Option<wgpu::BindGroup>, Offsets),
     Dispatch(u32, u32, u32),
     DispatchIndirect(wgpu::Buffer, u64),
-    SetImmediates(u32, Vec<u8>),
-    PushDebugGroup(String),
+    SetImmediates(u32, Box<[u8]>),
+    PushDebugGroup(Box<str>),
     PopDebugGroup,
-    InsertDebugMarker(String),
+    InsertDebugMarker(Box<str>),
 }
 
-fn replay(pass: &mut wgpu::ComputePass<'_>, commands: &[ComputeCommand]) {
+impl Command for ComputeCommand {
+    fn bind_offsets(&mut self) -> Option<&mut Offsets> {
+        match self {
+            ComputeCommand::SetBindGroup(_, _, offsets) => Some(offsets),
+            _ => None,
+        }
+    }
+}
+
+fn replay(pass: &mut wgpu::ComputePass<'_>, commands: &[ComputeCommand], offsets: &[u32]) {
     for command in commands {
         match command {
             ComputeCommand::SetPipeline(p) => pass.set_pipeline(p),
-            ComputeCommand::SetBindGroup(i, g, offsets) => {
-                pass.set_bind_group(*i, g.as_ref(), offsets)
+            ComputeCommand::SetBindGroup(i, g, o) => {
+                pass.set_bind_group(*i, g.as_ref(), o.of(offsets))
             }
             ComputeCommand::Dispatch(x, y, z) => pass.dispatch_workgroups(*x, *y, *z),
             ComputeCommand::DispatchIndirect(b, o) => pass.dispatch_workgroups_indirect(b, *o),
@@ -47,6 +59,7 @@ pub struct ComputePassEntry {
     pub encoder: Id,
     target: Option<OwnedComputePass>,
     commands: Vec<ComputeCommand>,
+    offsets: Vec<u32>,
     error: Option<String>,
     ended: bool,
 }
@@ -63,8 +76,124 @@ impl ComputePassEntry {
             encoder,
             target: Some(target),
             commands: Vec::new(),
+            offsets: Vec::new(),
             error,
             ended: false,
+        }
+    }
+
+    fn end(&mut self) -> Result<EndedPass, Id> {
+        if self.ended {
+            return Err(self.device);
+        }
+        self.ended = true;
+        Ok(EndedPass {
+            encoder: self.encoder,
+            error: self.error.take(),
+            commands: std::mem::take(&mut self.commands),
+            offsets: std::mem::take(&mut self.offsets),
+            target: self.target.take(),
+        })
+    }
+}
+
+struct EndedPass {
+    encoder: Id,
+    error: Option<String>,
+    commands: Vec<ComputeCommand>,
+    offsets: Vec<u32>,
+    target: Option<OwnedComputePass>,
+}
+
+impl EndedPass {
+    fn replay(self) -> Result<(), NativeError> {
+        let Self {
+            encoder,
+            error,
+            commands,
+            offsets,
+            target,
+        } = self;
+        command_encoder::unlock(encoder, error, |e| {
+            if let Some(target) = &target {
+                target.run(e, |p| replay(p, &commands, &offsets));
+            }
+        })
+    }
+}
+
+fn set_pipeline(pipeline: u32) -> Result<Made<ComputeCommand>, NativeError> {
+    registry::with(pipeline, |p: &ComputePipelineEntry| {
+        Ok(ComputeCommand::SetPipeline(p.pipeline.clone()))
+    })
+}
+
+fn set_bind_group(index: u32, group: Option<u32>) -> Result<Made<ComputeCommand>, NativeError> {
+    Ok(bind_group(group)?.map(|g| ComputeCommand::SetBindGroup(index, g, Offsets::default())))
+}
+
+fn dispatch_indirect(buffer: u32, offset: f64) -> Result<Made<ComputeCommand>, NativeError> {
+    let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+    let buffer = registry::with(buffer, |b: &BufferEntry| b.buffer.clone())?;
+    if !offset.is_multiple_of(4) || offset.checked_add(12).is_none_or(|e| e > buffer.size()) {
+        return Ok(Err(format!(
+            "indirectOffset {offset} must be a multiple of 4 with 12 bytes of arguments inside the buffer's {} bytes",
+            buffer.size()
+        )));
+    }
+    Ok(Ok(ComputeCommand::DispatchIndirect(buffer, offset)))
+}
+
+fn decode(
+    batch: &mut Batch<'_>,
+    offsets: &mut SmallVec<[u32; 8]>,
+    _device: Id,
+) -> Result<(&'static str, Made<ComputeCommand>), NativeError> {
+    Ok(match batch.u32()? {
+        op::SET_PIPELINE => ("setPipeline", set_pipeline(batch.u32()?)?),
+        op::SET_BIND_GROUP => {
+            let (index, group) = (batch.u32()?, batch.opt_u32()?);
+            batch.offsets(offsets)?;
+            ("setBindGroup", set_bind_group(index, group)?)
+        }
+        op::DISPATCH => {
+            let x = batch.u32()?;
+            let (y, z) = (batch.opt_u32()?, batch.opt_u32()?);
+            let dispatch = ComputeCommand::Dispatch(x, y.unwrap_or(1), z.unwrap_or(1));
+            ("dispatchWorkgroups", Ok(dispatch))
+        }
+        op::DISPATCH_INDIRECT => {
+            let (buffer, offset) = (batch.u32()?, batch.f64()?);
+            (
+                "dispatchWorkgroupsIndirect",
+                dispatch_indirect(buffer, offset)?,
+            )
+        }
+        other => return Err(unknown_op(other)),
+    })
+}
+
+fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
+    let device = registry::with(pass, |p: &ComputePassEntry| p.device)?;
+    let (decoded, failed) = decode_batch(commands, device, decode);
+    let mut late = Late::new();
+    let ended = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
+        record_batch(p, decoded, &mut late);
+        (end && failed.is_none()).then(|| p.end())
+    })?;
+    report_ended::<ComputePassEntry>(device, &late)?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    match ended {
+        None => Ok(()),
+        Some(Ok(ended)) => ended.replay(),
+        Some(Err(device)) => {
+            DeviceEntry::get(device)?.report(
+                GpuErrorKind::Validation,
+                "end: the compute pass has already ended",
+            );
+            Ok(())
         }
     }
 }
@@ -81,6 +210,9 @@ impl Recording for ComputePassEntry {
     fn commands(&mut self) -> &mut Vec<ComputeCommand> {
         &mut self.commands
     }
+    fn offsets(&mut self) -> &mut Vec<u32> {
+        &mut self.offsets
+    }
     fn error(&mut self) -> &mut Option<String> {
         &mut self.error
     }
@@ -91,7 +223,7 @@ fn rec(
     what: &str,
     make: impl FnOnce() -> Result<Made<ComputeCommand>, NativeError>,
 ) -> Result<(), String> {
-    guard(|| record::<ComputePassEntry>(pass, what, make))
+    guard(|| record::<ComputePassEntry>(pass, what, &[], make))
 }
 
 #[module]
@@ -99,11 +231,16 @@ pub struct WgpuComputePassEncoder;
 
 #[module]
 impl WgpuComputePassEncoder {
+    pub fn encode(pass: u32, commands: Bytes) -> Result<(), String> {
+        guard(|| encode(pass, &commands.0, false))
+    }
+
+    pub fn encode_and_end(pass: u32, commands: Bytes) -> Result<(), String> {
+        guard(|| encode(pass, &commands.0, true))
+    }
+
     pub fn set_pipeline(pass: u32, pipeline: u32) -> Result<(), String> {
-        rec(pass, "setPipeline", || {
-            let p = registry::get::<ComputePipelineEntry>(pipeline)?.pipeline;
-            Ok(Ok(ComputeCommand::SetPipeline(p)))
-        })
+        rec(pass, "setPipeline", || set_pipeline(pipeline))
     }
 
     pub fn set_bind_group(
@@ -112,18 +249,10 @@ impl WgpuComputePassEncoder {
         bind_group: Option<u32>,
         dynamic_offsets: DynamicOffsets,
     ) -> Result<(), String> {
-        rec(pass, "setBindGroup", || {
-            let group = bind_group
-                .map(registry::get::<BindGroupEntry>)
-                .transpose()?;
-            if group.as_ref().is_some_and(|g| !g.valid) {
-                return Ok(Err("the bind group is invalid".into()));
-            }
-            Ok(Ok(ComputeCommand::SetBindGroup(
-                index,
-                group.map(|g| g.bind_group),
-                dynamic_offsets.0,
-            )))
+        guard(|| {
+            record::<ComputePassEntry>(pass, "setBindGroup", &dynamic_offsets.0, || {
+                set_bind_group(index, bind_group)
+            })
         })
     }
 
@@ -148,16 +277,7 @@ impl WgpuComputePassEncoder {
         indirect_offset: f64,
     ) -> Result<(), String> {
         rec(pass, "dispatchWorkgroupsIndirect", || {
-            let offset = command_encoder::enforce_u64("indirectOffset", indirect_offset)?;
-            let buffer = registry::get::<BufferEntry>(indirect_buffer)?.buffer;
-            if !offset.is_multiple_of(4) || offset.checked_add(12).is_none_or(|e| e > buffer.size())
-            {
-                return Ok(Err(format!(
-                    "indirectOffset {offset} must be a multiple of 4 with 12 bytes of arguments inside the buffer's {} bytes",
-                    buffer.size()
-                )));
-            }
-            Ok(Ok(ComputeCommand::DispatchIndirect(buffer, offset)))
+            dispatch_indirect(indirect_buffer, indirect_offset)
         })
     }
 
@@ -169,7 +289,7 @@ impl WgpuComputePassEncoder {
 
     pub fn push_debug_group(pass: u32, group_label: String) -> Result<(), String> {
         rec(pass, "pushDebugGroup", || {
-            Ok(Ok(ComputeCommand::PushDebugGroup(group_label)))
+            Ok(Ok(ComputeCommand::PushDebugGroup(group_label.into())))
         })
     }
 
@@ -181,45 +301,18 @@ impl WgpuComputePassEncoder {
 
     pub fn insert_debug_marker(pass: u32, marker_label: String) -> Result<(), String> {
         rec(pass, "insertDebugMarker", || {
-            Ok(Ok(ComputeCommand::InsertDebugMarker(marker_label)))
+            Ok(Ok(ComputeCommand::InsertDebugMarker(marker_label.into())))
         })
     }
 
     pub fn end(pass: u32) -> Result<(), String> {
-        guard(|| {
-            let taken = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
-                if p.ended {
-                    return Err(p.device);
-                }
-                p.ended = true;
-                Ok((
-                    p.encoder,
-                    p.error.take(),
-                    std::mem::take(&mut p.commands),
-                    p.target.take(),
-                ))
-            })?;
-            let (encoder, error, commands, target) = match taken {
-                Ok(t) => t,
-                Err(device) => {
-                    DeviceEntry::get(device)?.report(
-                        GpuErrorKind::Validation,
-                        "end: the compute pass has already ended",
-                    );
-                    return Ok(());
-                }
-            };
-            command_encoder::unlock(encoder, error, |e| {
-                if let Some(target) = &target {
-                    target.run(e, |p| replay(p, &commands));
-                }
-            })
-        })
+        guard(|| encode(pass, &[], true))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::api::bind_group::BindGroupEntry;
     use serde_json::json;
 
     use super::*;
@@ -236,7 +329,7 @@ mod tests {
         let id = WgpuBuffer::create(device, json!({ "size": bytes.len(), "usage": usage | 0x8 }))
             .unwrap();
         WgpuQueue::write_buffer(device, id, 0.0, Bytes(bytes.to_vec())).unwrap();
-        (id, registry::get::<BufferEntry>(id).unwrap().buffer)
+        (id, registry::get::<BufferEntry>(id).unwrap().buffer.clone())
     }
 
     fn read(device: &wgpu::Device, queue_device: Id, buffer: Id, size: u64) -> Vec<u8> {
@@ -254,7 +347,7 @@ mod tests {
         .unwrap();
         let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
         WgpuQueue::submit(queue_device, vec![commands]).unwrap();
-        let out = registry::get::<BufferEntry>(out).unwrap().buffer;
+        let out = registry::get::<BufferEntry>(out).unwrap().buffer.clone();
         out.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let bytes = out
@@ -472,7 +565,7 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
                 pass,
                 0,
                 Some(group),
-                DynamicOffsets(vec![offset]),
+                DynamicOffsets([offset].into_iter().collect()),
             )
             .unwrap();
             WgpuComputePassEncoder::dispatch_workgroups(pass, 1, None, None).unwrap();
@@ -483,6 +576,32 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
                 read(&wgpu_device, device, out_id, 4),
                 expected.to_le_bytes()
             );
+        }
+    }
+    #[test]
+    fn a_batch_naming_its_own_pass_as_a_resource_is_a_type_error() {
+        let (device_id, _device) = device();
+        let encoder = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
+        let id = f64::from(pass);
+        let batches = [
+            vec![f64::from(op::SET_PIPELINE), id],
+            vec![f64::from(op::SET_BIND_GROUP), 0.0, id, 0.0],
+            vec![f64::from(op::DISPATCH_INDIRECT), id, 0.0],
+        ];
+        for ops in batches {
+            let bytes: Vec<u8> = ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(encode(pass, &bytes, false).map_err(|e| e.name));
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("encode deadlocked");
+            assert_eq!(result, Err(crate::error::ErrorName::TypeError), "{ops:?}");
+        }
+        for id in [pass, encoder, device_id] {
+            registry::release(id);
         }
     }
 }

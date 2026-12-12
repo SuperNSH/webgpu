@@ -22,6 +22,25 @@ pub struct ImageBitmapEntry {
     pub premultiplied: bool,
 }
 
+const RECIPROCALS: [u64; 256] = {
+    let mut table = [0; 256];
+    let mut alpha = 1;
+    while alpha < 256 {
+        table[alpha] = (1u64 << 32).div_ceil(alpha as u64);
+        alpha += 1;
+    }
+    table
+};
+
+fn premultiply(value: u32, alpha: u32) -> u8 {
+    (((value * alpha + 127) * 0x8081) >> 23) as u8
+}
+
+fn unpremultiply(value: u32, alpha: u32) -> u8 {
+    let quotient = (u64::from(value * 255 + (alpha >> 1)) * RECIPROCALS[alpha as usize]) >> 32;
+    quotient.min(255) as u8
+}
+
 pub fn convert_alpha(data: &mut [u8], source_premultiplied: bool, destination_premultiplied: bool) {
     if source_premultiplied == destination_premultiplied {
         return;
@@ -31,11 +50,9 @@ pub fn convert_alpha(data: &mut [u8], source_premultiplied: bool, destination_pr
         for c in &mut px[..3] {
             let value = u32::from(*c);
             *c = if destination_premultiplied {
-                ((value * alpha + 127) / 255) as u8
+                premultiply(value, alpha)
             } else {
-                (value * 255 + (alpha >> 1))
-                    .checked_div(alpha)
-                    .map_or(0, |v| v.min(255) as u8)
+                unpremultiply(value, alpha)
             };
         }
     }
@@ -305,6 +322,25 @@ impl WgpuImageBitmap {
     pub fn close(bitmap: u32) {
         if registry::get::<ImageBitmapEntry>(bitmap).is_ok() {
             registry::release(bitmap);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{premultiply, unpremultiply};
+
+    #[test]
+    fn alpha_conversion_matches_exact_division_for_every_byte_pair() {
+        for alpha in 0..=255u32 {
+            for value in 0..=255u32 {
+                let multiplied = ((value * alpha + 127) / 255) as u8;
+                assert_eq!(premultiply(value, alpha), multiplied, "{value} * {alpha}");
+                let divided = (value * 255 + (alpha >> 1))
+                    .checked_div(alpha)
+                    .map_or(0, |v| v.min(255) as u8);
+                assert_eq!(unpremultiply(value, alpha), divided, "{value} / {alpha}");
+            }
         }
     }
 }

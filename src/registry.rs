@@ -1,8 +1,6 @@
-use std::{
-    any::type_name,
-    collections::VecDeque,
-    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
-};
+use std::any::type_name;
+
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::{
     api::{
@@ -22,11 +20,12 @@ use crate::{
 
 pub type Id = u32;
 
-const INDEX_BITS: u32 = 19;
-const GENERATION_BITS: u32 = 8;
+const INDEX_BITS: u32 = 16;
+const GENERATION_BITS: u32 = 11;
 const INDEX_MASK: u32 = (1 << INDEX_BITS) - 1;
 const GENERATION_MASK: u32 = (1 << GENERATION_BITS) - 1;
 const TAG_SHIFT: u32 = INDEX_BITS + GENERATION_BITS;
+const NO_SLOT: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Key {
@@ -49,14 +48,30 @@ impl Key {
     }
 }
 
+enum EntrySlot<T> {
+    Occupied(T),
+    Reserved,
+    Vacant { next_free: u32 },
+}
+
 struct Slot<T> {
     generation: u32,
-    value: Option<T>,
+    entry: EntrySlot<T>,
+}
+
+impl<T> Slot<T> {
+    fn value(&self) -> Option<&T> {
+        match &self.entry {
+            EntrySlot::Occupied(value) => Some(value),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) struct Slab<T> {
     slots: Vec<Slot<T>>,
-    free: VecDeque<u32>,
+    free_head: u32,
+    free_tail: u32,
     live: usize,
 }
 
@@ -64,13 +79,37 @@ impl<T> Slab<T> {
     const fn new() -> Self {
         Self {
             slots: Vec::new(),
-            free: VecDeque::new(),
+            free_head: NO_SLOT,
+            free_tail: NO_SLOT,
             live: 0,
         }
     }
 
+    fn pop_free(&mut self) -> Option<u32> {
+        let index = self.free_head;
+        let slot = self.slots.get_mut(index as usize)?;
+        let EntrySlot::Vacant { next_free } = slot.entry else {
+            unreachable!("nsh-webgpu: the free list points at a used slot");
+        };
+        slot.entry = EntrySlot::Reserved;
+        self.free_head = next_free;
+        if next_free == NO_SLOT {
+            self.free_tail = NO_SLOT;
+        }
+        Some(index)
+    }
+
+    fn push_free(&mut self, index: u32) {
+        self.slots[index as usize].entry = EntrySlot::Vacant { next_free: NO_SLOT };
+        match self.slots.get_mut(self.free_tail as usize) {
+            Some(tail) => tail.entry = EntrySlot::Vacant { next_free: index },
+            None => self.free_head = index,
+        }
+        self.free_tail = index;
+    }
+
     fn reserve(&mut self, tag: u32) -> Id {
-        let index = match self.free.pop_front() {
+        let index = match self.pop_free() {
             Some(index) => index,
             None => {
                 let index = self.slots.len() as u32;
@@ -80,7 +119,7 @@ impl<T> Slab<T> {
                 );
                 self.slots.push(Slot {
                     generation: 0,
-                    value: None,
+                    entry: EntrySlot::Reserved,
                 });
                 index
             }
@@ -111,26 +150,43 @@ impl<T> Slab<T> {
     }
 
     fn get(&self, key: Key) -> Option<&T> {
-        self.slot(key)?.value.as_ref()
+        self.slot(key)?.value()
     }
 
     fn get_mut(&mut self, key: Key) -> Option<&mut T> {
-        self.slot_mut(key)?.value.as_mut()
+        match &mut self.slot_mut(key)?.entry {
+            EntrySlot::Occupied(value) => Some(value),
+            _ => None,
+        }
     }
 
     fn fill(&mut self, key: Key, value: T) -> Option<T> {
-        let slot = self.slot_mut(key)?;
-        let old = slot.value.replace(value);
-        if old.is_none() {
-            self.live += 1;
+        let slot = self
+            .slots
+            .get_mut(key.index as usize)
+            .filter(|s| s.generation == key.generation)?;
+        match &mut slot.entry {
+            EntrySlot::Occupied(old) => Some(std::mem::replace(old, value)),
+            EntrySlot::Reserved => {
+                slot.entry = EntrySlot::Occupied(value);
+                self.live += 1;
+                None
+            }
+            EntrySlot::Vacant { .. } => None,
         }
-        old
     }
 
     fn remove(&mut self, key: Key) -> Option<T> {
-        let value = self.slot_mut(key)?.value.take()?;
+        let slot = self.slot_mut(key)?;
+        if !matches!(slot.entry, EntrySlot::Occupied(_)) {
+            return None;
+        }
+        let EntrySlot::Occupied(value) = std::mem::replace(&mut slot.entry, EntrySlot::Reserved)
+        else {
+            unreachable!()
+        };
         self.live -= 1;
-        self.free.push_back(key.index);
+        self.push_free(key.index);
         Some(value)
     }
 }
@@ -143,12 +199,26 @@ impl<T> Table<T> {
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Slab<T>> {
-        self.0.read().unwrap_or_else(|e| e.into_inner())
+        #[cfg(test)]
+        LOCKS.with(|l| l.set((l.get().0 + 1, l.get().1)));
+        self.0.read()
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, Slab<T>> {
-        self.0.write().unwrap_or_else(|e| e.into_inner())
+        #[cfg(test)]
+        LOCKS.with(|l| l.set((l.get().0, l.get().1 + 1)));
+        self.0.write()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOCKS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn locks_taken() -> (usize, usize) {
+    LOCKS.with(std::cell::Cell::get)
 }
 
 pub(crate) trait Entry: Sized + Send + Sync + 'static {
@@ -237,6 +307,10 @@ fn missing<T>(id: Id) -> NativeError {
     }
 }
 
+pub(crate) fn tag_of(id: Id) -> u32 {
+    Key::of(id).tag
+}
+
 fn key_of<T: Entry>(id: Id) -> Option<Key> {
     Some(Key::of(id)).filter(|key| key.tag == T::TAG)
 }
@@ -246,10 +320,10 @@ pub(crate) fn insert<T: Entry>(entry: T) -> Id {
 }
 
 pub(crate) fn insert_with<T: Entry>(make: impl FnOnce(Id) -> T) -> Id {
-    let id = T::table().write().reserve(T::TAG);
-    let entry = make(id);
-    let old = T::table().write().fill(Key::of(id), entry);
-    drop(old);
+    let mut table = T::table().write();
+    let id = table.reserve(T::TAG);
+    let old = table.fill(Key::of(id), make(id));
+    debug_assert!(old.is_none());
     id
 }
 
@@ -257,6 +331,11 @@ pub(crate) fn get<T: Entry + Clone>(id: Id) -> Result<T, NativeError> {
     key_of::<T>(id)
         .and_then(|key| T::table().read().get(key).cloned())
         .ok_or_else(|| missing::<T>(id))
+}
+
+pub(crate) fn with<T: Entry, R>(id: Id, f: impl FnOnce(&T) -> R) -> Result<R, NativeError> {
+    let found = key_of::<T>(id).and_then(|key| T::table().read().get(key).map(f));
+    found.ok_or_else(|| missing::<T>(id))
 }
 
 pub(crate) fn contains(id: Id) -> bool {
@@ -297,7 +376,7 @@ pub(crate) fn find<T: Entry, R>(f: impl Fn(&T) -> Option<R>) -> Vec<(Id, R)> {
         .iter()
         .zip(0..)
         .filter_map(|(slot, index)| {
-            let found = f(slot.value.as_ref()?)?;
+            let found = f(slot.value()?)?;
             let key = Key {
                 tag: T::TAG,
                 generation: slot.generation,
@@ -357,6 +436,48 @@ mod tests {
         slab.fill(Key::of(second), 2);
         assert_eq!(slab.get(Key::of(second)), Some(&2));
         assert_eq!(slab.live, 1);
+    }
+
+    #[test]
+    fn a_stale_id_stays_rejected_past_256_reuses_of_its_slot() {
+        let mut slab = Slab::<u32>::new();
+        let stale = slab.reserve(2);
+        slab.fill(Key::of(stale), 0);
+        slab.remove(Key::of(stale));
+        for reuse in 1..=1024 {
+            let id = slab.reserve(2);
+            assert_eq!(Key::of(id).index, Key::of(stale).index);
+            slab.fill(Key::of(id), reuse);
+            assert_eq!(slab.get(Key::of(stale)), None, "reuse {reuse}");
+            slab.remove(Key::of(id));
+        }
+    }
+
+    #[test]
+    fn an_insert_takes_one_write_lock() {
+        let before = locks_taken();
+        let id = insert(CommandBufferEntry {
+            buffer: None,
+            device: 0,
+        });
+        let after = locks_taken();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 1));
+        release(id);
+    }
+
+    #[test]
+    fn freed_slots_are_reused_first_freed_first() {
+        let mut slab = Slab::<u8>::new();
+        let ids: Vec<Id> = (0..3).map(|_| slab.reserve(1)).collect();
+        for (id, value) in ids.iter().zip(0..) {
+            slab.fill(Key::of(*id), value);
+        }
+        for i in [1, 0, 2] {
+            assert_eq!(slab.remove(Key::of(ids[i])), Some(i as u8));
+        }
+        let reused: Vec<u32> = (0..4).map(|_| Key::of(slab.reserve(1)).index).collect();
+        assert_eq!(reused, [1, 0, 2, 3]);
+        assert_eq!(slab.live, 0);
     }
 
     #[test]
