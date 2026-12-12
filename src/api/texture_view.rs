@@ -1,10 +1,9 @@
 use nsh_core::{JsonValue, prelude::*};
-use parking_lot::{Mutex, MutexGuard};
-use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::Deserialize;
 
 use crate::{
     api::{
+        canvas_context::track_frame,
         device::DeviceEntry,
         texture::{TextureEntry, spec_format},
     },
@@ -55,106 +54,6 @@ impl TextureViewEntry {
             frame_of: texture.frame_of,
         }
     }
-}
-
-static FRAMES: Mutex<FxHashMap<u32, Vec<Id>>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
-
-fn frames() -> MutexGuard<'static, FxHashMap<u32, Vec<Id>>> {
-    FRAMES.lock()
-}
-
-pub(crate) fn track_frame(context: Option<u32>, id: Id) {
-    if let Some(context) = context {
-        let mut frames = frames();
-        let ids = frames.entry(context).or_default();
-        // why: a context can present for its whole life without a reconfigure draining this.
-        if ids.len() >= 64 && ids.len().is_power_of_two() {
-            ids.retain(|id| registry::contains(*id));
-        }
-        ids.push(id);
-    }
-}
-
-pub(crate) fn forget_frames(context: u32) {
-    frames().remove(&context);
-}
-
-pub(crate) fn expire_frames(context: u32) {
-    let ids = frames().remove(&context).unwrap_or_default();
-    let mut textures = Vec::new();
-    let mut views = Vec::new();
-    for id in ids {
-        if let Ok(t) = registry::get::<TextureEntry>(id) {
-            if t.frame_of == Some(context) {
-                let texture = &t.texture;
-                textures.push((
-                    id,
-                    (t.device, texture.size(), texture.format(), texture.usage()),
-                ));
-            }
-        } else if let Ok(v) = registry::get::<TextureViewEntry>(id)
-            && v.frame_of == Some(context)
-        {
-            views.push((id, (v.device, v.view.texture().format())));
-        }
-    }
-    for (id, (device, size, format, usage)) in textures {
-        let Ok(entry) = DeviceEntry::get(device) else {
-            registry::release(id);
-            continue;
-        };
-        let texture = expired(&entry.device, size, format, usage);
-        texture.destroy();
-        registry::replace(
-            id,
-            TextureEntry {
-                texture,
-                device,
-                frame_of: None,
-            },
-        );
-    }
-    for (id, (device, format)) in views {
-        let Ok(entry) = DeviceEntry::get(device) else {
-            registry::release(id);
-            continue;
-        };
-        let size = wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        };
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let texture = expired(&entry.device, size, format, usage);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        texture.destroy();
-        registry::replace(
-            id,
-            TextureViewEntry {
-                view,
-                device,
-                frame_of: None,
-            },
-        );
-    }
-}
-
-fn expired(
-    device: &wgpu::Device,
-    size: wgpu::Extent3d,
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("an expired canvas frame"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-    })
 }
 
 #[module]

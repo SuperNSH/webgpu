@@ -17,6 +17,9 @@ interface Shared {
   current: { id: number; texture: GPUTexture } | null;
   mounted: MountedColorSpace | null;
   warned: boolean;
+  viewVersion: number;
+  viewWidth: number;
+  viewHeight: number;
 }
 
 const shared = new Map<number, Shared>();
@@ -34,7 +37,16 @@ const released =
 function stateOf(contextId: number): Shared {
   let state = shared.get(contextId);
   if (!state) {
-    state = { configuration: null, device: null, current: null, mounted: null, warned: false };
+    state = {
+      configuration: null,
+      device: null,
+      current: null,
+      mounted: null,
+      warned: false,
+      viewVersion: 0,
+      viewWidth: 0,
+      viewHeight: 0,
+    };
     shared.set(contextId, state);
   }
   return state;
@@ -241,10 +253,11 @@ export class GPUCanvasContext implements SpecGPUCanvasContext {
       sampleCount: 1,
     });
     state.current = { id, texture };
-    const view = nativeSurface(this.#contextId);
-    if (view.width > 0 && view.height > 0) {
-      this.#canvas.clientWidth = view.width;
-      this.#canvas.clientHeight = view.height;
+    const view = call(() => WgpuCanvasContext.nativeSize(this.#contextId, state.viewVersion));
+    if (view) [state.viewVersion, state.viewWidth, state.viewHeight] = view;
+    if (state.viewWidth > 0 && state.viewHeight > 0) {
+      this.#canvas.clientWidth = state.viewWidth;
+      this.#canvas.clientHeight = state.viewHeight;
     }
     return texture;
   }
