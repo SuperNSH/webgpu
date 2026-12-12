@@ -12,7 +12,7 @@ use crate::{
         render_pipeline::RenderPipelineEntry,
     },
     bytes::Bytes,
-    convert::{Color, parse},
+    convert::read,
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -222,7 +222,7 @@ pub(crate) fn set_bind_group(
 }
 
 pub(crate) fn set_vertex_buffer(
-    device: Id,
+    device: impl FnOnce() -> Result<Id, NativeError>,
     slot: u32,
     buffer: Option<u32>,
     offset: f64,
@@ -245,7 +245,7 @@ pub(crate) fn set_vertex_buffer(
             Some((buffer, range)),
         ))),
         Ok(None) => {
-            let empty = DeviceEntry::get(device)?.empty_vertex_buffer();
+            let empty = DeviceEntry::get(device()?)?.empty_vertex_buffer();
             Ok(Ok(DrawCommand::SetVertexBuffer(slot, Some((empty, 0..4)))))
         }
         Err(e) => Ok(Err(e)),
@@ -254,11 +254,20 @@ pub(crate) fn set_vertex_buffer(
 
 pub(crate) fn set_index_buffer(
     buffer: u32,
-    format: String,
+    format: &str,
     offset: f64,
     size: Option<f64>,
 ) -> Result<Made<DrawCommand>, NativeError> {
-    let format: wgpu::IndexFormat = parse("GPUIndexFormat", JsonValue::String(format))?;
+    let format: wgpu::IndexFormat = match format {
+        "uint16" => wgpu::IndexFormat::Uint16,
+        "uint32" => wgpu::IndexFormat::Uint32,
+        other => {
+            return Err(NativeError::type_error(format!(
+                "GPUIndexFormat: {}",
+                crate::convert::unknown_variant(other, &["uint16", "uint32"])
+            )));
+        }
+    };
     let offset = command_encoder::enforce_u64("offset", offset)?;
     let size = size
         .map(|s| command_encoder::enforce_u64("size", s))
@@ -363,8 +372,8 @@ impl WgpuRenderPassEncoder {
         offset: Option<f64>,
         size: Option<f64>,
     ) -> Result<(), String> {
-        let device = guard(|| registry::with_mut::<RenderPassEntry, _>(pass, |p| p.device))?;
         draw(pass, "setVertexBuffer", || {
+            let device = || registry::with_mut::<RenderPassEntry, _>(pass, |p| p.device);
             set_vertex_buffer(device, slot, buffer, offset.unwrap_or(0.0), size)
         })
     }
@@ -377,7 +386,7 @@ impl WgpuRenderPassEncoder {
         size: Option<f64>,
     ) -> Result<(), String> {
         draw(pass, "setIndexBuffer", || {
-            set_index_buffer(buffer, index_format, offset.unwrap_or(0.0), size)
+            set_index_buffer(buffer, &index_format, offset.unwrap_or(0.0), size)
         })
     }
 
@@ -479,7 +488,7 @@ impl WgpuRenderPassEncoder {
 
     pub fn set_blend_constant(pass: u32, color: JsonValue) -> Result<(), String> {
         rec(pass, "setBlendConstant", || {
-            let color = parse::<Color>("GPUColor", color)?.to_wgpu()?;
+            let color: wgpu::Color = read("GPUColor", &color)?;
             Ok(Ok(RenderCommand::SetBlendConstant(color)))
         })
     }

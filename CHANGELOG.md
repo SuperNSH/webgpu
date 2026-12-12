@@ -6,11 +6,17 @@
 
 - `offscreen::read_texture_into` reads a texture synchronously into a caller's buffer, and `Frame::into_rgba8` converts without a copy.
 - `interop` (not on the web): `register_external_device`, `device_info`, `texture_handle` and `presented_texture` share wgpu devices and textures with other Rust code.
+- `interop::import_iosurface` and `texture_metal_ptr` (Metal), `import_dmabuf` (Vulkan on Linux) and `import_dx12_shared_handle` (Direct3D 12) wrap platform textures as registered wgpu textures; elsewhere they return `ERR_WEBGPU_UNSUPPORTED`.
 - A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates.
+
+### Fixed
+
+- Work submitted with nothing awaiting it is polled again, so `onSubmittedWorkDone` callbacks and resource reclaim happen without another call (it stalled on DX12).
 
 ### Changed
 
 - wgpu 30 (was 29).
+- Hot draw-loop descriptors (render passes, bind groups, copies, colours, index formats) are read straight from JSON instead of through `serde_json::from_value`, and `GPUOffscreenCanvas.getImageData()` copies rows in bulk.
 - `setVertexBuffer(slot, null)` unbinds the slot instead of binding a new placeholder buffer, offscreen readbacks reuse their staging buffers and one worker thread, and a submit with nothing awaited no longer wakes the poll thread.
 
 ## [0.2.0] - 2026-12-11

@@ -4,6 +4,9 @@ use crate::pending::Slot;
 
 pub(crate) fn watch(_device: &wgpu::Device, _slot: &Slot) {}
 
-pub(crate) fn submitted(_device: &wgpu::Device) {}
+#[derive(Default)]
+pub(crate) struct Submits;
+
+pub(crate) fn submitted(_device: &wgpu::Device, _submits: &std::sync::Arc<Submits>) {}
 
 pub(crate) fn purge(_device: &wgpu::Device) {}

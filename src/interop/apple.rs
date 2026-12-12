@@ -1,0 +1,118 @@
+use std::{ffi::c_void, ptr::NonNull};
+
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_io_surface::IOSurfaceRef;
+use objc2_metal::{
+    MTLDevice, MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
+};
+use wgpu::hal::api::Metal;
+
+use super::unsupported;
+use crate::{api::device::DeviceEntry, error::NativeError};
+
+pub(super) fn texture_ptr(texture: &wgpu::Texture) -> Option<*mut c_void> {
+    // SAFETY: the raw handle is only read, and it lives as long as `texture`.
+    let hal = unsafe { texture.as_hal::<Metal>() }?;
+    let raw: *const ProtocolObject<dyn MTLTexture> = hal.raw_handle();
+    Some(raw.cast_mut().cast())
+}
+
+fn pixel_format(format: wgpu::TextureFormat) -> Option<MTLPixelFormat> {
+    use wgpu::TextureFormat as F;
+    Some(match format {
+        F::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+        F::Bgra8UnormSrgb => MTLPixelFormat::BGRA8Unorm_sRGB,
+        F::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+        F::Rgba8UnormSrgb => MTLPixelFormat::RGBA8Unorm_sRGB,
+        F::Rgba16Float => MTLPixelFormat::RGBA16Float,
+        F::Rgb10a2Unorm => MTLPixelFormat::RGB10A2Unorm,
+        F::R8Unorm => MTLPixelFormat::R8Unorm,
+        F::Rg8Unorm => MTLPixelFormat::RG8Unorm,
+        F::R16Float => MTLPixelFormat::R16Float,
+        F::R32Float => MTLPixelFormat::R32Float,
+        _ => return None,
+    })
+}
+
+fn metal_usage(desc: &wgpu::TextureDescriptor<'_>) -> MTLTextureUsage {
+    let mut usage = MTLTextureUsage::ShaderRead;
+    if desc.usage.contains(wgpu::TextureUsages::STORAGE_BINDING) {
+        usage |= MTLTextureUsage::ShaderWrite;
+    }
+    if desc.usage.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+        usage |= MTLTextureUsage::RenderTarget;
+    }
+    if !desc.view_formats.is_empty() {
+        usage |= MTLTextureUsage::PixelFormatView;
+    }
+    usage
+}
+
+pub(super) fn import_iosurface(
+    entry: &DeviceEntry,
+    iosurface: *mut c_void,
+    desc: &wgpu::TextureDescriptor<'_>,
+) -> Result<wgpu::Texture, NativeError> {
+    let surface = NonNull::new(iosurface.cast::<IOSurfaceRef>())
+        .ok_or_else(|| NativeError::type_error("import_iosurface: the IOSurface is null"))?;
+    let format = pixel_format(desc.format).ok_or_else(|| {
+        unsupported(&format!(
+            "import_iosurface: {:?} has no IOSurface-backed Metal format here",
+            desc.format
+        ))
+    })?;
+    let raw = {
+        // SAFETY: only the device handle is read; the guard is dropped before wgpu is called again.
+        let hal = unsafe { entry.device.as_hal::<Metal>() }
+            .ok_or_else(|| unsupported("import_iosurface: the device is not a Metal device"))?;
+        // SAFETY: the format and size are plain values Metal validates itself.
+        let descriptor = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                format,
+                desc.size.width as usize,
+                desc.size.height as usize,
+                false,
+            )
+        };
+        descriptor.setUsage(metal_usage(desc));
+        // SAFETY: the caller hands over a live IOSurfaceRef; Metal retains it for the texture's lifetime.
+        let surface = unsafe { surface.as_ref() };
+        hal.raw_device()
+            .newTextureWithDescriptor_iosurface_plane(&descriptor, surface, 0)
+            .ok_or_else(|| {
+                NativeError::operation(
+                    "import_iosurface: Metal could not make a texture of the IOSurface",
+                )
+            })?
+    };
+    Ok(wrap(entry, raw, desc))
+}
+
+fn wrap(
+    entry: &DeviceEntry,
+    raw: Retained<ProtocolObject<dyn MTLTexture>>,
+    desc: &wgpu::TextureDescriptor<'_>,
+) -> wgpu::Texture {
+    // SAFETY: `raw` is a single-plane 2D texture made for `desc` on this device.
+    let hal = unsafe {
+        wgpu::hal::metal::Device::texture_from_raw(
+            raw,
+            desc.format,
+            MTLTextureType::Type2D,
+            1,
+            1,
+            wgpu::hal::CopyExtent {
+                width: desc.size.width,
+                height: desc.size.height,
+                depth: 1,
+            },
+            None,
+        )
+    };
+    // SAFETY: `hal` came from this device's MTLDevice and matches `desc`.
+    unsafe {
+        entry
+            .device
+            .create_texture_from_hal::<Metal>(hal, desc, wgpu::TextureUses::UNINITIALIZED)
+    }
+}

@@ -1,5 +1,8 @@
 use std::{
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,6 +41,28 @@ fn awaited_interval(since: Duration) -> Duration {
         .map_or(AWAITED_LAST, |(_, interval)| *interval)
 }
 
+const TRACKED: u64 = 1;
+const SUBMIT: u64 = 2;
+
+#[derive(Default)]
+pub(crate) struct Submits(AtomicU64);
+
+impl Submits {
+    fn load(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn track(&self) {
+        self.0.fetch_or(TRACKED, Ordering::AcqRel);
+    }
+
+    fn untrack(&self, seen: u64) -> bool {
+        self.0
+            .compare_exchange(seen, seen & !TRACKED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 struct Awaited {
     slot: Slot,
     stalled_since: Option<Instant>,
@@ -48,7 +73,7 @@ struct Entry {
     awaited: Vec<Awaited>,
     awaited_since: Instant,
     idle_polls: Option<usize>,
-    work: u64,
+    submits: Arc<Submits>,
     due: Instant,
 }
 
@@ -65,7 +90,7 @@ impl Entry {
             awaited: Vec::new(),
             awaited_since: now,
             idle_polls: None,
-            work: 0,
+            submits: Arc::default(),
             due: now + IDLE[0],
         }
     }
@@ -97,18 +122,23 @@ impl Entry {
             failed.push((Arc::clone(&awaited.slot), error));
             false
         });
-        if self.work == polled.work {
-            self.idle_polls = match (self.idle_polls, &polled.queue_empty) {
+        self.idle_polls = if self.submits.load() != polled.work {
+            Some(0)
+        } else {
+            match (self.idle_polls, &polled.queue_empty) {
                 (Some(polls), Ok(false)) if polls + 1 < IDLE.len() => Some(polls + 1),
                 _ => None,
-            };
-        }
+            }
+        };
         if !self.awaited.is_empty() {
             self.due = now + awaited_interval(now.duration_since(self.awaited_since));
         } else if let Some(polls) = self.idle_polls {
             self.due = now + IDLE[polls];
-        } else {
+        } else if self.submits.untrack(polled.work) {
             return false;
+        } else {
+            self.idle_polls = Some(0);
+            self.due = now + IDLE[0];
         }
         true
     }
@@ -178,18 +208,27 @@ pub(crate) fn watch(device: &wgpu::Device, slot: &Slot) {
     }
 }
 
-pub(crate) fn submitted(device: &wgpu::Device) {
-    let mut state = lock();
-    if let Some(entry) = state.entries.iter_mut().find(|e| e.device == *device) {
-        entry.idle_polls = Some(0);
-        entry.work += 1;
+pub(crate) fn submitted(device: &wgpu::Device, submits: &Arc<Submits>) {
+    if submits.0.fetch_add(SUBMIT, Ordering::AcqRel) & TRACKED != 0 {
+        return;
     }
+    let _ = schedule(device, |entry, now| {
+        if !Arc::ptr_eq(&entry.submits, submits) {
+            entry.submits.0.fetch_and(!TRACKED, Ordering::AcqRel);
+            entry.submits = Arc::clone(submits);
+        }
+        submits.track();
+        entry.idle_polls = Some(0);
+        if entry.awaited.is_empty() {
+            entry.due = entry.due.min(now + IDLE[0]);
+        }
+    });
 }
 
 pub(crate) fn purge(device: &wgpu::Device) {
     let _ = schedule(device, |entry, now| {
+        entry.submits.0.fetch_add(SUBMIT, Ordering::AcqRel);
         entry.idle_polls = Some(0);
-        entry.work += 1;
         entry.due = now;
     });
 }
@@ -211,7 +250,7 @@ fn run() {
             .entries
             .iter()
             .filter(|e| e.due <= now)
-            .map(|e| (e.device.clone(), e.work))
+            .map(|e| (e.device.clone(), e.submits.load()))
             .collect();
         if due.is_empty() {
             state.awake = false;
@@ -271,5 +310,16 @@ mod tests {
         assert_eq!(at(10), Duration::from_millis(1));
         assert_eq!(at(100), Duration::from_millis(2));
         assert_eq!(at(60_000), Duration::from_millis(4));
+    }
+
+    #[test]
+    fn a_submit_after_the_last_poll_keeps_the_device_tracked() {
+        let submits = Submits::default();
+        submits.track();
+        let seen = submits.load();
+        submits.0.fetch_add(SUBMIT, Ordering::AcqRel);
+        assert!(!submits.untrack(seen));
+        assert!(submits.untrack(submits.load()));
+        assert_eq!(submits.0.fetch_add(SUBMIT, Ordering::AcqRel) & TRACKED, 0);
     }
 }
