@@ -6,8 +6,8 @@ Branch `perf/rust-superopt-registry-ffi-readback` off `master` @ 0cf9b5a. Toolch
 
 - `cargo fmt --check`: clean.
 - `cargo clippy --all-targets -- -D warnings` and `cargo clippy --all-targets --no-default-features -- -D warnings`: clean.
-- `cargo test`: lib 52, other suites 58 / 13 / 1 / 26 / 10 / 7 / 0, all passed.
-- `cargo test --no-default-features`: lib 52, other suites 58 / 13 / 1 / 26 / 7 / 0, all passed.
+- `cargo test`: lib 55, other suites 58 / 13 / 1 / 26 / 10 / 7 / 0, all passed.
+- `cargo test --no-default-features`: lib 55, other suites 58 / 13 / 1 / 26 / 7 / 0, all passed.
 - `cargo clippy --target <t> -- -D warnings`, all finished clean:
   - aarch64-apple-ios
   - aarch64-apple-ios-sim
@@ -16,12 +16,16 @@ Branch `perf/rust-superopt-registry-ffi-readback` off `master` @ 0cf9b5a. Toolch
   - x86_64-pc-windows-msvc --no-default-features
   - x86_64-unknown-linux-gnu --no-default-features
   - wasm32-unknown-unknown
-- `~/.nsh/bin/nsh test` in `examples/tsx-app` (headless, macOS): `100 tests: 100 passed, 0 failed`.
+- `~/.nsh/bin/nsh test` in `examples/tsx-app` (headless, macOS): `101 tests: 101 passed, 0 failed`.
 - Banned-comment scan over `git diff master` (added lines with `//`, `/*` or `*` that are not `// why:` or `// SAFETY:`): only pointer/guard dereferences (`*word = ...`) matched; 0 comments.
 
 ## Commits
 
 ```
+6f93e36 fix(offscreen): a readback waits on its ticket's slot instead of a second one
+8a7f0af fix(command_encoder): send array descriptors down the checked path
+5102773 fix(passes): decode a command batch before taking the pass table's write lock
+13999ad docs: changelog and evidence for the performance pass
 c3f374c fix(clippy): keep the Android thread_local allow on the callback maps
 ba91057 perf(queue): pass writeTexture bytes and the source origin through once
 b5209e3 perf(pixels): in-place swizzles, sRGB tables and exact integer alpha conversion
@@ -86,3 +90,11 @@ Each test below was run against the old code or a mutation of the new code and f
   mutation ((v*a+128)>>8): "213 * 3 left: 2 right: 3"; mutation (16-bit reciprocal): "1 / 1 left: 0 right: 255"
 - `api::queue::tests::eight_bit_targets_take_the_staged_pixels_without_copying`
   old copy (rgba.to_vec()): thread 'api::queue::tests::eight_bit_targets_take_the_staged_pixels_without_copying'  panicked at src/api/queue.rs:539:13: | assertion `left == right` failed: Rgba8Unorm
+- `api::queue::tests::eight_bit_targets_take_the_staged_pixels_without_copying`
+  old copy (rgba.to_vec()): thread 'api::queue::tests::eight_bit_targets_take_the_staged_pixels_without_copying' (29369472) panicked at src/api/queue.rs:539:13: | assertion `left == right` failed: Rgba8Unorm
+- `api::{render,compute}_pass_encoder::tests::a_batch_naming_its_own_pass_as_a_resource_is_a_type_error`
+  decode under the pass write lock: both panicked "encode deadlocked: Timeout" after 5 s
+- `commands.test.tsx › an array is not a descriptor on the flat paths`
+  plainLabel accepted []: expected "ok" to be "TypeError"
+- `surface::offscreen::tests::a_readback_reports_what_its_ticket_was_filled_with`
+  two slots: assertion failed, left: "None" right: "Some(Err(NativeError { name: OperationError, message: \"the GPU stalled\" }))"
