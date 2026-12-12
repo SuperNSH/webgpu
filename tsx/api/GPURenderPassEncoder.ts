@@ -10,6 +10,16 @@ import { bytesOf } from "./GPUQueue";
 import type { GPURenderBundle } from "./GPURenderBundle";
 import type { GPURenderPipeline } from "./GPURenderPipeline";
 
+function finiteColor(color: unknown): [number, number, number, number] | undefined {
+  const rgba: unknown[] = Array.isArray(color)
+    ? color
+    : typeof color === "object" && color !== null && !(Symbol.iterator in color)
+      ? [(color as GPUColorDict).r, (color as GPUColorDict).g, (color as GPUColorDict).b, (color as GPUColorDict).a]
+      : [];
+  if (rgba.length !== 4 || !rgba.every((v) => typeof v === "number" && Number.isFinite(v))) return undefined;
+  return rgba as [number, number, number, number];
+}
+
 function flush(pass: GPURenderPassEncoder): void {
   const batch = pass[BATCH];
   if (batch.words.length === 0) return;
@@ -196,9 +206,14 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
   }
 
   setBlendConstant(color: GPUColor): undefined {
-    const c = wire(color);
+    const rgba = finiteColor(color);
+    const c = rgba === undefined ? wire(color) : undefined;
     flush(this);
-    call(() => WgpuRenderPassEncoder.setBlendConstant(this[HANDLE], c));
+    if (rgba === undefined) {
+      call(() => WgpuRenderPassEncoder.setBlendConstant(this[HANDLE], c));
+    } else {
+      call(() => WgpuRenderPassEncoder.setBlendConstantRgba(this[HANDLE], ...rgba));
+    }
     return undefined;
   }
 

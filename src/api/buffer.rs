@@ -179,6 +179,61 @@ fn mapped_range(
     Ok((offset, size, write))
 }
 
+fn create_buffer(entry: &DeviceEntry, desc: BufferDescriptor) -> Result<u32, NativeError> {
+    let device = entry.id;
+    if desc.mapped_at_creation && !desc.size.is_multiple_of(4) {
+        return Err(NativeError::new(
+            crate::error::ErrorName::RangeError,
+            format!(
+                "createBuffer: mappedAtCreation needs a size that is a multiple of 4, not {}",
+                desc.size
+            ),
+        ));
+    }
+    let usage = if desc.usage & !SPEC_USAGE != 0 {
+        entry.report(
+            GpuErrorKind::Validation,
+            format!(
+                "createBuffer: usage 0x{:x} has bits WebGPU does not define",
+                desc.usage
+            ),
+        );
+        wgpu::BufferUsages::empty()
+    } else {
+        wgpu::BufferUsages::from_bits_truncate(desc.usage)
+    };
+    let copied = reads_copies(entry, usage, desc.mapped_at_creation);
+    let buffer = entry.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
+        size: desc.size,
+        usage: if copied {
+            wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST
+        } else {
+            usage
+        },
+        mapped_at_creation: desc.mapped_at_creation,
+    });
+    let map = if desc.mapped_at_creation {
+        MapState::Mapped {
+            offset: 0,
+            size: desc.size,
+            write: true,
+        }
+    } else {
+        MapState::Unmapped
+    };
+    Ok(registry::insert(BufferEntry(Arc::new(BufferInner {
+        buffer,
+        device,
+        map: Arc::new(Mutex::new(map)),
+        copy: copied.then(Mutex::default),
+        written: usage
+            .contains(wgpu::BufferUsages::MAP_WRITE)
+            .then(Mutex::default),
+        destroyed: AtomicBool::new(false),
+    }))))
+}
+
 #[module]
 pub struct WgpuBuffer;
 
@@ -188,57 +243,26 @@ impl WgpuBuffer {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let desc: BufferDescriptor = parse("GPUBufferDescriptor", descriptor)?;
-            if desc.mapped_at_creation && !desc.size.is_multiple_of(4) {
-                return Err(NativeError::new(
-                    crate::error::ErrorName::RangeError,
-                    format!(
-                        "createBuffer: mappedAtCreation needs a size that is a multiple of 4, not {}",
-                        desc.size
-                    ),
-                ));
-            }
-            let usage = if desc.usage & !SPEC_USAGE != 0 {
-                entry.report(
-                    GpuErrorKind::Validation,
-                    format!(
-                        "createBuffer: usage 0x{:x} has bits WebGPU does not define",
-                        desc.usage
-                    ),
-                );
-                wgpu::BufferUsages::empty()
-            } else {
-                wgpu::BufferUsages::from_bits_truncate(desc.usage)
+            create_buffer(&entry, desc)
+        })
+    }
+
+    pub fn create_plain(
+        device: u32,
+        size: f64,
+        usage: u32,
+        mapped_at_creation: bool,
+        label: Option<String>,
+    ) -> Result<u32, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let desc = BufferDescriptor {
+                label: label.unwrap_or_default(),
+                size: size as u64,
+                usage,
+                mapped_at_creation,
             };
-            let copied = reads_copies(&entry, usage, desc.mapped_at_creation);
-            let buffer = entry.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
-                size: desc.size,
-                usage: if copied {
-                    wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST
-                } else {
-                    usage
-                },
-                mapped_at_creation: desc.mapped_at_creation,
-            });
-            let map = if desc.mapped_at_creation {
-                MapState::Mapped {
-                    offset: 0,
-                    size: desc.size,
-                    write: true,
-                }
-            } else {
-                MapState::Unmapped
-            };
-            Ok(registry::insert(BufferEntry(Arc::new(BufferInner {
-                buffer,
-                device,
-                map: Arc::new(Mutex::new(map)),
-                copy: copied.then(Mutex::default),
-                written: usage
-                    .contains(wgpu::BufferUsages::MAP_WRITE)
-                    .then(Mutex::default),
-                destroyed: AtomicBool::new(false),
-            }))))
+            create_buffer(&entry, desc)
         })
     }
 

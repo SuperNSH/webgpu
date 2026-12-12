@@ -522,15 +522,14 @@ impl WgpuCommandEncoder {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let Label(name) = read("GPUCommandEncoderDescriptor", &descriptor)?;
-            let encoder = entry
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: label(name) });
-            Ok(registry::insert(CommandEncoderEntry {
-                encoder: Some(encoder),
-                device,
-                state: EncoderState::Open,
-                invalid: None,
-            }))
+            Ok(open(&entry, name))
+        })
+    }
+
+    pub fn create_labeled(device: u32, label: Option<String>) -> Result<u32, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            Ok(open(&entry, label.as_deref().unwrap_or("")))
         })
     }
 
@@ -792,33 +791,53 @@ impl WgpuCommandEncoder {
     pub fn finish(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let _: Label = read("GPUCommandBufferDescriptor", &descriptor)?;
-            let (device, state, invalid, finished) =
-                registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| {
-                    let state = e.state;
-                    e.state = EncoderState::Ended;
-                    (e.device, state, e.invalid.take(), e.encoder.take())
-                })?;
-            let problem = match state {
-                EncoderState::Ended => Some("the command encoder is already finished".to_owned()),
-                EncoderState::Locked => Some("a pass is still open".to_owned()),
-                EncoderState::Open => invalid,
-            };
-            let buffer = match (problem, finished) {
-                (None, Some(e)) => Some(e.finish()),
-                (problem, _) => {
-                    DeviceEntry::get(device)?.report(
-                        GpuErrorKind::Validation,
-                        format!(
-                            "finish: {}",
-                            problem.unwrap_or_else(|| "the command encoder is invalid".into())
-                        ),
-                    );
-                    None
-                }
-            };
-            Ok(registry::insert(CommandBufferEntry { buffer, device }))
+            finish(encoder)
         })
     }
+
+    pub fn finish_plain(encoder: u32) -> Result<u32, String> {
+        guard(|| finish(encoder))
+    }
+}
+
+fn open(entry: &DeviceEntry, name: &str) -> u32 {
+    let encoder = entry
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: label(name) });
+    registry::insert(CommandEncoderEntry {
+        encoder: Some(encoder),
+        device: entry.id,
+        state: EncoderState::Open,
+        invalid: None,
+    })
+}
+
+fn finish(encoder: u32) -> Result<u32, NativeError> {
+    let (device, state, invalid, finished) =
+        registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| {
+            let state = e.state;
+            e.state = EncoderState::Ended;
+            (e.device, state, e.invalid.take(), e.encoder.take())
+        })?;
+    let problem = match state {
+        EncoderState::Ended => Some("the command encoder is already finished".to_owned()),
+        EncoderState::Locked => Some("a pass is still open".to_owned()),
+        EncoderState::Open => invalid,
+    };
+    let buffer = match (problem, finished) {
+        (None, Some(e)) => Some(e.finish()),
+        (problem, _) => {
+            DeviceEntry::get(device)?.report(
+                GpuErrorKind::Validation,
+                format!(
+                    "finish: {}",
+                    problem.unwrap_or_else(|| "the command encoder is invalid".into())
+                ),
+            );
+            None
+        }
+    };
+    Ok(registry::insert(CommandBufferEntry { buffer, device }))
 }
 
 fn invalidate_open(id: Id, what: &str, reason: String) -> Result<(), NativeError> {

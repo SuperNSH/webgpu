@@ -16,6 +16,9 @@ export class GPUTextureView extends ObjectBase implements SpecGPUTextureView {
 }
 
 export function createView(texture: GPUTexture, descriptor?: GPUTextureViewDescriptor): GPUTextureView {
+  if (descriptor === undefined) {
+    return new GPUTextureView(INTERNAL, call(() => WgpuTextureView.createDefault(texture[HANDLE])), undefined);
+  }
   descriptor = withIntegers(descriptor, "GPUTextureViewDescriptor", [
     ["usage", U32_MAX],
     ["baseMipLevel", U32_MAX],

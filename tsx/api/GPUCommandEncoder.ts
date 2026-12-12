@@ -180,7 +180,9 @@ export class GPUCommandEncoder extends ObjectBase implements SpecGPUCommandEncod
   }
 
   finish(descriptor?: GPUCommandBufferDescriptor): GPUCommandBuffer {
-    const id = call(() => WgpuCommandEncoder.finish(this[HANDLE], wire(descriptor ?? {})));
+    const id = plainLabel(descriptor)
+      ? call(() => WgpuCommandEncoder.finishPlain(this[HANDLE]))
+      : call(() => WgpuCommandEncoder.finish(this[HANDLE], wire(descriptor ?? {})));
     return new GPUCommandBuffer(INTERNAL, id, descriptor?.label);
   }
 
@@ -189,7 +191,16 @@ export class GPUCommandEncoder extends ObjectBase implements SpecGPUCommandEncod
   }
 }
 
+export function plainLabel(descriptor: unknown): descriptor is { label?: string } | undefined | null {
+  if (descriptor === undefined || descriptor === null) return true;
+  if (typeof descriptor !== "object") return false;
+  const label = (descriptor as { label?: unknown }).label;
+  return label === undefined || typeof label === "string";
+}
+
 export function createCommandEncoder(device: GPUDevice, descriptor?: GPUCommandEncoderDescriptor): GPUCommandEncoder {
-  const id = call(() => WgpuCommandEncoder.create(device[HANDLE], wire(descriptor ?? {})));
+  const id = plainLabel(descriptor)
+    ? call(() => WgpuCommandEncoder.createLabeled(device[HANDLE], descriptor?.label))
+    : call(() => WgpuCommandEncoder.create(device[HANDLE], wire(descriptor ?? {})));
   return new GPUCommandEncoder(INTERNAL, id, descriptor?.label);
 }

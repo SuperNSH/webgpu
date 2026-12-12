@@ -133,8 +133,14 @@ export function createBuffer(device: GPUDevice, descriptor: GPUBufferDescriptor)
     ["size", U64_MAX],
     ["usage", U32_MAX],
   ]);
-  descriptor.size = enforceRange(descriptor.size, "GPUBufferDescriptor.size");
-  descriptor.usage = enforceRange(descriptor.usage, "GPUBufferDescriptor.usage", U32_MAX);
-  const id = call(() => WgpuBuffer.create(device[HANDLE], wire(descriptor)));
+  if (descriptor.size === undefined) enforceRange(descriptor.size, "GPUBufferDescriptor.size");
+  if (descriptor.usage === undefined) enforceRange(descriptor.usage, "GPUBufferDescriptor.usage", U32_MAX);
+  const { size, usage, mappedAtCreation, label } = descriptor;
+  const plain =
+    (mappedAtCreation === undefined || typeof mappedAtCreation === "boolean") &&
+    (label === undefined || typeof label === "string");
+  const id = plain
+    ? call(() => WgpuBuffer.createPlain(device[HANDLE], size, usage, mappedAtCreation === true, label))
+    : call(() => WgpuBuffer.create(device[HANDLE], wire(descriptor)));
   return new GPUBuffer(INTERNAL, id, device, descriptor);
 }

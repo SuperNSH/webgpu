@@ -1,6 +1,12 @@
 import { Buffer } from "buffer";
 import { describe, expect, test } from "nsh/test";
-import { WgpuComputePassEncoder, WgpuRenderPassEncoder } from "nsh-webgpu/native";
+import {
+  WgpuBuffer,
+  WgpuCommandEncoder,
+  WgpuComputePassEncoder,
+  WgpuRenderPassEncoder,
+  WgpuTextureView,
+} from "nsh-webgpu/native";
 import {
   GPUBufferUsage,
   GPUCommandBuffer as CommandBufferClass,
@@ -440,6 +446,32 @@ describe("pass command batching", () => {
       counting.restore();
     }
     expect(counting.calls).toEqual(["pushDebugGroup", "popDebugGroup", "encodeAndEnd"]);
+  });
+
+  test("per-frame objects come from flat native calls, odd descriptors from the checked path", async () => {
+    const d = await device();
+    const target = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const encoders = counted(WgpuCommandEncoder);
+    const buffers = counted(WgpuBuffer);
+    const views = counted(WgpuTextureView);
+    try {
+      const encoder = d.createCommandEncoder({ label: "frame" });
+      d.createCommandEncoder();
+      expect(thrown(() => d.createCommandEncoder({ label: 5 as unknown as string }))).toBe("TypeError");
+      encoder.finish();
+      d.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST, label: "b" });
+      const odd = { size: 16, usage: GPUBufferUsage.COPY_DST, mappedAtCreation: 1 as unknown as boolean };
+      expect(thrown(() => d.createBuffer(odd))).toBe("TypeError");
+      target.createView();
+      target.createView({ label: "v" });
+    } finally {
+      encoders.restore();
+      buffers.restore();
+      views.restore();
+    }
+    expect(encoders.calls).toEqual(["createLabeled", "createLabeled", "create", "finishPlain"]);
+    expect(buffers.calls).toEqual(["createPlain", "create"]);
+    expect(views.calls).toEqual(["createDefault", "create"]);
   });
 
   test("a batched command still throws its TypeError where it is called", async () => {

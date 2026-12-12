@@ -785,6 +785,19 @@ impl WgpuRenderPassEncoder {
         })
     }
 
+    pub fn set_blend_constant_rgba(
+        pass: u32,
+        r: f64,
+        g: f64,
+        b: f64,
+        a: f64,
+    ) -> Result<(), String> {
+        rec(pass, "setBlendConstant", || {
+            let color = wgpu::Color { r, g, b, a };
+            Ok(Ok(RenderCommand::SetBlendConstant(Box::new(color))))
+        })
+    }
+
     pub fn set_stencil_reference(pass: u32, reference: u32) -> Result<(), String> {
         rec(pass, "setStencilReference", || {
             Ok(Ok(RenderCommand::SetStencilReference(reference)))
