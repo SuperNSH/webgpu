@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use nsh_core::{JsonValue, prelude::*};
+use smallvec::SmallVec;
 
 use crate::{
     api::{
@@ -70,7 +71,7 @@ impl FromJson<'_> for Entry {
 struct BindGroupDescriptor<'a> {
     label: &'a str,
     layout: Id,
-    entries: Vec<Entry>,
+    entries: SmallVec<[Entry; 16]>,
 }
 
 impl<'a> FromJson<'a> for BindGroupDescriptor<'a> {
@@ -178,7 +179,7 @@ impl WgpuBindGroup {
                 .entries
                 .iter()
                 .map(|e| Bound::of(&e.resource))
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<SmallVec<[Bound; 16]>, _>>()?;
             let mut valid = layout.valid;
             if let Some(e) = desc
                 .entries
@@ -215,7 +216,7 @@ impl WgpuBindGroup {
                     ),
                 );
             }
-            let entries: Vec<wgpu::BindGroupEntry<'_>> = desc
+            let entries: SmallVec<[wgpu::BindGroupEntry<'_>; 16]> = desc
                 .entries
                 .iter()
                 .zip(&bound)
