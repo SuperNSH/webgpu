@@ -149,7 +149,7 @@ impl WgpuComputePassEncoder {
     ) -> Result<(), String> {
         rec(pass, "dispatchWorkgroupsIndirect", || {
             let offset = command_encoder::enforce_u64("indirectOffset", indirect_offset)?;
-            let buffer = registry::get::<BufferEntry>(indirect_buffer)?.buffer;
+            let buffer = registry::with(indirect_buffer, |b: &BufferEntry| b.buffer.clone())?;
             if !offset.is_multiple_of(4) || offset.checked_add(12).is_none_or(|e| e > buffer.size())
             {
                 return Ok(Err(format!(
@@ -236,7 +236,7 @@ mod tests {
         let id = WgpuBuffer::create(device, json!({ "size": bytes.len(), "usage": usage | 0x8 }))
             .unwrap();
         WgpuQueue::write_buffer(device, id, 0.0, Bytes(bytes.to_vec())).unwrap();
-        (id, registry::get::<BufferEntry>(id).unwrap().buffer)
+        (id, registry::get::<BufferEntry>(id).unwrap().buffer.clone())
     }
 
     fn read(device: &wgpu::Device, queue_device: Id, buffer: Id, size: u64) -> Vec<u8> {
@@ -254,7 +254,7 @@ mod tests {
         .unwrap();
         let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
         WgpuQueue::submit(queue_device, vec![commands]).unwrap();
-        let out = registry::get::<BufferEntry>(out).unwrap().buffer;
+        let out = registry::get::<BufferEntry>(out).unwrap().buffer.clone();
         out.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let bytes = out

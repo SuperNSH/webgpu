@@ -108,7 +108,7 @@ impl Bound {
                 offset,
                 size,
             } => Ok(Bound::Buffer {
-                buffer: registry::get::<BufferEntry>(*buffer)?.buffer,
+                buffer: registry::with(*buffer, |b: &BufferEntry| b.buffer.clone())?,
                 offset: *offset,
                 size: size.and_then(NonZeroU64::new),
             }),

@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    ops::Deref,
     sync::{Arc, OnceLock},
 };
 
@@ -17,8 +18,7 @@ use crate::{
 
 pub(crate) type LostInfo = (String, String);
 
-#[derive(Clone)]
-pub struct DeviceEntry {
+pub struct DeviceInner {
     pub id: Id,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -26,8 +26,19 @@ pub struct DeviceEntry {
     pub(crate) lost: Arc<Mutex<Option<LostInfo>>>,
     pub(crate) adapter: Option<wgpu::Adapter>,
     pub(crate) staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
-    empty_vertex: Arc<OnceLock<wgpu::Buffer>>,
+    empty_vertex: OnceLock<wgpu::Buffer>,
     pub(crate) submits: Arc<pump::Submits>,
+}
+
+#[derive(Clone)]
+pub struct DeviceEntry(Arc<DeviceInner>);
+
+impl Deref for DeviceEntry {
+    type Target = DeviceInner;
+
+    fn deref(&self) -> &DeviceInner {
+        &self.0
+    }
 }
 
 static RETIRED: Mutex<FxHashMap<Id, DeviceEntry>> =
@@ -64,7 +75,7 @@ impl DeviceEntry {
                 errors.install(&device);
                 Self::forward_lost(&device, id, Arc::clone(&lost));
             }
-            DeviceEntry {
+            DeviceEntry(Arc::new(DeviceInner {
                 id,
                 device,
                 queue,
@@ -72,9 +83,9 @@ impl DeviceEntry {
                 lost,
                 adapter,
                 staging: Arc::default(),
-                empty_vertex: Arc::default(),
+                empty_vertex: OnceLock::new(),
                 submits: Arc::default(),
-            }
+            }))
         })
     }
 
@@ -233,4 +244,14 @@ fn forget_listeners(device: Id) {
         .ok()
         .flatten();
     drop(listener);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeviceEntry;
+
+    #[test]
+    fn a_device_entry_clones_one_reference() {
+        assert_eq!(size_of::<DeviceEntry>(), size_of::<usize>());
+    }
 }

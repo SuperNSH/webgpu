@@ -112,8 +112,8 @@ fn an_occlusion_query_counts_samples() {
         RenderPipelineEntry::lookup(pipeline).unwrap(),
     );
     let (resolved_buffer, readback_buffer) = (
-        BufferEntry::lookup(resolved).unwrap().buffer,
-        BufferEntry::lookup(readback).unwrap().buffer,
+        BufferEntry::lookup(resolved).unwrap().buffer.clone(),
+        BufferEntry::lookup(readback).unwrap().buffer.clone(),
     );
     submit(device, |e| {
         {

@@ -268,7 +268,8 @@ impl WgpuQueue {
             let layout: wgpu::TexelCopyBufferLayout =
                 read("GPUTexelCopyBufferLayout", &data_layout)?;
             let size: wgpu::Extent3d = read("GPUExtent3D", &size)?;
-            let texture = registry::get::<TextureEntry>(destination.texture)?.texture;
+            let texture =
+                registry::with(destination.texture, |t: &TextureEntry| t.texture.clone())?;
             if layout.offset > data.0.len() as u64 {
                 entry.report(
                     GpuErrorKind::Validation,
@@ -326,7 +327,9 @@ impl WgpuQueue {
                     bitmap.height
                 )));
             }
-            let texture = registry::get::<TextureEntry>(destination.texture.texture)?.texture;
+            let texture = registry::with(destination.texture.texture, |t: &TextureEntry| {
+                t.texture.clone()
+            })?;
             let needed = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
             let problem = if !texture.usage().contains(needed) {
                 Some(

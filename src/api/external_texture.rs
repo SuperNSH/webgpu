@@ -100,7 +100,7 @@ impl WgpuExternalTexture {
                 ));
             }
             let desc: Descriptor = parse("GPUExternalTextureDescriptor", descriptor)?;
-            let texture = registry::get::<TextureEntry>(desc.source)?.texture;
+            let texture = registry::with(desc.source, |t: &TextureEntry| t.texture.clone())?;
             let (tw, th) = (texture.width(), texture.height());
             let (ox, oy) = desc.crop_origin.as_ref().map_or(Ok((0, 0)), |p| p.get(0))?;
             let (cw, ch) = match &desc.crop_size {

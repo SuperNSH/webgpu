@@ -235,7 +235,7 @@ pub(crate) fn set_vertex_buffer(
     let Some(id) = buffer else {
         return Ok(Ok(DrawCommand::SetVertexBuffer(slot, None)));
     };
-    let buffer = registry::get::<BufferEntry>(id)?.buffer;
+    let buffer = registry::with(id, |b: &BufferEntry| b.buffer.clone())?;
     if !offset.is_multiple_of(4) {
         return Ok(Err(format!("offset {offset} is not a multiple of 4")));
     }
@@ -272,7 +272,7 @@ pub(crate) fn set_index_buffer(
     let size = size
         .map(|s| command_encoder::enforce_u64("size", s))
         .transpose()?;
-    let buffer = registry::get::<BufferEntry>(buffer)?.buffer;
+    let buffer = registry::with(buffer, |b: &BufferEntry| b.buffer.clone())?;
     let element = match format {
         wgpu::IndexFormat::Uint16 => 2,
         wgpu::IndexFormat::Uint32 => 4,
@@ -296,7 +296,7 @@ pub(crate) fn draw_indirect(
     offset: f64,
 ) -> Result<Made<DrawCommand>, NativeError> {
     let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
-    let buffer = registry::get::<BufferEntry>(buffer)?.buffer;
+    let buffer = registry::with(buffer, |b: &BufferEntry| b.buffer.clone())?;
     let args = if indexed { 20 } else { 16 };
     if !offset.is_multiple_of(4) || offset.checked_add(args).is_none_or(|e| e > buffer.size()) {
         return Ok(Err(format!(

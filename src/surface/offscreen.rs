@@ -219,7 +219,7 @@ pub fn current_texture(context_id: u32) -> Result<Id, NativeError> {
             view_formats: &target.view_formats,
         },
     );
-    let texture = registry::get::<TextureEntry>(id)?.texture;
+    let texture = registry::with(id, |t: &TextureEntry| t.texture.clone())?;
     target.current = Some((id, texture));
     state().targets.insert(context_id, target);
     Ok(id)

@@ -361,7 +361,7 @@ impl OwnedComputePass {
 }
 
 fn view(id: Id) -> Result<wgpu::TextureView, NativeError> {
-    Ok(registry::get::<TextureViewEntry>(id)?.view)
+    registry::with(id, |v: &TextureViewEntry| v.view.clone())
 }
 
 fn aspect_ops<V: Copy>(
@@ -494,11 +494,11 @@ impl RenderPassDescriptor<'_> {
 }
 
 fn buffer(id: Id) -> Result<wgpu::Buffer, NativeError> {
-    Ok(registry::get::<BufferEntry>(id)?.buffer)
+    registry::with(id, |b: &BufferEntry| b.buffer.clone())
 }
 
 fn texture(id: Id) -> Result<wgpu::Texture, NativeError> {
-    Ok(registry::get::<TextureEntry>(id)?.texture)
+    registry::with(id, |t: &TextureEntry| t.texture.clone())
 }
 
 fn texture_info<'t>(
