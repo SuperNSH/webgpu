@@ -45,7 +45,7 @@ export function dynamicOffsets(
   dataStart: number | undefined,
   dataLength: number | undefined,
   argumentCount: number,
-): number[] {
+): Uint32Array | number[] {
   if (argumentCount >= 5 || dataStart !== undefined || dataLength !== undefined) {
     if (!(offsets instanceof Uint32Array)) {
       throw new TypeError("setBindGroup: the dynamic offsets data must be a Uint32Array");
@@ -57,9 +57,10 @@ export function dynamicOffsets(
         `setBindGroup: dynamicOffsetsDataStart ${start} + dynamicOffsetsDataLength ${length} > ${offsets.length}`,
       );
     }
-    return Array.from(offsets.subarray(start, start + length));
+    return offsets.subarray(start, start + length);
   }
   if (offsets === undefined || offsets === null) return [];
+  if (offsets instanceof Uint32Array) return offsets;
   return Array.from(offsets as Iterable<number>, (o, i) => u32(o, `dynamicOffsets[${i}]`));
 }
 

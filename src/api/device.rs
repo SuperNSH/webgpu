@@ -47,27 +47,22 @@ impl DeviceEntry {
         queue: wgpu::Queue,
         adapter: Option<wgpu::Adapter>,
     ) -> Id {
+        Self::register_with(device, queue, adapter, true)
+    }
+
+    pub(crate) fn register_with(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: Option<wgpu::Adapter>,
+        install_callbacks: bool,
+    ) -> Id {
         registry::insert_with(|id| {
             let errors = ErrorSink::new(id);
-            errors.install(&device);
             let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
-            let lost_slot = Arc::clone(&lost);
-            device.set_device_lost_callback(move |reason, message| {
-                let reason = match reason {
-                    wgpu::DeviceLostReason::Destroyed => "destroyed",
-                    _ => "unknown",
-                };
-                let info = (reason.to_owned(), message);
-                lost_slot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get_or_insert(info.clone());
-                let _ = LOST.try_with(|l| {
-                    if let Some(listener) = l.borrow_mut().remove(&id) {
-                        listener.post(info);
-                    }
-                });
-            });
+            if install_callbacks {
+                errors.install(&device);
+                Self::forward_lost(&device, id, Arc::clone(&lost));
+            }
             DeviceEntry {
                 id,
                 device,
@@ -80,6 +75,25 @@ impl DeviceEntry {
                 submits: Arc::default(),
             }
         })
+    }
+
+    fn forward_lost(device: &wgpu::Device, id: Id, lost_slot: Arc<Mutex<Option<LostInfo>>>) {
+        device.set_device_lost_callback(move |reason, message| {
+            let reason = match reason {
+                wgpu::DeviceLostReason::Destroyed => "destroyed",
+                _ => "unknown",
+            };
+            let info = (reason.to_owned(), message);
+            lost_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert(info.clone());
+            let _ = LOST.try_with(|l| {
+                if let Some(listener) = l.borrow_mut().remove(&id) {
+                    listener.post(info);
+                }
+            });
+        });
     }
 
     pub fn get(id: Id) -> Result<DeviceEntry, crate::error::NativeError> {

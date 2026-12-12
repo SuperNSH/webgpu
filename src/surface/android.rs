@@ -1,4 +1,11 @@
-use std::{cell::RefCell, ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    ffi::c_void,
+    ptr::NonNull,
+    rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use nsh::{
     ComponentContext, Components, NativeComponent,
@@ -7,6 +14,7 @@ use nsh::{
         objects::{GlobalRef, JObject, JValue},
         sys::jobject,
     },
+    proxy::{self, Proxy},
 };
 use nsh_core::{JsonValue, prelude::*};
 
@@ -20,20 +28,25 @@ const PIXEL_FORMAT_TRANSLUCENT: i32 = -3;
 const MATCH_PARENT: i32 = -1;
 const ANDROID_Q: i32 = 29;
 
-#[allow(non_camel_case_types)]
-type AChoreographer_frameCallback = unsafe extern "C" fn(frame_time_nanos: i64, data: *mut c_void);
+const LISTENS_TO: [&str; 3] = [
+    "android.view.TextureView$SurfaceTextureListener",
+    "android.view.SurfaceHolder$Callback",
+    "android.view.View$OnLayoutChangeListener",
+];
 
 #[link(name = "android")]
 unsafe extern "C" {
     fn ANativeWindow_fromSurface(env: *mut nsh::jni::sys::JNIEnv, surface: jobject) -> *mut c_void;
     fn ANativeWindow_release(window: *mut c_void);
-    fn AChoreographer_getInstance() -> *mut c_void;
-    fn AChoreographer_postFrameCallback(
-        choreographer: *mut c_void,
-        callback: AChoreographer_frameCallback,
-        data: *mut c_void,
-    );
 }
+
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static CANVASES: RefCell<BTreeMap<u64, Weak<RefCell<State>>>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+
+static NEXT_CANVAS: AtomicU64 = AtomicU64::new(1);
 
 #[native_components(android)]
 fn components(components: &Components) {
@@ -55,6 +68,7 @@ enum Backing {
 }
 
 struct State {
+    key: u64,
     alive: bool,
     android_context: GlobalRef,
     container: GlobalRef,
@@ -67,6 +81,8 @@ struct State {
     texture: Option<(GlobalRef, GlobalRef)>,
     window: Option<NonNull<c_void>>,
     attached: Option<(u32, u32, u32)>,
+    listener: Option<Proxy>,
+    scheduled: Option<Proxy>,
 }
 
 impl State {
@@ -100,7 +116,9 @@ impl Canvas {
             )?;
             env.new_global_ref(layout)
         })?;
+        let key = NEXT_CANVAS.fetch_add(1, Ordering::Relaxed);
         let state = Rc::new(RefCell::new(State {
+            key,
             alive: true,
             android_context,
             container: container.clone(),
@@ -113,20 +131,10 @@ impl Canvas {
             texture: None,
             window: None,
             attached: None,
+            listener: None,
+            scheduled: None,
         }));
-        // SAFETY: on the UI thread, which has the looper the choreographer
-        unsafe {
-            let choreographer = AChoreographer_getInstance();
-            if !choreographer.is_null() {
-                AChoreographer_postFrameCallback(
-                    choreographer,
-                    on_frame,
-                    Rc::into_raw(Rc::clone(&state)) as *mut c_void,
-                );
-            } else {
-                log::error!("webgpu.canvas: no choreographer on this thread");
-            }
-        }
+        CANVASES.with(|c| c.borrow_mut().insert(key, Rc::downgrade(&state)));
         Ok(Self { container, state })
     }
 }
@@ -148,6 +156,7 @@ impl NativeComponent for Canvas {
                 if id != state.context_id {
                     state.context_id = id;
                     state.detach(env);
+                    schedule(env, &mut state);
                 }
             }
             "androidBackingView" => {
@@ -185,6 +194,9 @@ impl NativeComponent for Canvas {
         let mut state = self.state.borrow_mut();
         state.alive = false;
         state.detach(env);
+        unlisten(env, &mut state);
+        state.scheduled = None;
+        CANVASES.with(|c| c.borrow_mut().remove(&state.key));
     }
 }
 
@@ -270,31 +282,144 @@ fn clear_exception(env: &mut JNIEnv<'_>) {
     }
 }
 
-unsafe extern "C" fn on_frame(_frame_time_nanos: i64, data: *mut c_void) {
-    // SAFETY: `data` is the `Rc` `Canvas::new` (or the last frame) gave up.
-    let state = unsafe { Rc::from_raw(data as *const RefCell<State>) };
-    if !state.borrow().alive {
+fn schedule(env: &mut JNIEnv<'_>, state: &mut State) {
+    if state.scheduled.is_some() || state.context_id == 0 {
         return;
     }
-    let result = nsh::with_env(|env| {
-        follow(env, &mut state.borrow_mut());
-        Ok(())
+    let key = state.key;
+    let posted = proxy::implement(env, &["java.lang.Runnable"], move |env, _, _| {
+        with_state(env, key, |env, state| {
+            state.scheduled = None;
+            follow(env, state);
+        });
+        Ok(None)
+    })
+    .and_then(|runnable| {
+        // why: posting lets the rest of this prop batch (the backing view) land before the child is made.
+        env.call_method(
+            state.container.as_obj(),
+            "post",
+            "(Ljava/lang/Runnable;)Z",
+            &[JValue::Object(runnable.as_obj())],
+        )?;
+        Ok(runnable)
     });
-    if let Err(err) = result {
-        log::warn!("webgpu.canvas: {err}");
-    }
-    // SAFETY: still on the UI thread; the `Rc` goes back to the callback.
-    unsafe {
-        let choreographer = AChoreographer_getInstance();
-        if choreographer.is_null() {
-            return;
+    match posted {
+        Ok(runnable) => state.scheduled = Some(runnable),
+        Err(err) => {
+            clear_exception(env);
+            log::error!("webgpu.canvas: cannot schedule the canvas: {err}");
         }
-        AChoreographer_postFrameCallback(
-            choreographer,
-            on_frame,
-            Rc::into_raw(state) as *mut c_void,
-        );
     }
+}
+
+fn with_state(env: &mut JNIEnv<'_>, key: u64, f: impl FnOnce(&mut JNIEnv<'_>, &mut State)) {
+    let Some(state) = CANVASES.with(|c| c.borrow().get(&key).and_then(Weak::upgrade)) else {
+        return;
+    };
+    let Ok(mut state) = state.try_borrow_mut() else {
+        return;
+    };
+    if state.alive {
+        f(env, &mut state);
+    }
+}
+
+fn on_event(
+    env: &mut JNIEnv<'_>,
+    key: u64,
+    method: &str,
+) -> nsh::jni::errors::Result<Option<GlobalRef>> {
+    match method {
+        "onSurfaceTextureUpdated" => Ok(None),
+        "onSurfaceTextureDestroyed" => {
+            with_state(env, key, |env, state| state.detach(env));
+            // why: true lets the TextureView release its SurfaceTexture; a null answer would throw.
+            let yes = env
+                .get_static_field("java/lang/Boolean", "TRUE", "Ljava/lang/Boolean;")?
+                .l()?;
+            Ok(Some(env.new_global_ref(yes)?))
+        }
+        "surfaceDestroyed" => {
+            with_state(env, key, |env, state| state.detach(env));
+            Ok(None)
+        }
+        _ => {
+            with_state(env, key, follow);
+            Ok(None)
+        }
+    }
+}
+
+fn listen(
+    env: &mut JNIEnv<'_>,
+    state: &mut State,
+    kind: Backing,
+    view: &GlobalRef,
+) -> nsh::jni::errors::Result<()> {
+    let key = state.key;
+    let listener = proxy::implement(env, &LISTENS_TO, move |env, method, _| {
+        on_event(env, key, method)
+    })?;
+    match kind {
+        Backing::TextureView => {
+            env.call_method(
+                view.as_obj(),
+                "setSurfaceTextureListener",
+                "(Landroid/view/TextureView$SurfaceTextureListener;)V",
+                &[JValue::Object(listener.as_obj())],
+            )?;
+        }
+        Backing::SurfaceView => {
+            let holder = holder(env, view)?;
+            env.call_method(
+                &holder,
+                "addCallback",
+                "(Landroid/view/SurfaceHolder$Callback;)V",
+                &[JValue::Object(listener.as_obj())],
+            )?;
+        }
+    }
+    env.call_method(
+        view.as_obj(),
+        "addOnLayoutChangeListener",
+        "(Landroid/view/View$OnLayoutChangeListener;)V",
+        &[JValue::Object(listener.as_obj())],
+    )?;
+    state.listener = Some(listener);
+    Ok(())
+}
+
+fn unlisten(env: &mut JNIEnv<'_>, state: &mut State) {
+    let (Some(listener), Some((kind, view))) = (state.listener.take(), state.child.as_ref()) else {
+        return;
+    };
+    let _ = match kind {
+        Backing::TextureView => env
+            .call_method(
+                view.as_obj(),
+                "setSurfaceTextureListener",
+                "(Landroid/view/TextureView$SurfaceTextureListener;)V",
+                &[JValue::Object(&JObject::null())],
+            )
+            .map(drop),
+        Backing::SurfaceView => holder(env, view).and_then(|holder| {
+            env.call_method(
+                &holder,
+                "removeCallback",
+                "(Landroid/view/SurfaceHolder$Callback;)V",
+                &[JValue::Object(listener.as_obj())],
+            )
+            .map(drop)
+        }),
+    };
+    let _ = env.call_method(
+        view.as_obj(),
+        "removeOnLayoutChangeListener",
+        "(Landroid/view/View$OnLayoutChangeListener;)V",
+        &[JValue::Object(listener.as_obj())],
+    );
+    clear_exception(env);
 }
 
 fn follow(env: &mut JNIEnv<'_>, state: &mut State) {
@@ -305,6 +430,10 @@ fn follow(env: &mut JNIEnv<'_>, state: &mut State) {
         let kind = state.requested.unwrap_or(Backing::TextureView);
         match make_child(env, state, kind) {
             Ok(view) => {
+                if let Err(err) = listen(env, state, kind, &view) {
+                    clear_exception(env);
+                    log::error!("webgpu.canvas: cannot listen to the {kind:?}: {err}");
+                }
                 state.child = Some((kind, view));
                 apply_opaque(env, state);
                 apply_z_order(env, state);

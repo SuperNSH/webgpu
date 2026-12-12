@@ -20,12 +20,39 @@ pub struct HalDeviceInfo {
     pub adapter: Option<wgpu::Adapter>,
 }
 
+/// Registers a device the host made, leaving its uncaptured-error and device-lost callbacks in place.
+///
+/// JS then sees no `uncapturederror` events or `device.lost` for it; use
+/// [`register_external_device_with`] with [`ExternalCallbacks::Install`] to route them to JS instead.
 pub fn register_external_device(
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: Option<wgpu::Adapter>,
 ) -> Id {
-    DeviceEntry::register(device, queue, adapter)
+    register_external_device_with(device, queue, adapter, ExternalCallbacks::Keep)
+}
+
+/// Who handles an external device's uncaptured errors and device loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalCallbacks {
+    /// The host's callbacks stay installed.
+    Keep,
+    /// nsh-webgpu's callbacks replace the host's, as for a device JS requested.
+    Install,
+}
+
+pub fn register_external_device_with(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter: Option<wgpu::Adapter>,
+    callbacks: ExternalCallbacks,
+) -> Id {
+    DeviceEntry::register_with(
+        device,
+        queue,
+        adapter,
+        callbacks == ExternalCallbacks::Install,
+    )
 }
 
 pub fn device_info(device_id: Id) -> Result<HalDeviceInfo, NativeError> {
@@ -61,7 +88,15 @@ pub fn texture_metal_ptr(texture: &wgpu::Texture) -> Option<*mut core::ffi::c_vo
     }
 }
 
-pub fn import_iosurface(
+/// Wraps an IOSurface as a texture on a Metal device.
+///
+/// The surface's size and pixel format must match `desc`, and it must have at most one plane.
+///
+/// # Safety
+///
+/// `iosurface` is null or a live `IOSurfaceRef` for the duration of the call. The texture
+/// retains it; the caller synchronises any CPU or other-API access with the GPU work using it.
+pub unsafe fn import_iosurface(
     device_id: Id,
     iosurface: *mut core::ffi::c_void,
     desc: &wgpu::TextureDescriptor<'_>,
@@ -69,7 +104,8 @@ pub fn import_iosurface(
     let entry = DeviceEntry::get(device_id)?;
     single_plane_2d("import_iosurface", desc)?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let texture = apple::import_iosurface(&entry, iosurface, desc);
+    // SAFETY: forwarded from this function's contract.
+    let texture = unsafe { apple::import_iosurface(&entry, iosurface, desc) };
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let texture = {
         let _ = iosurface;
@@ -78,8 +114,15 @@ pub fn import_iosurface(
     texture.map(|t| register(&entry, t))
 }
 
+/// Wraps a single-plane DMA-BUF as a texture on a Vulkan device.
+///
+/// # Safety
+///
+/// `fd` is a DMA-BUF whose layout is described by `stride`, `modifier` and `desc` (size and
+/// format), large enough for that layout. The caller synchronises other writers with the GPU work
+/// using the texture.
 #[cfg(unix)]
-pub fn import_dmabuf(
+pub unsafe fn import_dmabuf(
     device_id: Id,
     fd: std::os::fd::BorrowedFd<'_>,
     stride: u32,
@@ -89,7 +132,8 @@ pub fn import_dmabuf(
     let entry = DeviceEntry::get(device_id)?;
     single_plane_2d("import_dmabuf", desc)?;
     #[cfg(target_os = "linux")]
-    let texture = linux::import_dmabuf(&entry, fd, stride, modifier, desc);
+    // SAFETY: forwarded from this function's contract.
+    let texture = unsafe { linux::import_dmabuf(&entry, fd, stride, modifier, desc) };
     #[cfg(not(target_os = "linux"))]
     let texture = {
         let _ = (fd, stride, modifier);
@@ -98,14 +142,26 @@ pub fn import_dmabuf(
     texture.map(|t| register(&entry, t))
 }
 
-pub fn import_dx12_shared_handle(
+/// Opens an NT shared handle to a Direct3D 12 texture on a Direct3D 12 device.
+///
+/// The resource must be a 2D texture with one layer, mip level and sample whose size and DXGI
+/// format match `desc`.
+///
+/// # Safety
+///
+/// `handle` is a live NT handle to a shareable D3D12 resource for the duration of the call. The
+/// caller synchronises other users of the resource (for example with a shared fence) with the GPU
+/// work using the texture, and keeps the resource in `D3D12_RESOURCE_STATE_COMMON` between them.
+pub unsafe fn import_dx12_shared_handle(
     device_id: Id,
     handle: isize,
     desc: &wgpu::TextureDescriptor<'_>,
 ) -> Result<Id, NativeError> {
     let entry = DeviceEntry::get(device_id)?;
+    single_plane_2d("import_dx12_shared_handle", desc)?;
     #[cfg(windows)]
-    let texture = windows::import_shared_handle(&entry, handle, desc);
+    // SAFETY: forwarded from this function's contract.
+    let texture = unsafe { windows::import_shared_handle(&entry, handle, desc) };
     #[cfg(not(windows))]
     let texture = {
         let _ = (handle, desc);
@@ -170,6 +226,35 @@ mod tests {
     }
 
     #[test]
+    fn an_external_device_keeps_the_hosts_callbacks() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let (device, queue, _) = external();
+        let (errored, lost) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let flag = Arc::clone(&errored);
+        device.on_uncaptured_error(Arc::new(move |_| flag.store(true, Ordering::SeqCst)));
+        let flag = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::SeqCst));
+        register_external_device(device.clone(), queue, None);
+        let _ = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+            mapped_at_creation: false,
+        });
+        assert!(errored.load(Ordering::SeqCst));
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(lost.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn a_device_without_an_adapter_reports_its_own_backend() {
         let (device, queue, adapter) = external();
         let id = register_external_device(device, queue, None);
@@ -220,6 +305,164 @@ mod tests {
         assert_eq!((texture.width(), texture.height()), (8, 4));
         offscreen::unconfigure(context);
         assert!(presented_texture(context).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dmabuf_import_is_refused_cleanly_where_vulkan_cannot_take_one() {
+        use std::os::fd::AsFd;
+
+        let (device, queue, _) = external();
+        let id =
+            register_external_device_with(device.clone(), queue, None, ExternalCallbacks::Install);
+        let file = std::fs::File::open("/dev/null").expect("/dev/null");
+        let mut desc = wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        };
+        // SAFETY: a 3D descriptor is refused before the fd is touched.
+        let error = unsafe { import_dmabuf(id, file.as_fd(), 16, 0, &desc) }.unwrap_err();
+        assert!(error.to_string().starts_with("TypeError"), "{error}");
+        desc.dimension = wgpu::TextureDimension::D2;
+        desc.format = wgpu::TextureFormat::Depth32Float;
+        // SAFETY: a format with no DMA-BUF mapping is refused before the fd is touched.
+        let error = unsafe { import_dmabuf(id, file.as_fd(), 16, 0, &desc) }.unwrap_err();
+        assert!(
+            error.to_string().contains("ERR_WEBGPU_UNSUPPORTED"),
+            "{error}"
+        );
+        desc.format = wgpu::TextureFormat::Rgba8Unorm;
+        // SAFETY: only the device handle is read.
+        let capable = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some_and(|hal| {
+            [
+                ash::khr::external_memory_fd::NAME,
+                ash::ext::external_memory_dma_buf::NAME,
+                ash::ext::image_drm_format_modifier::NAME,
+            ]
+            .iter()
+            .all(|name| hal.enabled_device_extensions().contains(name))
+        });
+        if capable {
+            eprintln!(
+                "skipped: this Vulkan device can import DMA-BUFs, and the test has none to give it"
+            );
+            return;
+        }
+        // SAFETY: a device that cannot import is refused before the fd is touched.
+        let error = unsafe { import_dmabuf(id, file.as_fd(), 16, 0, &desc) }.unwrap_err();
+        assert!(
+            error.to_string().contains("ERR_WEBGPU_UNSUPPORTED"),
+            "{error}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dx12_shared_texture_imports_when_its_description_matches() {
+        use ::windows::{
+            Win32::{
+                Foundation::{CloseHandle, GENERIC_ALL},
+                Graphics::{
+                    Direct3D12::{
+                        D3D12_HEAP_FLAG_SHARED, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN, ID3D12Device, ID3D12Resource,
+                    },
+                    Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC},
+                },
+            },
+            core::PCWSTR,
+        };
+
+        let (device, queue, _) = external();
+        let id =
+            register_external_device_with(device.clone(), queue, None, ExternalCallbacks::Install);
+        let desc = |width| wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        };
+        // SAFETY: the device handle is cloned out and the guard dropped at once.
+        let raw: Option<ID3D12Device> =
+            unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }.map(|hal| hal.raw_device().clone());
+        let Some(raw) = raw else {
+            // SAFETY: a device that is not Direct3D 12 is refused before the handle is touched.
+            let error = unsafe { import_dx12_shared_handle(id, 0, &desc(16)) }.unwrap_err();
+            assert!(
+                error.to_string().contains("ERR_WEBGPU_UNSUPPORTED"),
+                "{error}"
+            );
+            eprintln!("skipped: the device is not Direct3D 12");
+            return;
+        };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
+        let resource_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Alignment: 0,
+            Width: 16,
+            Height: 8,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        };
+        let mut resource: Option<ID3D12Resource> = None;
+        // SAFETY: the descriptions outlive the call.
+        unsafe {
+            raw.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_SHARED,
+                &resource_desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut resource,
+            )
+        }
+        .expect("a shared texture");
+        let resource = resource.expect("a shared texture");
+        // SAFETY: `resource` lives on `raw` and was made shareable.
+        let handle =
+            unsafe { raw.CreateSharedHandle(&resource, None, GENERIC_ALL.0, PCWSTR::null()) }
+                .expect("a shared handle");
+        // SAFETY: `handle` is the live shared handle made above.
+        let wrong =
+            unsafe { import_dx12_shared_handle(id, handle.0 as isize, &desc(32)) }.unwrap_err();
+        assert!(wrong.to_string().starts_with("TypeError"), "{wrong}");
+        // SAFETY: as above.
+        let imported = unsafe { import_dx12_shared_handle(id, handle.0 as isize, &desc(16)) }
+            .expect("an imported texture");
+        let (_, texture) = texture_handle(imported).unwrap();
+        assert_eq!((texture.width(), texture.height()), (16, 8));
+        // SAFETY: the import opened its own reference; the handle is ours to close.
+        unsafe { CloseHandle(handle) }.expect("closed");
     }
 
     #[cfg(target_os = "macos")]
@@ -336,8 +579,9 @@ mod tests {
                 view_formats: &[],
             };
             let raw: *const IOSurfaceRef = &*surface;
-            let imported =
-                import_iosurface(id, raw.cast_mut().cast(), &desc).expect("an imported texture");
+            // SAFETY: `surface` is a live IOSurface.
+            let imported = unsafe { import_iosurface(id, raw.cast_mut().cast(), &desc) }
+                .expect("an imported texture");
             let (owner, texture) = texture_handle(imported).unwrap();
             assert_eq!(owner, id);
             assert_eq!(read_back(&device, &queue, &texture), pattern);
@@ -389,10 +633,50 @@ mod tests {
                 usage: wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             };
-            let null = import_iosurface(id, std::ptr::null_mut(), &desc).unwrap_err();
+            // SAFETY: a null IOSurface is allowed.
+            let null = unsafe { import_iosurface(id, std::ptr::null_mut(), &desc) }.unwrap_err();
             assert!(null.to_string().starts_with("TypeError"), "{null}");
             desc.dimension = wgpu::TextureDimension::D3;
-            assert!(import_iosurface(id, std::ptr::null_mut(), &desc).is_err());
+            // SAFETY: as above.
+            assert!(unsafe { import_iosurface(id, std::ptr::null_mut(), &desc) }.is_err());
+        }
+
+        #[test]
+        fn an_iosurface_that_does_not_match_the_descriptor_is_refused() {
+            let (device, queue, _) = external();
+            let id = register_external_device(device, queue, None);
+            let surface = surface();
+            assert!(surface.plane_count() <= 1);
+            let raw: *const IOSurfaceRef = &*surface;
+            let import = |width, height, format| {
+                let desc = wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                };
+                // SAFETY: `surface` is a live IOSurface.
+                unsafe { import_iosurface(id, raw.cast_mut().cast(), &desc) }
+            };
+            let bgra = wgpu::TextureFormat::Bgra8Unorm;
+            for (width, height, format) in [
+                (WIDTH / 2, HEIGHT, bgra),
+                (WIDTH, HEIGHT + 1, bgra),
+                (WIDTH, HEIGHT, wgpu::TextureFormat::Rgba8Unorm),
+                (WIDTH, HEIGHT, wgpu::TextureFormat::Rgba16Float),
+            ] {
+                let error = import(width, height, format).unwrap_err().to_string();
+                assert!(error.starts_with("TypeError"), "{error}");
+            }
+            assert!(import(WIDTH, HEIGHT, bgra).is_ok());
         }
     }
 }

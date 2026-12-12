@@ -348,7 +348,7 @@ fn staging(device: &DeviceEntry, size: u64) -> wgpu::Buffer {
         let mut pool = device.staging.lock().unwrap_or_else(|e| e.into_inner());
         pool.iter()
             .position(|b| b.size() == size)
-            .map(|i| pool.swap_remove(i))
+            .map(|i| pool.remove(i))
     };
     pooled.unwrap_or_else(|| {
         device.device.create_buffer(&wgpu::BufferDescriptor {
@@ -497,9 +497,10 @@ impl Readback {
             .map_err(|e| NativeError::operation(format!("readback: {e}")));
         self.buffer.unmap();
         let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        if pool.len() < POOLED {
-            pool.push(self.buffer);
+        if pool.len() >= POOLED {
+            pool.remove(0);
         }
+        pool.push(self.buffer);
         drop(pool);
         read.map(|()| (self.width, self.height, self.format))
     }
@@ -511,6 +512,20 @@ fn readbacks() -> MutexGuard<'static, BTreeMap<Id, Readback>> {
     READBACKS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
+    let mut data = Vec::new();
+    let (width, height, format) = read_texture_into(texture, &mut data)?;
+    Ok(Frame {
+        width,
+        height,
+        format,
+        data,
+        opaque: false,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
     let entry = registry::get::<TextureEntry>(texture)?;
     let device = DeviceEntry::get(entry.device)?;
@@ -595,5 +610,64 @@ impl WgpuOffscreenCanvas {
 
     pub fn size(context: u32) -> Option<Vec<u32>> {
         size(context).map(|(w, h)| vec![w, h])
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{POOLED, Readback, staging};
+    use crate::{api::device::DeviceEntry, registry};
+
+    #[test]
+    fn the_staging_pool_keeps_the_most_recent_sizes() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let id = DeviceEntry::register(device, queue, Some(adapter));
+        let entry = DeviceEntry::get(id).expect("the device");
+        let sizes = [64u32, 96, 128, 160, 192, 224];
+        let mut buffer_sizes = Vec::new();
+        let mut pixels = Vec::new();
+        for side in sizes {
+            let texture = entry.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let (readback, submitted) = Readback::copy(&entry, &texture, None).expect("a copy");
+            buffer_sizes.push(readback.buffer.size());
+            entry
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(submitted),
+                    timeout: None,
+                })
+                .expect("the copy");
+            let (w, h, _) = readback.read_into(&mut pixels).expect("the pixels");
+            assert_eq!(pixels.len(), (w * h * 4) as usize);
+            assert!(entry.staging.lock().unwrap().len() <= POOLED);
+        }
+        let pooled: Vec<u64> = entry
+            .staging
+            .lock()
+            .unwrap()
+            .iter()
+            .map(wgpu::Buffer::size)
+            .collect();
+        assert_eq!(pooled, buffer_sizes[sizes.len() - POOLED..]);
+        let hit = staging(&entry, buffer_sizes[sizes.len() - 2]);
+        assert_eq!(hit.size(), buffer_sizes[sizes.len() - 2]);
+        assert_eq!(entry.staging.lock().unwrap().len(), POOLED - 1);
+        registry::release(id);
     }
 }

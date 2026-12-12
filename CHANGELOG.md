@@ -7,17 +7,25 @@
 - `offscreen::read_texture_into` reads a texture synchronously into a caller's buffer, and `Frame::into_rgba8` converts without a copy.
 - `interop` (not on the web): `register_external_device`, `device_info`, `texture_handle` and `presented_texture` share wgpu devices and textures with other Rust code.
 - `interop::import_iosurface` and `texture_metal_ptr` (Metal), `import_dmabuf` (Vulkan on Linux) and `import_dx12_shared_handle` (Direct3D 12) wrap platform textures as registered wgpu textures; elsewhere they return `ERR_WEBGPU_UNSUPPORTED`.
-- A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates.
+- A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates. The Windows composition, Direct2D and security bindings are part of `surfaces` too.
+- `interop::register_external_device_with` and `ExternalCallbacks` choose whether nsh-webgpu installs its own uncaptured-error and device-lost callbacks on a host device.
 
 ### Fixed
 
 - Work submitted with nothing awaiting it is polled again, so `onSubmittedWorkDone` callbacks and resource reclaim happen without another call (it stalled on DX12).
+- A canvas is configured with the color space its `colorSpace` and `toneMapping` ask for, falling back to what the surface offers. On macOS an `rgba16float` canvas was shown as extended linear sRGB, so sRGB values came out too bright.
+- The readback staging pool evicts its oldest buffer instead of refusing new sizes, so a canvas that changes size keeps reusing buffers.
+- Android canvases no longer wake on every vsync: they follow their surface through view listeners and detach a destroyed surface inside its callback.
+- `register_external_device` keeps the host's uncaptured-error and device-lost callbacks instead of replacing them.
+- `import_dmabuf` tracks the imported image as initialized, so wgpu's first barrier no longer discards its pixels.
 
 ### Changed
 
+- `interop::import_iosurface`, `import_dmabuf` and `import_dx12_shared_handle` are `unsafe fn`s with documented contracts, and refuse a surface or resource whose size, plane count or pixel format does not match the descriptor.
 - wgpu 30 (was 29).
 - Hot draw-loop descriptors (render passes, bind groups, copies, colours, index formats) are read straight from JSON instead of through `serde_json::from_value`, and `GPUOffscreenCanvas.getImageData()` copies rows in bulk.
 - `setVertexBuffer(slot, null)` unbinds the slot instead of binding a new placeholder buffer, offscreen readbacks reuse their staging buffers and one worker thread, and a submit with nothing awaited no longer wakes the poll thread.
+- `setBindGroup` hands a `Uint32Array` of dynamic offsets to native code as it is, `offscreen::read_texture` waits on its own submission instead of the poll thread, and reconfiguring a canvas expires its frames from a per-canvas index instead of scanning every texture.
 
 ## [0.2.0] - 2026-12-11
 

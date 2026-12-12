@@ -1,0 +1,49 @@
+# Remediation pass: local checks
+
+macOS 27.2 (Apple Silicon, Metal), rustc rustc 1.100.1 (20ddd0171 2026-11-25), at 5143a32 on fix/remediation-p0-p2.
+Cross-target runs are clippy only; nothing was run on Linux, Windows or Android.
+
+$ cargo fmt --all -- --check
+exit 0
+
+$ cargo test
+exit 0
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.03s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.90s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+$ cargo test --no-default-features
+exit 0
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.33s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+$ cargo clippy --all-targets -- -D warnings
+exit 0
+
+$ cargo clippy --no-default-features --all-targets -- -D warnings
+exit 0
+
+$ cargo clippy --all-targets --target aarch64-linux-android -- -D warnings
+exit 0
+
+$ cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+exit 0
+
+$ cargo clippy --all-targets --no-default-features --target x86_64-pc-windows-msvc -- -D warnings
+exit 0
+
+$ cargo clippy --all-targets --no-default-features --target x86_64-unknown-linux-gnu -- -D warnings
+exit 0
+
+$ cargo clippy --target wasm32-unknown-unknown -- -D warnings
+exit 0

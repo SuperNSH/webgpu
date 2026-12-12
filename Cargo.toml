@@ -52,6 +52,9 @@ surfaces = [
     "dep:objc2-ui-kit",
     "dep:nsh-platform-windows",
     "dep:windows-numerics",
+    "windows/Win32_Security",
+    "windows/Win32_Graphics_Direct2D_Common",
+    "windows/Win32_Graphics_DirectComposition",
     "dep:nsh-platform-linux",
     "dep:nsh-platform-android",
     "dep:log",
@@ -73,6 +76,9 @@ required-features = ["surfaces"]
 [dev-dependencies]
 tokio.workspace = true
 image.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Security"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
@@ -101,7 +107,7 @@ objc2-ui-kit = { optional = true, version = "0.3.2", default-features = false, f
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows = { version = "0.9.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D12", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"] }
 windows-numerics = { version = "0.3", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

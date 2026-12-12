@@ -85,7 +85,10 @@ fn failed(call: &str) -> impl FnOnce(vk::Result) -> NativeError + '_ {
     move |e| NativeError::operation(format!("import_dmabuf: {call} failed: {e}"))
 }
 
-pub(super) fn import_dmabuf(
+/// # Safety
+///
+/// `fd` is a DMA-BUF laid out as `stride`, `modifier` and `desc` describe.
+pub(super) unsafe fn import_dmabuf(
     entry: &DeviceEntry,
     fd: BorrowedFd<'_>,
     stride: u32,
@@ -185,13 +188,14 @@ pub(super) fn import_dmabuf(
             )
         }
     };
-    // SAFETY: `hal_texture` came from this device and starts in VK_IMAGE_LAYOUT_UNDEFINED.
+    // why: an UNINITIALIZED state makes wgpu's first barrier leave UNDEFINED, which may discard the
+    // imported pixels; COPY_SRC | RESOURCE is tracked as GENERAL, which keeps them.
+    let initial = wgpu::TextureUses::COPY_SRC | wgpu::TextureUses::RESOURCE;
+    // SAFETY: `hal_texture` came from this device and its memory holds the DMA-BUF's contents.
     Ok(unsafe {
-        entry.device.create_texture_from_hal::<Vulkan>(
-            hal_texture,
-            desc,
-            wgpu::TextureUses::UNINITIALIZED,
-        )
+        entry
+            .device
+            .create_texture_from_hal::<Vulkan>(hal_texture, desc, initial)
     })
 }
 

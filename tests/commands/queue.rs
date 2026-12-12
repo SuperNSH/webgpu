@@ -202,7 +202,7 @@ impl Busy {
         let encoder = WgpuCommandEncoder::create(self.device, json!(null)).unwrap();
         let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
         ComputePass::set_pipeline(pass, pipeline).unwrap();
-        ComputePass::set_bind_group(pass, 0, Some(group), vec![]).unwrap();
+        ComputePass::set_bind_group(pass, 0, Some(group), Default::default()).unwrap();
         ComputePass::dispatch_workgroups(pass, Self::WORDS / 64, None, None).unwrap();
         ComputePass::end(pass).unwrap();
         WgpuCommandEncoder::finish(encoder, json!(null)).unwrap()
