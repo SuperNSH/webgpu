@@ -66,8 +66,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - run: cargo clippy -p nsh-webgpu --all-targets --all-features -- -D warnings
+      - run: cargo clippy -p nsh-webgpu --all-targets --no-default-features -- -D warnings
       - name: Test
         run: cargo test -p nsh-webgpu --all-features --no-fail-fast
+      - name: Test without surfaces
+        run: cargo test -p nsh-webgpu --no-default-features --no-fail-fast
 
   package:
     runs-on: ubuntu-latest
