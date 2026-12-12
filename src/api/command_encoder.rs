@@ -41,13 +41,22 @@ pub(crate) fn label(label: &str) -> Option<&str> {
     Some(label).filter(|l| !l.is_empty())
 }
 
-fn admit(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
-    let (device, state) = registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
-        if e.state == EncoderState::Locked {
-            e.invalid
-                .get_or_insert_with(|| format!("{what} was called while a pass was open"));
-        }
-        (e.device, e.state)
+fn admit<R>(
+    id: Id,
+    what: &str,
+    if_open: impl FnOnce(&mut CommandEncoderEntry) -> R,
+) -> Result<(Id, Option<R>), NativeError> {
+    let (device, state, out) = registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
+        let out = match e.state {
+            EncoderState::Open => Some(if_open(e)),
+            EncoderState::Locked => {
+                e.invalid
+                    .get_or_insert_with(|| format!("{what} was called while a pass was open"));
+                None
+            }
+            EncoderState::Ended => None,
+        };
+        (e.device, e.state, out)
     })?;
     if state == EncoderState::Ended {
         DeviceEntry::get(device)?.report(
@@ -55,7 +64,7 @@ fn admit(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
             format!("{what}: the command encoder is finished"),
         );
     }
-    Ok((device, state == EncoderState::Open))
+    Ok((device, out))
 }
 
 pub(crate) fn with_encoder<R>(
@@ -63,25 +72,13 @@ pub(crate) fn with_encoder<R>(
     what: &str,
     f: impl FnOnce(&mut wgpu::CommandEncoder) -> R,
 ) -> Result<Option<R>, NativeError> {
-    let (_, open) = admit(id, what)?;
-    if !open {
-        return Ok(None);
-    }
-    registry::with_mut::<CommandEncoderEntry, _>(id, |e| e.encoder.as_mut().map(f))
-}
-
-pub(crate) fn invalidate(id: Id, reason: String) -> Result<(), NativeError> {
-    registry::with_mut::<CommandEncoderEntry, _>(id, |e| {
-        e.invalid.get_or_insert(reason);
-    })
+    let (_, out) = admit(id, what, |e| e.encoder.as_mut().map(f))?;
+    Ok(out.flatten())
 }
 
 pub(crate) fn lock(id: Id, what: &str) -> Result<(Id, bool), NativeError> {
-    let (device, open) = admit(id, what)?;
-    if open {
-        registry::with_mut::<CommandEncoderEntry, _>(id, |e| e.state = EncoderState::Locked)?;
-    }
-    Ok((device, open))
+    let (device, locked) = admit(id, what, |e| e.state = EncoderState::Locked)?;
+    Ok((device, locked.is_some()))
 }
 
 pub(crate) fn unlock(
@@ -825,10 +822,9 @@ impl WgpuCommandEncoder {
 }
 
 fn invalidate_open(id: Id, what: &str, reason: String) -> Result<(), NativeError> {
-    let (_, open) = admit(id, what)?;
-    if open {
-        invalidate(id, reason)?;
-    }
+    admit(id, what, |e| {
+        e.invalid.get_or_insert(reason);
+    })?;
     Ok(())
 }
 
@@ -871,4 +867,33 @@ fn row_alignment_problem(layout: &wgpu::TexelCopyBufferLayout) -> Option<String>
                 wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
             )
         })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_encoder_command_takes_one_write_lock() {
+        let encoder = registry::insert(CommandEncoderEntry {
+            encoder: None,
+            device: 0,
+            state: EncoderState::Open,
+            invalid: None,
+        });
+        let writes = || registry::locks_taken().1;
+        let before = writes();
+        assert_eq!(with_encoder(encoder, "test", |_| ()).unwrap(), None);
+        assert_eq!(writes() - before, 1);
+        let before = writes();
+        invalidate_open(encoder, "test", "broken".into()).unwrap();
+        assert_eq!(writes() - before, 1);
+        let before = writes();
+        assert_eq!(lock(encoder, "test").unwrap(), (0, true));
+        assert_eq!(writes() - before, 1);
+        assert_eq!(with_encoder(encoder, "test", |_| ()).unwrap(), None);
+        let invalid = registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| e.invalid.clone());
+        assert_eq!(invalid.unwrap().as_deref(), Some("broken"));
+        registry::release(encoder);
+    }
 }
