@@ -433,13 +433,10 @@ impl Readback {
         );
         let submitted = device.queue.submit([encoder.finish()]);
         pump::submitted(&device.device, &device.submits);
-        let done = pending::Slot::default();
+        let done = ticket.unwrap_or_default();
         let filled = Arc::clone(&done);
         buffer.map_async(wgpu::MapMode::Read, ..used, move |result| {
             let outcome = result.map_err(|e| NativeError::operation(format!("readback: {e}")));
-            if let Some(ticket) = ticket {
-                pending::fill(&ticket, outcome.clone());
-            }
             pending::fill(&filled, outcome);
         });
         let readback = Self {
@@ -718,6 +715,24 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(read_small, small_pixels);
         assert_eq!(read_large, large_pixels);
+        registry::release(id);
+    }
+
+    #[test]
+    fn a_readback_reports_what_its_ticket_was_filled_with() {
+        let (id, entry) = device();
+        let (texture, _) = pattern(&entry, 8);
+        let (ticket, slot) = pending::start(&entry.device);
+        let (readback, _) = Readback::copy(&entry, &texture, Some(slot.clone())).expect("a copy");
+        pending::fill(
+            &slot,
+            Err(crate::error::NativeError::operation("the GPU stalled")),
+        );
+        let shown = |o: Option<Result<(), crate::error::NativeError>>| format!("{o:?}");
+        assert_eq!(shown(readback.outcome()), shown(pending::outcome(&slot)));
+        assert!(std::sync::Arc::ptr_eq(&readback.done, &slot));
+        pending::forget(ticket);
+        drop(readback);
         registry::release(id);
     }
 
