@@ -193,7 +193,7 @@ export class GPUCommandEncoder extends ObjectBase implements SpecGPUCommandEncod
 
 export function plainLabel(descriptor: unknown): descriptor is { label?: string } | undefined | null {
   if (descriptor === undefined || descriptor === null) return true;
-  if (typeof descriptor !== "object") return false;
+  if (typeof descriptor !== "object" || Array.isArray(descriptor)) return false;
   const label = (descriptor as { label?: unknown }).label;
   return label === undefined || typeof label === "string";
 }

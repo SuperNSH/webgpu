@@ -474,6 +474,13 @@ describe("pass command batching", () => {
     expect(views.calls).toEqual(["createDefault", "create"]);
   });
 
+  test("an array is not a descriptor on the flat paths", async () => {
+    const d = await device();
+    expect(thrown(() => d.createCommandEncoder([] as unknown as GPUCommandEncoderDescriptor))).toBe("TypeError");
+    const encoder = d.createCommandEncoder();
+    expect(thrown(() => encoder.finish([] as unknown as GPUCommandBufferDescriptor))).toBe("TypeError");
+  });
+
   test("a batched command still throws its TypeError where it is called", async () => {
     const d = await device();
     const target = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
