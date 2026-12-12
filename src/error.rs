@@ -159,6 +159,7 @@ pub(crate) struct ErrorSink {
 }
 
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
     static UNCAPTURED: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
         const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }

@@ -49,6 +49,7 @@ fn retired() -> MutexGuard<'static, FxHashMap<Id, DeviceEntry>> {
 }
 
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
     static LOST: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
         const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }
