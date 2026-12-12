@@ -1,5 +1,4 @@
 use nsh_core::{JsonValue, prelude::*};
-use serde::Deserialize;
 
 use crate::{
     api::{
@@ -7,7 +6,9 @@ use crate::{
         query_set::QuerySetEntry, render_pass_encoder::RenderPassEntry, texture::TextureEntry,
         texture_view::TextureViewEntry,
     },
-    convert::{Color, Extent3d, TexelCopyBufferInfo, TexelCopyTextureInfo, parse},
+    convert::{
+        Dict, FromJson, Label, TexelCopyBufferInfo, TexelCopyTextureInfo, read, unknown_variant,
+    },
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -105,54 +106,89 @@ pub(crate) fn unlock(
     })
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CommandEncoderDescriptor {
-    #[serde(default)]
-    label: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoadOp {
     Load,
     Clear,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl FromJson<'_> for LoadOp {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        match <&str>::from_json(value)? {
+            "load" => Ok(Self::Load),
+            "clear" => Ok(Self::Clear),
+            other => Err(unknown_variant(other, &["load", "clear"])),
+        }
+    }
+}
+
 struct ColorAttachment {
     view: Id,
     depth_slice: Option<u32>,
     resolve_target: Option<Id>,
-    clear_value: Option<Color>,
+    clear_value: Option<wgpu::Color>,
     load_op: LoadOp,
     store_op: wgpu::StoreOp,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl FromJson<'_> for ColorAttachment {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            view: d.req("view")?,
+            depth_slice: d.opt("depthSlice")?,
+            resolve_target: d.opt("resolveTarget")?,
+            clear_value: d.opt("clearValue")?,
+            load_op: d.req("loadOp")?,
+            store_op: d.req("storeOp")?,
+        })
+    }
+}
+
 struct DepthStencilAttachment {
     view: Id,
     depth_clear_value: Option<f32>,
     depth_load_op: Option<LoadOp>,
     depth_store_op: Option<wgpu::StoreOp>,
-    #[serde(default)]
     depth_read_only: bool,
-    #[serde(default)]
     stencil_clear_value: u32,
     stencil_load_op: Option<LoadOp>,
     stencil_store_op: Option<wgpu::StoreOp>,
-    #[serde(default)]
     stencil_read_only: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl FromJson<'_> for DepthStencilAttachment {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            view: d.req("view")?,
+            depth_clear_value: d.opt("depthClearValue")?,
+            depth_load_op: d.opt("depthLoadOp")?,
+            depth_store_op: d.opt("depthStoreOp")?,
+            depth_read_only: d.or("depthReadOnly", false)?,
+            stencil_clear_value: d.or("stencilClearValue", 0)?,
+            stencil_load_op: d.opt("stencilLoadOp")?,
+            stencil_store_op: d.opt("stencilStoreOp")?,
+            stencil_read_only: d.or("stencilReadOnly", false)?,
+        })
+    }
+}
+
 pub(crate) struct TimestampWrites {
     query_set: Id,
     beginning_of_pass_write_index: Option<u32>,
     end_of_pass_write_index: Option<u32>,
+}
+
+impl FromJson<'_> for TimestampWrites {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            query_set: d.req("querySet")?,
+            beginning_of_pass_write_index: d.opt("beginningOfPassWriteIndex")?,
+            end_of_pass_write_index: d.opt("endOfPassWriteIndex")?,
+        })
+    }
 }
 
 pub(crate) fn query_set_problem(set: &QuerySetEntry, ty: &str, what: &str) -> Option<String> {
@@ -192,26 +228,41 @@ impl TimestampWrites {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RenderPassDescriptor {
-    #[serde(default)]
-    label: String,
-    color_attachments: Vec<Option<ColorAttachment>>,
+struct RenderPassDescriptor<'a> {
+    label: &'a str,
+    color_attachments: &'a [JsonValue],
     depth_stencil_attachment: Option<DepthStencilAttachment>,
     occlusion_query_set: Option<Id>,
     timestamp_writes: Option<TimestampWrites>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    max_draw_count: Option<f64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ComputePassDescriptor {
-    #[serde(default)]
-    label: String,
+impl<'a> FromJson<'a> for RenderPassDescriptor<'a> {
+    fn from_json(value: &'a JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        let _: Option<f64> = d.opt("maxDrawCount")?;
+        Ok(Self {
+            label: d.or("label", "")?,
+            color_attachments: d.req("colorAttachments")?,
+            depth_stencil_attachment: d.opt("depthStencilAttachment")?,
+            occlusion_query_set: d.opt("occlusionQuerySet")?,
+            timestamp_writes: d.opt("timestampWrites")?,
+        })
+    }
+}
+
+struct ComputePassDescriptor<'a> {
+    label: &'a str,
     timestamp_writes: Option<TimestampWrites>,
+}
+
+impl<'a> FromJson<'a> for ComputePassDescriptor<'a> {
+    fn from_json(value: &'a JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            label: d.or("label", "")?,
+            timestamp_writes: d.opt("timestampWrites")?,
+        })
+    }
 }
 
 pub(crate) struct OwnedColorAttachment {
@@ -347,11 +398,12 @@ fn aspect_ops<V: Copy>(
     Ok(Some(wgpu::Operations { load, store }))
 }
 
-impl RenderPassDescriptor {
+impl RenderPassDescriptor<'_> {
     fn resolve(self) -> Result<(OwnedRenderPass, Option<String>), NativeError> {
         let mut error = None;
         let mut colors = Vec::with_capacity(self.color_attachments.len());
         for a in self.color_attachments {
+            let a: Option<ColorAttachment> = read("GPURenderPassColorAttachment", a)?;
             colors.push(match a {
                 None => None,
                 Some(a) => Some(OwnedColorAttachment {
@@ -361,11 +413,7 @@ impl RenderPassDescriptor {
                     ops: wgpu::Operations {
                         load: match a.load_op {
                             LoadOp::Clear => wgpu::LoadOp::Clear(
-                                a.clear_value
-                                    .as_ref()
-                                    .map(Color::to_wgpu)
-                                    .transpose()?
-                                    .unwrap_or(wgpu::Color::TRANSPARENT),
+                                a.clear_value.unwrap_or(wgpu::Color::TRANSPARENT),
                             ),
                             LoadOp::Load => wgpu::LoadOp::Load,
                         },
@@ -437,7 +485,7 @@ impl RenderPassDescriptor {
         };
         Ok((
             OwnedRenderPass {
-                label: self.label,
+                label: self.label.to_owned(),
                 colors,
                 depth_stencil,
                 occlusion,
@@ -459,13 +507,13 @@ fn texture(id: Id) -> Result<wgpu::Texture, NativeError> {
 fn texture_info<'t>(
     info: &TexelCopyTextureInfo,
     texture: &'t wgpu::Texture,
-) -> Result<wgpu::TexelCopyTextureInfo<'t>, NativeError> {
-    Ok(wgpu::TexelCopyTextureInfo {
+) -> wgpu::TexelCopyTextureInfo<'t> {
+    wgpu::TexelCopyTextureInfo {
         texture,
         mip_level: info.mip_level,
-        origin: info.origin.to_wgpu()?,
+        origin: info.origin,
         aspect: info.aspect,
-    })
+    }
 }
 
 #[module]
@@ -476,12 +524,10 @@ impl WgpuCommandEncoder {
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let desc: CommandEncoderDescriptor = parse("GPUCommandEncoderDescriptor", descriptor)?;
+            let Label(name) = read("GPUCommandEncoderDescriptor", &descriptor)?;
             let encoder = entry
                 .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: label(&desc.label),
-                });
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: label(name) });
             Ok(registry::insert(CommandEncoderEntry {
                 encoder: Some(encoder),
                 device,
@@ -493,7 +539,7 @@ impl WgpuCommandEncoder {
 
     pub fn begin_render_pass(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
-            let desc: RenderPassDescriptor = parse("GPURenderPassDescriptor", descriptor)?;
+            let desc: RenderPassDescriptor = read("GPURenderPassDescriptor", &descriptor)?;
             let (target, invalid) = desc.resolve()?;
             let (device, valid) = lock(encoder, "beginRenderPass")?;
             let error = if valid {
@@ -509,7 +555,7 @@ impl WgpuCommandEncoder {
 
     pub fn begin_compute_pass(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
-            let desc: ComputePassDescriptor = parse("GPUComputePassDescriptor", descriptor)?;
+            let desc: ComputePassDescriptor = read("GPUComputePassDescriptor", &descriptor)?;
             let (timestamp_writes, problem) =
                 match desc.timestamp_writes.as_ref().map(TimestampWrites::resolve) {
                     None => (None, None),
@@ -519,7 +565,7 @@ impl WgpuCommandEncoder {
                     }
                 };
             let target = OwnedComputePass {
-                label: desc.label,
+                label: desc.label.to_owned(),
                 timestamp_writes,
             };
             let (device, valid) = lock(encoder, "beginComputePass")?;
@@ -569,20 +615,20 @@ impl WgpuCommandEncoder {
         copy_size: JsonValue,
     ) -> Result<(), String> {
         guard(|| {
-            let source: TexelCopyBufferInfo = parse("GPUTexelCopyBufferInfo", source)?;
-            let destination: TexelCopyTextureInfo = parse("GPUTexelCopyTextureInfo", destination)?;
-            let size = parse::<Extent3d>("GPUExtent3D", copy_size)?.to_wgpu()?;
+            let source: TexelCopyBufferInfo = read("GPUTexelCopyBufferInfo", &source)?;
+            let destination: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &destination)?;
+            let size = read::<wgpu::Extent3d>("GPUExtent3D", &copy_size)?;
             let buf = buffer(source.buffer)?;
             let tex = texture(destination.texture)?;
             if let Some(reason) = row_alignment_problem(&source.layout) {
                 return invalidate_open(encoder, "copyBufferToTexture", reason);
             }
-            let dst = texture_info(&destination, &tex)?;
+            let dst = texture_info(&destination, &tex);
             with_encoder(encoder, "copyBufferToTexture", |e| {
                 e.copy_buffer_to_texture(
                     wgpu::TexelCopyBufferInfo {
                         buffer: &buf,
-                        layout: source.layout.to_wgpu(),
+                        layout: source.layout,
                     },
                     dst,
                     size,
@@ -599,21 +645,21 @@ impl WgpuCommandEncoder {
         copy_size: JsonValue,
     ) -> Result<(), String> {
         guard(|| {
-            let source: TexelCopyTextureInfo = parse("GPUTexelCopyTextureInfo", source)?;
-            let destination: TexelCopyBufferInfo = parse("GPUTexelCopyBufferInfo", destination)?;
-            let size = parse::<Extent3d>("GPUExtent3D", copy_size)?.to_wgpu()?;
+            let source: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &source)?;
+            let destination: TexelCopyBufferInfo = read("GPUTexelCopyBufferInfo", &destination)?;
+            let size = read::<wgpu::Extent3d>("GPUExtent3D", &copy_size)?;
             let tex = texture(source.texture)?;
             let buf = buffer(destination.buffer)?;
             if let Some(reason) = row_alignment_problem(&destination.layout) {
                 return invalidate_open(encoder, "copyTextureToBuffer", reason);
             }
-            let src = texture_info(&source, &tex)?;
+            let src = texture_info(&source, &tex);
             with_encoder(encoder, "copyTextureToBuffer", |e| {
                 e.copy_texture_to_buffer(
                     src,
                     wgpu::TexelCopyBufferInfo {
                         buffer: &buf,
-                        layout: destination.layout.to_wgpu(),
+                        layout: destination.layout,
                     },
                     size,
                 )
@@ -629,13 +675,13 @@ impl WgpuCommandEncoder {
         copy_size: JsonValue,
     ) -> Result<(), String> {
         guard(|| {
-            let source: TexelCopyTextureInfo = parse("GPUTexelCopyTextureInfo", source)?;
-            let destination: TexelCopyTextureInfo = parse("GPUTexelCopyTextureInfo", destination)?;
-            let size = parse::<Extent3d>("GPUExtent3D", copy_size)?.to_wgpu()?;
+            let source: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &source)?;
+            let destination: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &destination)?;
+            let size = read::<wgpu::Extent3d>("GPUExtent3D", &copy_size)?;
             let src_tex = texture(source.texture)?;
             let dst_tex = texture(destination.texture)?;
-            let src = texture_info(&source, &src_tex)?;
-            let dst = texture_info(&destination, &dst_tex)?;
+            let src = texture_info(&source, &src_tex);
+            let dst = texture_info(&destination, &dst_tex);
             with_encoder(encoder, "copyTextureToTexture", |e| {
                 e.copy_texture_to_texture(src, dst, size)
             })?;
@@ -748,7 +794,7 @@ impl WgpuCommandEncoder {
 
     pub fn finish(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
-            let _: CommandEncoderDescriptor = parse("GPUCommandBufferDescriptor", descriptor)?;
+            let _: Label = read("GPUCommandBufferDescriptor", &descriptor)?;
             let (device, state, invalid, finished) =
                 registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| {
                     let state = e.state;
@@ -815,7 +861,7 @@ fn buffer_copy_problem(
     None
 }
 
-fn row_alignment_problem(layout: &crate::convert::TexelCopyBufferLayout) -> Option<String> {
+fn row_alignment_problem(layout: &wgpu::TexelCopyBufferLayout) -> Option<String> {
     layout
         .bytes_per_row
         .filter(|b| !b.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))

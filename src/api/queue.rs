@@ -1,5 +1,4 @@
 use nsh_core::{JsonValue, prelude::*};
-use serde::Deserialize;
 
 use crate::{
     api::{
@@ -11,30 +10,43 @@ use crate::{
         texture::TextureEntry,
     },
     bytes::Bytes,
-    convert::{Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, parse},
+    convert::{Dict, FromJson, TexelCopyTextureInfo, read},
     error::{GpuErrorKind, NativeError, guard},
     pending, pump, registry,
 };
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SourceInfo {
     bitmap: u32,
-    #[serde(default)]
-    origin: Origin3d,
-    #[serde(default)]
+    origin: wgpu::Origin3d,
     flip_y: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DestInfo {
-    #[serde(flatten)]
+impl FromJson<'_> for SourceInfo {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            bitmap: d.req("bitmap")?,
+            origin: d.or("origin", wgpu::Origin3d::ZERO)?,
+            flip_y: d.or("flipY", false)?,
+        })
+    }
+}
+
+struct DestInfo<'a> {
     texture: TexelCopyTextureInfo,
-    #[serde(default)]
-    color_space: Option<String>,
-    #[serde(default)]
+    color_space: Option<&'a str>,
     premultiplied_alpha: bool,
+}
+
+impl<'a> FromJson<'a> for DestInfo<'a> {
+    fn from_json(value: &'a JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            texture: TexelCopyTextureInfo::from_json(value)?,
+            color_space: d.opt("colorSpace")?,
+            premultiplied_alpha: d.or("premultipliedAlpha", false)?,
+        })
+    }
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -252,9 +264,10 @@ impl WgpuQueue {
     ) -> Result<(), String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let destination: TexelCopyTextureInfo = parse("GPUTexelCopyTextureInfo", destination)?;
-            let layout: TexelCopyBufferLayout = parse("GPUTexelCopyBufferLayout", data_layout)?;
-            let size = parse::<Extent3d>("GPUExtent3D", size)?.to_wgpu()?;
+            let destination: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &destination)?;
+            let layout: wgpu::TexelCopyBufferLayout =
+                read("GPUTexelCopyBufferLayout", &data_layout)?;
+            let size: wgpu::Extent3d = read("GPUExtent3D", &size)?;
             let texture = registry::get::<TextureEntry>(destination.texture)?.texture;
             if layout.offset > data.0.len() as u64 {
                 entry.report(
@@ -271,11 +284,11 @@ impl WgpuQueue {
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: destination.mip_level,
-                    origin: destination.origin.to_wgpu()?,
+                    origin: destination.origin,
                     aspect: destination.aspect,
                 },
                 &data.0,
-                layout.to_wgpu(),
+                layout,
                 size,
             );
             Ok(())
@@ -290,10 +303,10 @@ impl WgpuQueue {
     ) -> Result<(), String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let source: SourceInfo = parse("GPUCopyExternalImageSourceInfo", source)?;
-            let destination: DestInfo = parse("GPUCopyExternalImageDestInfo", destination)?;
-            let size = parse::<Extent3d>("GPUExtent3D", copy_size)?.to_wgpu()?;
-            let origin = source.origin.to_wgpu()?;
+            let source: SourceInfo = read("GPUCopyExternalImageSourceInfo", &source)?;
+            let destination: DestInfo = read("GPUCopyExternalImageDestInfo", &destination)?;
+            let size: wgpu::Extent3d = read("GPUExtent3D", &copy_size)?;
+            let origin = source.origin;
             if origin.z != 0 {
                 return Err(NativeError::type_error("source.origin is a GPUOrigin2D"));
             }
@@ -323,7 +336,7 @@ impl WgpuQueue {
             } else if texture.sample_count() != 1 {
                 Some("the destination texture must not be multisampled".to_owned())
             } else if !matches!(
-                destination.color_space.as_deref(),
+                destination.color_space,
                 None | Some("srgb") | Some("display-p3")
             ) {
                 return Err(NativeError::type_error(format!(
@@ -349,7 +362,7 @@ impl WgpuQueue {
                 staged[row * w * 4..(row + 1) * w * 4]
                     .copy_from_slice(&bitmap.pixels[start..start + w * 4]);
             }
-            if destination.color_space.as_deref() == Some("display-p3") {
+            if destination.color_space == Some("display-p3") {
                 convert_alpha(&mut staged, bitmap.premultiplied, false);
                 srgb_to_display_p3(&mut staged);
                 convert_alpha(&mut staged, false, destination.premultiplied_alpha);
@@ -377,7 +390,7 @@ impl WgpuQueue {
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
                     mip_level: destination.texture.mip_level,
-                    origin: destination.texture.origin.to_wgpu()?,
+                    origin: destination.texture.origin,
                     aspect: destination.texture.aspect,
                 },
                 &texels,

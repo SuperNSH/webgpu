@@ -180,11 +180,9 @@ impl WgpuRenderBundleEncoder {
         offset: Option<f64>,
         size: Option<f64>,
     ) -> Result<(), String> {
-        let device =
-            guard(|| registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| e.device))?;
         rec(encoder, "setVertexBuffer", || {
             render_pass_encoder::set_vertex_buffer(
-                device,
+                || registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| e.device),
                 slot,
                 buffer,
                 offset.unwrap_or(0.0),
@@ -201,7 +199,12 @@ impl WgpuRenderBundleEncoder {
         size: Option<f64>,
     ) -> Result<(), String> {
         rec(encoder, "setIndexBuffer", || {
-            render_pass_encoder::set_index_buffer(buffer, index_format, offset.unwrap_or(0.0), size)
+            render_pass_encoder::set_index_buffer(
+                buffer,
+                &index_format,
+                offset.unwrap_or(0.0),
+                size,
+            )
         })
     }
 

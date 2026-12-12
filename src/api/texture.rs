@@ -26,6 +26,17 @@ pub(crate) fn spec_format(format: wgpu::TextureFormat) -> Result<wgpu::TextureFo
 
 const SPEC_USAGE: u32 = 0x1f;
 
+pub(crate) fn spec_usage(entry: &DeviceEntry, usage: u32) -> wgpu::TextureUsages {
+    if usage & !SPEC_USAGE != 0 {
+        entry.report(
+            GpuErrorKind::Validation,
+            format!("createTexture: usage 0x{usage:x} has bits WebGPU does not define"),
+        );
+        return wgpu::TextureUsages::empty();
+    }
+    wgpu::TextureUsages::from_bits_truncate(usage)
+}
+
 #[derive(Clone)]
 pub struct TextureEntry {
     pub texture: wgpu::Texture,
@@ -68,6 +79,17 @@ impl TextureEntry {
     }
 }
 
+impl WgpuTexture {
+    pub(crate) fn create_internal(entry: &DeviceEntry, desc: &wgpu::TextureDescriptor<'_>) -> Id {
+        let texture = entry.device.create_texture(desc);
+        registry::insert(TextureEntry {
+            texture,
+            device: entry.id,
+            frame_of: None,
+        })
+    }
+}
+
 #[module]
 pub struct WgpuTexture;
 
@@ -81,33 +103,20 @@ impl WgpuTexture {
             for view_format in &desc.view_formats {
                 spec_format(*view_format)?;
             }
-            let usage = if desc.usage & !SPEC_USAGE != 0 {
-                entry.report(
-                    GpuErrorKind::Validation,
-                    format!(
-                        "createTexture: usage 0x{:x} has bits WebGPU does not define",
-                        desc.usage
-                    ),
-                );
-                wgpu::TextureUsages::empty()
-            } else {
-                wgpu::TextureUsages::from_bits_truncate(desc.usage)
-            };
-            let texture = entry.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
-                size: desc.size.to_wgpu()?,
-                mip_level_count: desc.mip_level_count,
-                sample_count: desc.sample_count,
-                dimension: desc.dimension,
-                format,
-                usage,
-                view_formats: &desc.view_formats,
-            });
-            Ok(registry::insert(TextureEntry {
-                texture,
-                device,
-                frame_of: None,
-            }))
+            let usage = spec_usage(&entry, desc.usage);
+            Ok(Self::create_internal(
+                &entry,
+                &wgpu::TextureDescriptor {
+                    label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
+                    size: desc.size.0,
+                    mip_level_count: desc.mip_level_count,
+                    sample_count: desc.sample_count,
+                    dimension: desc.dimension,
+                    format,
+                    usage,
+                    view_formats: &desc.view_formats,
+                },
+            ))
         })
     }
 

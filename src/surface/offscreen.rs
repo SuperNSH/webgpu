@@ -5,12 +5,11 @@ use std::{
 
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::{
     api::{
         device::DeviceEntry,
-        texture::{TextureEntry, WgpuTexture},
+        texture::{TextureEntry, WgpuTexture, spec_format, spec_usage},
     },
     convert::parse,
     error::{NativeError, guard},
@@ -197,18 +196,30 @@ pub fn current_texture(context_id: u32) -> Result<Id, NativeError> {
     if let Some((id, _)) = &target.current {
         return Ok(*id);
     }
-    let usage = target.usage | wgpu::TextureUsages::COPY_SRC.bits();
-    let id = WgpuTexture::create(
-        target.device,
-        json!({
-            "label": "GPUCanvasContext texture",
-            "size": [target.width, target.height, 1],
-            "format": target.format,
-            "usage": usage,
-            "viewFormats": target.view_formats,
-        }),
-    )
-    .map_err(NativeError::operation)?;
+    let operation = |e: NativeError| NativeError::operation(e.to_string());
+    let device = DeviceEntry::get(target.device).map_err(operation)?;
+    let format = spec_format(target.format).map_err(operation)?;
+    for view_format in &target.view_formats {
+        spec_format(*view_format).map_err(operation)?;
+    }
+    let usage = spec_usage(&device, target.usage | wgpu::TextureUsages::COPY_SRC.bits());
+    let id = WgpuTexture::create_internal(
+        &device,
+        &wgpu::TextureDescriptor {
+            label: Some("GPUCanvasContext texture"),
+            size: wgpu::Extent3d {
+                width: target.width,
+                height: target.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &target.view_formats,
+        },
+    );
     let texture = registry::get::<TextureEntry>(id)?.texture;
     target.current = Some((id, texture));
     state().targets.insert(context_id, target);

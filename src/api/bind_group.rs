@@ -1,7 +1,6 @@
 use std::num::NonZeroU64;
 
 use nsh_core::{JsonValue, prelude::*};
-use serde::Deserialize;
 
 use crate::{
     api::{
@@ -9,7 +8,7 @@ use crate::{
         external_texture::ExternalTextureEntry, sampler::SamplerEntry, texture::TextureEntry,
         texture_view::TextureViewEntry,
     },
-    convert::parse,
+    convert::{Dict, FromJson, invalid, read},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -27,31 +26,67 @@ impl BindGroupEntry {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
 enum Resource {
     Object(Id),
     Buffer {
         buffer: Id,
-        #[serde(default)]
         offset: u64,
         size: Option<u64>,
     },
 }
 
-#[derive(Debug, Deserialize)]
+impl FromJson<'_> for Resource {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        match value {
+            JsonValue::Number(_) => u32::from_json(value).map(Resource::Object),
+            JsonValue::Object(_) => {
+                let d = Dict::from_json(value)?;
+                Ok(Resource::Buffer {
+                    buffer: d.req("buffer")?,
+                    offset: d.or("offset", 0)?,
+                    size: d.opt("size")?,
+                })
+            }
+            other => Err(invalid(other, "a GPUBindingResource")),
+        }
+    }
+}
+
 struct Entry {
     binding: u32,
     resource: Resource,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BindGroupDescriptor {
-    #[serde(default)]
-    label: String,
+impl FromJson<'_> for Entry {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            binding: d.req("binding")?,
+            resource: d.req("resource")?,
+        })
+    }
+}
+
+struct BindGroupDescriptor<'a> {
+    label: &'a str,
     layout: Id,
     entries: Vec<Entry>,
+}
+
+impl<'a> FromJson<'a> for BindGroupDescriptor<'a> {
+    fn from_json(value: &'a JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        let entries: &[JsonValue] = d.req("entries")?;
+        Ok(Self {
+            label: d.or("label", "")?,
+            layout: d.req("layout")?,
+            entries: entries
+                .iter()
+                .map(Entry::from_json)
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("entries: {e}"))?,
+        })
+    }
 }
 
 enum Bound {
@@ -131,7 +166,7 @@ impl WgpuBindGroup {
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let desc: BindGroupDescriptor = parse("GPUBindGroupDescriptor", descriptor)?;
+            let desc: BindGroupDescriptor = read("GPUBindGroupDescriptor", &descriptor)?;
             let layout = registry::get::<BindGroupLayoutEntry>(desc.layout)?;
             let bound = desc
                 .entries
@@ -184,7 +219,7 @@ impl WgpuBindGroup {
                 })
                 .collect();
             let bind_group = entry.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
+                label: Some(desc.label).filter(|l| !l.is_empty()),
                 layout: &layout.layout,
                 entries: &entries,
             });

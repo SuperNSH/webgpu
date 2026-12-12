@@ -45,13 +45,17 @@ export class GPUOffscreenCanvas {
 
     return buffer.mapAsync(GPUMapMode.READ).then(() => {
       const mapped = new Uint8Array(buffer.getMappedRange());
-      const data: number[] = new Array<number>(bytesPerRow * this.height);
-      for (let y = 0; y < this.height; y++) {
-        const row = y * paddedBytesPerRow;
-        for (let x = 0; x < bytesPerRow; x++) {
-          data[y * bytesPerRow + x] = mapped[row + x];
+      let packed: Uint8Array;
+      if (paddedBytesPerRow === bytesPerRow) {
+        packed = mapped.slice(0, bytesPerRow * this.height);
+      } else {
+        packed = new Uint8Array(bytesPerRow * this.height);
+        for (let y = 0; y < this.height; y++) {
+          const row = y * paddedBytesPerRow;
+          packed.set(mapped.subarray(row, row + bytesPerRow), y * bytesPerRow);
         }
       }
+      const data: number[] = Array.from(packed);
       buffer.unmap();
       buffer.destroy();
       return {
