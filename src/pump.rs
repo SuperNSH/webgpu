@@ -60,6 +60,11 @@ impl Submits {
         self.0.fetch_or(TRACKED, Ordering::AcqRel);
     }
 
+    #[cfg(test)]
+    pub(crate) fn tracked(&self) -> bool {
+        self.load() & TRACKED != 0
+    }
+
     fn untrack(&self, seen: u64) -> bool {
         self.0
             .compare_exchange(seen, seen & !TRACKED, Ordering::AcqRel, Ordering::Acquire)
