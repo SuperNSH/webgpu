@@ -66,6 +66,7 @@ struct Config {
     usage: wgpu::TextureUsages,
     view_formats: Vec<wgpu::TextureFormat>,
     alpha_mode: wgpu::CompositeAlphaMode,
+    color_space: wgpu::SurfaceColorSpace,
     width: u32,
     height: u32,
     shown: Option<Shown>,
@@ -84,6 +85,34 @@ impl Shown {
             blitter: Arc::new(wgpu::util::TextureBlitter::new(device, format)),
         }
     }
+}
+
+fn requested_color_space(space: Option<&str>, tone: Option<&str>) -> wgpu::SurfaceColorSpace {
+    use wgpu::SurfaceColorSpace as S;
+    match (space == Some("display-p3"), tone == Some("extended")) {
+        (false, false) => S::Srgb,
+        (true, false) => S::DisplayP3,
+        (false, true) => S::ExtendedSrgb,
+        (true, true) => S::ExtendedDisplayP3,
+    }
+}
+
+fn color_space(
+    requested: wgpu::SurfaceColorSpace,
+    offered: wgpu::SurfaceColorSpaces,
+) -> wgpu::SurfaceColorSpace {
+    use wgpu::SurfaceColorSpace as S;
+    let chain: &[S] = match requested {
+        S::ExtendedDisplayP3 => &[S::ExtendedDisplayP3, S::DisplayP3, S::ExtendedSrgb, S::Srgb],
+        S::ExtendedSrgb => &[S::ExtendedSrgb, S::Srgb],
+        S::DisplayP3 => &[S::DisplayP3, S::Srgb],
+        _ => &[S::Srgb],
+    };
+    chain
+        .iter()
+        .copied()
+        .find(|space| space.to_color_spaces().is_some_and(|f| offered.contains(f)))
+        .unwrap_or(S::Auto)
 }
 
 fn shown_as(
@@ -163,6 +192,10 @@ impl Config {
             .as_ref()
             .map(|c| c.alpha_modes.clone())
             .unwrap_or_default();
+        let target = self.shown.as_ref().map_or(self.format, |s| s.format);
+        let color_space = caps.as_ref().map_or(wgpu::SurfaceColorSpace::Auto, |c| {
+            color_space(self.color_space, c.color_spaces(target))
+        });
         if let Some(shown) = &self.shown {
             return wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -173,7 +206,7 @@ impl Config {
                 desired_maximum_frame_latency: 2,
                 alpha_mode: alpha_mode(self.alpha_mode, &offered),
                 view_formats: Vec::new(),
-                color_space: wgpu::SurfaceColorSpace::Auto,
+                color_space,
             };
         }
         let usage = match &caps {
@@ -189,7 +222,7 @@ impl Config {
             desired_maximum_frame_latency: 2,
             alpha_mode: alpha_mode(self.alpha_mode, &offered),
             view_formats: self.view_formats.clone(),
-            color_space: wgpu::SurfaceColorSpace::Auto,
+            color_space,
         }
     }
 
@@ -709,6 +742,10 @@ impl WgpuCanvasContext {
             }
             let entry = DeviceEntry::get(c.device)?;
             let usage = checked_usage(&entry, c.usage);
+            let color_space = requested_color_space(
+                c.color_space.as_deref(),
+                c.tone_mapping.as_ref().and_then(|t| t.mode.as_deref()),
+            );
             let mut config = Config {
                 device_id: c.device,
                 device: entry.device.clone(),
@@ -718,6 +755,7 @@ impl WgpuCanvasContext {
                 usage,
                 view_formats: c.view_formats,
                 alpha_mode,
+                color_space,
                 width: c.width.max(1),
                 height: c.height.max(1),
                 shown: None,
@@ -976,7 +1014,9 @@ pub fn context_count() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fit, Shown, alpha_mode, fitted, show, shown_as};
+    use super::{
+        Fit, Shown, alpha_mode, color_space, fitted, requested_color_space, show, shown_as,
+    };
     use wgpu::CompositeAlphaMode as A;
 
     #[test]
@@ -1111,6 +1151,42 @@ mod tests {
         assert_eq!(
             fit(F::Rgba16Float, read, true, &[], U::empty(), false),
             None
+        );
+    }
+
+    #[test]
+    fn a_canvas_color_space_falls_back_to_what_the_surface_offers() {
+        use wgpu::{SurfaceColorSpace as S, SurfaceColorSpaces as C};
+
+        let p3 = Some("display-p3");
+        let extended = Some("extended");
+        assert_eq!(requested_color_space(None, None), S::Srgb);
+        assert_eq!(
+            requested_color_space(Some("srgb"), Some("standard")),
+            S::Srgb
+        );
+        assert_eq!(requested_color_space(p3, None), S::DisplayP3);
+        assert_eq!(requested_color_space(None, extended), S::ExtendedSrgb);
+        assert_eq!(requested_color_space(p3, extended), S::ExtendedDisplayP3);
+
+        let metal = C::SRGB | C::DISPLAY_P3 | C::EXTENDED_SRGB | C::EXTENDED_DISPLAY_P3;
+        for space in [S::Srgb, S::DisplayP3, S::ExtendedSrgb, S::ExtendedDisplayP3] {
+            assert_eq!(color_space(space, metal), space);
+        }
+        let dx12_float = C::EXTENDED_SRGB_LINEAR;
+        for space in [S::Srgb, S::DisplayP3, S::ExtendedSrgb, S::ExtendedDisplayP3] {
+            assert_eq!(color_space(space, dx12_float), S::Auto);
+        }
+        let dx12 = C::SRGB | C::BT2100_PQ;
+        assert_eq!(color_space(S::DisplayP3, dx12), S::Srgb);
+        assert_eq!(color_space(S::ExtendedDisplayP3, dx12), S::Srgb);
+        assert_eq!(
+            color_space(S::ExtendedDisplayP3, C::SRGB | C::DISPLAY_P3),
+            S::DisplayP3
+        );
+        assert_eq!(
+            color_space(S::ExtendedDisplayP3, C::SRGB | C::EXTENDED_SRGB),
+            S::ExtendedSrgb
         );
     }
 
