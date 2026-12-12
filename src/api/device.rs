@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::{
     api::{features, limits},
     error::{ErrorSink, GpuError, GpuErrorKind, guard},
+    pump,
     registry::{self, Id},
 };
 
@@ -25,6 +26,7 @@ pub struct DeviceEntry {
     pub(crate) adapter: Option<wgpu::Adapter>,
     pub(crate) staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
     empty_vertex: Arc<OnceLock<wgpu::Buffer>>,
+    pub(crate) submits: Arc<pump::Submits>,
 }
 
 static RETIRED: Mutex<BTreeMap<Id, DeviceEntry>> = Mutex::new(BTreeMap::new());
@@ -75,6 +77,7 @@ impl DeviceEntry {
                 adapter,
                 staging: Arc::default(),
                 empty_vertex: Arc::default(),
+                submits: Arc::default(),
             }
         })
     }

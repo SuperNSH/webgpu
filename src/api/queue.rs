@@ -185,7 +185,7 @@ impl WgpuQueue {
                 return Ok(());
             }
             entry.queue.submit(buffers);
-            pump::submitted(&entry.device);
+            pump::submitted(&entry.device, &entry.submits);
             Ok(())
         })
     }
