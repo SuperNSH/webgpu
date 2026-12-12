@@ -14,7 +14,6 @@ use crate::{
         render_pass_encoder::{
             self, DrawCommand, DrawTarget, Made, Recording, immediates, record, span,
         },
-        render_pipeline::RenderPipelineEntry,
     },
     bytes::{Bytes, DynamicOffsets},
     convert::parse,
@@ -86,6 +85,7 @@ pub struct RenderBundleEncoderEntry {
     pub device: Id,
     descriptor: RenderBundleEncoderDescriptor,
     commands: Vec<DrawCommand>,
+    offsets: Vec<u32>,
     error: Option<String>,
     finished: bool,
 }
@@ -101,6 +101,9 @@ impl Recording for RenderBundleEncoderEntry {
     }
     fn commands(&mut self) -> &mut Vec<DrawCommand> {
         &mut self.commands
+    }
+    fn offsets(&mut self) -> &mut Vec<u32> {
+        &mut self.offsets
     }
     fn error(&mut self) -> &mut Option<String> {
         &mut self.error
@@ -122,7 +125,7 @@ fn rec(
     what: &str,
     make: impl FnOnce() -> Result<Made<DrawCommand>, NativeError>,
 ) -> Result<(), String> {
-    guard(|| record::<RenderBundleEncoderEntry>(encoder, what, make))
+    guard(|| record::<RenderBundleEncoderEntry>(encoder, what, &[], make))
 }
 
 #[module]
@@ -149,6 +152,7 @@ impl WgpuRenderBundleEncoder {
                 device,
                 descriptor: desc,
                 commands: Vec::new(),
+                offsets: Vec::new(),
                 error: error.map(|_| String::new()),
                 finished: false,
             }))
@@ -157,8 +161,7 @@ impl WgpuRenderBundleEncoder {
 
     pub fn set_pipeline(encoder: u32, pipeline: u32) -> Result<(), String> {
         rec(encoder, "setPipeline", || {
-            let p = registry::get::<RenderPipelineEntry>(pipeline)?;
-            Ok(Ok(DrawCommand::SetPipeline(p.pipeline)))
+            render_pass_encoder::set_pipeline(pipeline)
         })
     }
 
@@ -168,8 +171,10 @@ impl WgpuRenderBundleEncoder {
         bind_group: Option<u32>,
         dynamic_offsets: DynamicOffsets,
     ) -> Result<(), String> {
-        rec(encoder, "setBindGroup", || {
-            render_pass_encoder::set_bind_group(index, bind_group, dynamic_offsets)
+        guard(|| {
+            record::<RenderBundleEncoderEntry>(encoder, "setBindGroup", &dynamic_offsets.0, || {
+                render_pass_encoder::set_bind_group(index, bind_group)
+            })
         })
     }
 
@@ -201,7 +206,7 @@ impl WgpuRenderBundleEncoder {
         rec(encoder, "setIndexBuffer", || {
             render_pass_encoder::set_index_buffer(
                 buffer,
-                &index_format,
+                render_pass_encoder::parse_index_format(&index_format)?,
                 offset.unwrap_or(0.0),
                 size,
             )
@@ -274,7 +279,7 @@ impl WgpuRenderBundleEncoder {
                 label: String,
             }
             let desc: Desc = parse("GPURenderBundleDescriptor", descriptor)?;
-            let (device, finished, error, commands, bundle_desc) =
+            let (device, finished, error, (commands, offsets), bundle_desc) =
                 registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| {
                     let finished = e.finished;
                     e.finished = true;
@@ -282,7 +287,10 @@ impl WgpuRenderBundleEncoder {
                         e.device,
                         finished,
                         e.error.take(),
-                        std::mem::take(&mut e.commands),
+                        (
+                            std::mem::take(&mut e.commands),
+                            std::mem::take(&mut e.offsets),
+                        ),
                         e.descriptor.clone(),
                     )
                 })?;
@@ -310,7 +318,7 @@ impl WgpuRenderBundleEncoder {
                         catch(|| {
                             let mut wgpu_encoder = entry.device.create_render_bundle_encoder(d);
                             for command in &commands {
-                                wgpu_encoder.replay(command);
+                                wgpu_encoder.replay(command, &offsets);
                             }
                             wgpu_encoder.finish(&wgpu::RenderBundleDescriptor {
                                 label: label(&desc.label),
