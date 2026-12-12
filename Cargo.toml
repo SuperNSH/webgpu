@@ -42,7 +42,6 @@ workspace = true
 [features]
 default = ["surfaces"]
 surfaces = [
-    "dep:objc2",
     "dep:objc2-foundation",
     "dep:objc2-core-foundation",
     "dep:objc2-core-graphics",
@@ -52,7 +51,6 @@ surfaces = [
     "dep:nsh-platform-ios",
     "dep:objc2-ui-kit",
     "dep:nsh-platform-windows",
-    "dep:windows",
     "dep:windows-numerics",
     "dep:nsh-platform-linux",
     "dep:nsh-platform-android",
@@ -76,11 +74,17 @@ required-features = ["surfaces"]
 tokio.workspace = true
 image.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["libc"] }
+
 [target.'cfg(all())'.dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-objc2 = { version = "0.6.5", optional = true }
+objc2 = "0.6.5"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "objc2-core-foundation"] }
 objc2-foundation = { optional = true, version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSObject"] }
 objc2-core-foundation = { optional = true, version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFString"] }
 objc2-core-graphics = { optional = true, version = "0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
@@ -97,10 +101,11 @@ objc2-ui-kit = { optional = true, version = "0.3.2", default-features = false, f
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows = { version = "0.9.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
-windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D12", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi_Common"] }
 windows-numerics = { version = "0.3", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
 nsh-platform-linux = { version = "0.9.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 
