@@ -10,7 +10,7 @@ use crate::{
     },
     convert::{Dict, FromJson, invalid, read},
     error::{GpuErrorKind, NativeError, guard},
-    registry::{self, Id},
+    registry::{self, Entry as _, Id},
 };
 
 #[derive(Clone)]
@@ -112,32 +112,30 @@ impl Bound {
                 offset: *offset,
                 size: size.and_then(NonZeroU64::new),
             }),
-            Resource::Object(id) => {
-                if let Ok(s) = registry::get::<SamplerEntry>(*id) {
-                    Ok(Bound::Sampler(s))
-                } else if let Ok(v) = registry::get::<TextureViewEntry>(*id) {
-                    Ok(Bound::View(v.view))
-                } else if let Ok(t) = registry::get::<TextureEntry>(*id) {
-                    Ok(Bound::View(TextureViewEntry::default_of(&t).view))
-                } else if let Ok(b) = registry::get::<BufferEntry>(*id) {
-                    Ok(Bound::Buffer {
-                        buffer: b.buffer,
-                        offset: 0,
-                        size: None,
-                    })
-                } else if let Ok(e) = registry::get::<ExternalTextureEntry>(*id) {
-                    Ok(Bound::External(e.external_texture))
-                } else if registry::contains(*id) {
-                    Err(NativeError::type_error(format!(
-                        "object {id} is not a GPUBindingResource"
-                    )))
-                } else {
-                    Err(NativeError::type_error(format!(
-                        "no object {id} (released?)"
-                    )))
-                }
-            }
+            Resource::Object(id) => Self::object(*id),
         }
+    }
+
+    fn object(id: Id) -> Result<Self, NativeError> {
+        let bound = match registry::tag_of(id) {
+            SamplerEntry::TAG => registry::with(id, |s: &SamplerEntry| Bound::Sampler(s.clone())),
+            TextureViewEntry::TAG => {
+                registry::with(id, |v: &TextureViewEntry| Bound::View(v.view.clone()))
+            }
+            TextureEntry::TAG => registry::with(id, |t: &TextureEntry| {
+                Bound::View(TextureViewEntry::default_of(t).view)
+            }),
+            BufferEntry::TAG => registry::with(id, |b: &BufferEntry| Bound::Buffer {
+                buffer: b.buffer.clone(),
+                offset: 0,
+                size: None,
+            }),
+            ExternalTextureEntry::TAG => registry::with(id, |e: &ExternalTextureEntry| {
+                Bound::External(e.external_texture.clone())
+            }),
+            _ => return Err(not_bindable(id)),
+        };
+        bound.map_err(|_| not_bindable(id))
     }
 
     fn resource(&self) -> wgpu::BindingResource<'_> {
@@ -155,6 +153,14 @@ impl Bound {
             }),
             Bound::External(t) => wgpu::BindingResource::ExternalTexture(t),
         }
+    }
+}
+
+fn not_bindable(id: Id) -> NativeError {
+    if registry::contains(id) {
+        NativeError::type_error(format!("object {id} is not a GPUBindingResource"))
+    } else {
+        NativeError::type_error(format!("no object {id} (released?)"))
     }
 }
 
@@ -229,5 +235,61 @@ impl WgpuBindGroup {
                 valid,
             }))
         })
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::Bound;
+    use crate::{
+        api::{device::DeviceEntry, sampler::SamplerEntry, texture::TextureEntry},
+        registry,
+    };
+
+    #[test]
+    fn a_bound_object_is_found_by_its_tag_and_a_wrong_one_is_named() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
+        let sampler = registry::insert(SamplerEntry {
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor::default()),
+            device: device_id,
+            comparison: false,
+            valid: true,
+        });
+        let texture = registry::insert(TextureEntry {
+            texture: device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            }),
+            device: device_id,
+            frame_of: None,
+        });
+        assert!(matches!(Bound::object(sampler), Ok(Bound::Sampler(_))));
+        assert!(matches!(Bound::object(texture), Ok(Bound::View(_))));
+        let message = |id| Bound::object(id).err().map(|e| e.message);
+        assert_eq!(
+            message(device_id),
+            Some(format!("object {device_id} is not a GPUBindingResource"))
+        );
+        registry::release(sampler);
+        assert_eq!(
+            message(sampler),
+            Some(format!("no object {sampler} (released?)"))
+        );
+        registry::release(texture);
+        registry::release(device_id);
     }
 }
