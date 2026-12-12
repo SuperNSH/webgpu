@@ -1,15 +1,16 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use nsh_core::prelude::*;
+use parking_lot::Mutex;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::registry::Id;
 
@@ -158,9 +159,8 @@ pub(crate) struct ErrorSink {
 }
 
 thread_local! {
-            #[allow(clippy::missing_const_for_thread_local)]
-    static UNCAPTURED: RefCell<BTreeMap<Id, Callback<(String, String)>>> =
-        const { RefCell::new(BTreeMap::new()) };
+    static UNCAPTURED: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
+        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }
 
 impl ErrorSink {
@@ -175,7 +175,7 @@ impl ErrorSink {
 
     pub(crate) fn report(&self, error: GpuError) {
         {
-            let mut scopes = self.scopes.lock().unwrap_or_else(|e| e.into_inner());
+            let mut scopes = self.scopes.lock();
             if let Some(scope) = scopes.iter_mut().rev().find(|s| s.filter == error.kind) {
                 scope.error.get_or_insert(error);
                 return;
@@ -194,34 +194,27 @@ impl ErrorSink {
             .flatten()
             .is_some();
         if !delivered {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(error);
+            self.pending.lock().push(error);
         }
     }
 
     pub(crate) fn push(&self, filter: GpuErrorKind) {
-        self.scopes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Scope {
-                filter,
-                error: None,
-            });
+        self.scopes.lock().push(Scope {
+            filter,
+            error: None,
+        });
     }
 
     pub(crate) fn pop(&self) -> Result<Option<GpuError>, NativeError> {
         self.scopes
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .pop()
             .map(|s| s.error)
             .ok_or_else(|| NativeError::operation("popErrorScope: the error scope stack is empty"))
     }
 
     pub(crate) fn take_pending(&self) -> Vec<GpuError> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *self.pending.lock())
     }
 
     pub(crate) fn listen(device: Id, listener: Callback<(String, String)>) {

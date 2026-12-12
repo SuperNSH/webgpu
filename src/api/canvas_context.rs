@@ -1,12 +1,11 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::{Condvar, Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -317,21 +316,21 @@ struct Native {
     scale: f64,
 }
 
-static CONTEXTS: Mutex<BTreeMap<u32, Context>> = Mutex::new(BTreeMap::new());
-static DESTROYED: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+static CONTEXTS: Mutex<FxHashMap<u32, Context>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+static DESTROYED: Mutex<FxHashSet<u32>> = Mutex::new(FxHashSet::with_hasher(FxBuildHasher));
 static IDLE: Condvar = Condvar::new();
-static NATIVE: Mutex<BTreeMap<u32, Native>> = Mutex::new(BTreeMap::new());
+static NATIVE: Mutex<FxHashMap<u32, Native>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 static NEXT_CONTEXT: AtomicU32 = AtomicU32::new(1);
 static TEARDOWN_PANICS: AtomicUsize = AtomicUsize::new(0);
 
-fn contexts() -> MutexGuard<'static, BTreeMap<u32, Context>> {
-    CONTEXTS.lock().unwrap_or_else(|e| e.into_inner())
+fn contexts() -> MutexGuard<'static, FxHashMap<u32, Context>> {
+    CONTEXTS.lock()
 }
 
-fn idle_contexts(context_id: u32) -> MutexGuard<'static, BTreeMap<u32, Context>> {
+fn idle_contexts(context_id: u32) -> MutexGuard<'static, FxHashMap<u32, Context>> {
     let mut all = contexts();
     while all.get(&context_id).is_some_and(|ctx| ctx.busy) {
-        all = IDLE.wait(all).unwrap_or_else(|e| e.into_inner());
+        IDLE.wait(&mut all);
     }
     all
 }
@@ -354,12 +353,12 @@ impl Drop for Busy {
     }
 }
 
-fn destroyed() -> MutexGuard<'static, BTreeSet<u32>> {
-    DESTROYED.lock().unwrap_or_else(|e| e.into_inner())
+fn destroyed() -> MutexGuard<'static, FxHashSet<u32>> {
+    DESTROYED.lock()
 }
 
-fn natives() -> MutexGuard<'static, BTreeMap<u32, Native>> {
-    NATIVE.lock().unwrap_or_else(|e| e.into_inner())
+fn natives() -> MutexGuard<'static, FxHashMap<u32, Native>> {
+    NATIVE.lock()
 }
 
 pub fn set_native(context_id: u32, pointer: usize, width: f64, height: f64, scale: f64) {
@@ -455,7 +454,7 @@ fn detach_view(context_id: u32) {
     drop(view);
 }
 
-fn retire(all: &mut BTreeMap<u32, Context>, context_id: u32) -> Option<Context> {
+fn retire(all: &mut FxHashMap<u32, Context>, context_id: u32) -> Option<Context> {
     forget_frames(context_id);
     all.remove(&context_id)
 }

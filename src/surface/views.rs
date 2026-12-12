@@ -1,7 +1,7 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::sync::Arc;
+
+use parking_lot::{Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 #[derive(Clone)]
 pub struct View {
@@ -11,10 +11,10 @@ pub struct View {
     device: Option<wgpu::Device>,
 }
 
-static VIEWS: Mutex<BTreeMap<u32, View>> = Mutex::new(BTreeMap::new());
+static VIEWS: Mutex<FxHashMap<u32, View>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
-fn views() -> MutexGuard<'static, BTreeMap<u32, View>> {
-    VIEWS.lock().unwrap_or_else(|e| e.into_inner())
+fn views() -> MutexGuard<'static, FxHashMap<u32, View>> {
+    VIEWS.lock()
 }
 
 pub fn attach(context_id: u32, surface: wgpu::Surface<'static>, width: u32, height: u32) {

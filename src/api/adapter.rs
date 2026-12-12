@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::Mutex;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -19,8 +21,7 @@ pub struct AdapterEntry {
     pub fallback: bool,
 }
 
-static CONSUMED: std::sync::Mutex<std::collections::BTreeSet<Id>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static CONSUMED: Mutex<FxHashSet<Id>> = Mutex::new(FxHashSet::with_hasher(FxBuildHasher));
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,11 +117,7 @@ impl WgpuAdapter {
         }
         let base = wgpu::Limits::default().or_worse_values_from(&entry.adapter.limits());
         let required_limits = limits::apply(base, &desc.required_limits).map_err(String::from)?;
-        if !CONSUMED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(adapter)
-        {
+        if !CONSUMED.lock().insert(adapter) {
             return Err(NativeError::operation(
                 "requestDevice: this adapter already gave its device (it is consumed)",
             )

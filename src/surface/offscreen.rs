@@ -1,9 +1,8 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::sync::Arc;
 
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::{Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::Deserialize;
 
 use crate::{
@@ -72,17 +71,17 @@ struct Target {
 
 #[derive(Default)]
 struct State {
-    targets: BTreeMap<u32, Target>,
-    shown: BTreeMap<u32, Shown>,
+    targets: FxHashMap<u32, Target>,
+    shown: FxHashMap<u32, Shown>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    targets: BTreeMap::new(),
-    shown: BTreeMap::new(),
+    targets: FxHashMap::with_hasher(FxBuildHasher),
+    shown: FxHashMap::with_hasher(FxBuildHasher),
 });
 
 fn state() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+    STATE.lock()
 }
 
 pub fn show(context_id: u32, presenter: Presenter, width: u32, height: u32) {
@@ -267,7 +266,7 @@ pub fn deliver(
         return Ok(false);
     };
     {
-        let mut busy = shown.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut busy = shown.in_flight.lock();
         if *busy {
             return Ok(true);
         }
@@ -276,7 +275,7 @@ pub fn deliver(
     let (readback, ticket) = match Readback::start(device, texture) {
         Ok(started) => started,
         Err(e) => {
-            *shown.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            *shown.in_flight.lock() = false;
             return Err(e);
         }
     };
@@ -289,7 +288,7 @@ pub fn deliver(
     let run = move || {
         let frame = readback.finish(&poll).map(|f| Frame { opaque, ..f });
         pending::forget(ticket);
-        *in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        *in_flight.lock() = false;
         if let Ok(frame) = frame {
             presenter(frame);
         }
@@ -303,14 +302,16 @@ pub fn deliver(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod worker {
-    use std::sync::{Mutex, mpsc};
+    use std::sync::mpsc;
+
+    use parking_lot::Mutex;
 
     pub(super) type Job = Box<dyn FnOnce() + Send>;
 
     static WORKER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 
     pub(super) fn run(job: Job) {
-        let mut worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut worker = WORKER.lock();
         let job = match worker.as_ref() {
             Some(tx) => match tx.send(job) {
                 Ok(()) => return,
@@ -345,7 +346,7 @@ type Staging = Arc<Mutex<Vec<wgpu::Buffer>>>;
 
 fn staging(device: &DeviceEntry, size: u64) -> wgpu::Buffer {
     let pooled = {
-        let mut pool = device.staging.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool = device.staging.lock();
         pool.iter()
             .position(|b| b.size() == size)
             .map(|i| pool.remove(i))
@@ -496,7 +497,7 @@ impl Readback {
             })
             .map_err(|e| NativeError::operation(format!("readback: {e}")));
         self.buffer.unmap();
-        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool = self.pool.lock();
         if pool.len() >= POOLED {
             pool.remove(0);
         }
@@ -506,10 +507,11 @@ impl Readback {
     }
 }
 
-static READBACKS: Mutex<BTreeMap<Id, Readback>> = Mutex::new(BTreeMap::new());
+static READBACKS: Mutex<FxHashMap<Id, Readback>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
-fn readbacks() -> MutexGuard<'static, BTreeMap<Id, Readback>> {
-    READBACKS.lock().unwrap_or_else(|e| e.into_inner())
+fn readbacks() -> MutexGuard<'static, FxHashMap<Id, Readback>> {
+    READBACKS.lock()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -655,19 +657,18 @@ mod tests {
                 .expect("the copy");
             let (w, h, _) = readback.read_into(&mut pixels).expect("the pixels");
             assert_eq!(pixels.len(), (w * h * 4) as usize);
-            assert!(entry.staging.lock().unwrap().len() <= POOLED);
+            assert!(entry.staging.lock().len() <= POOLED);
         }
         let pooled: Vec<u64> = entry
             .staging
             .lock()
-            .unwrap()
             .iter()
             .map(wgpu::Buffer::size)
             .collect();
         assert_eq!(pooled, buffer_sizes[sizes.len() - POOLED..]);
         let hit = staging(&entry, buffer_sizes[sizes.len() - 2]);
         assert_eq!(hit.size(), buffer_sizes[sizes.len() - 2]);
-        assert_eq!(entry.staging.lock().unwrap().len(), POOLED - 1);
+        assert_eq!(entry.staging.lock().len(), POOLED - 1);
         registry::release(id);
     }
 }

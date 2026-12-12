@@ -1,9 +1,6 @@
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex, MutexGuard},
-};
-
 use nsh_core::{JsonValue, prelude::*};
+use parking_lot::{Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::Deserialize;
 
 use crate::{
@@ -60,10 +57,10 @@ impl TextureViewEntry {
     }
 }
 
-static FRAMES: Mutex<BTreeMap<u32, Vec<Id>>> = Mutex::new(BTreeMap::new());
+static FRAMES: Mutex<FxHashMap<u32, Vec<Id>>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
-fn frames() -> MutexGuard<'static, BTreeMap<u32, Vec<Id>>> {
-    FRAMES.lock().unwrap_or_else(|e| e.into_inner())
+fn frames() -> MutexGuard<'static, FxHashMap<u32, Vec<Id>>> {
+    FRAMES.lock()
 }
 
 pub(crate) fn track_frame(context: Option<u32>, id: Id) {

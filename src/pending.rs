@@ -1,12 +1,14 @@
 use std::{
-    collections::BTreeMap,
     future::poll_fn,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc,
         atomic::{AtomicU32, Ordering},
     },
     task::{Poll, Waker},
 };
+
+use parking_lot::{Mutex, MutexGuard};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::{error::NativeError, pump, registry::Id};
 
@@ -23,15 +25,15 @@ struct Ticket {
     slot: Slot,
 }
 
-static TICKETS: Mutex<BTreeMap<Id, Ticket>> = Mutex::new(BTreeMap::new());
+static TICKETS: Mutex<FxHashMap<Id, Ticket>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 static NEXT_TICKET: AtomicU32 = AtomicU32::new(1);
 
-fn tickets() -> MutexGuard<'static, BTreeMap<Id, Ticket>> {
-    TICKETS.lock().unwrap_or_else(|e| e.into_inner())
+fn tickets() -> MutexGuard<'static, FxHashMap<Id, Ticket>> {
+    TICKETS.lock()
 }
 
 fn lock(slot: &Slot) -> MutexGuard<'_, Pending> {
-    slot.lock().unwrap_or_else(|e| e.into_inner())
+    slot.lock()
 }
 
 pub(crate) fn start(device: &wgpu::Device) -> (Id, Slot) {
