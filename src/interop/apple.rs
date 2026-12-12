@@ -34,6 +34,62 @@ fn pixel_format(format: wgpu::TextureFormat) -> Option<MTLPixelFormat> {
     })
 }
 
+fn fourcc(code: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*code)
+}
+
+fn surface_formats(format: wgpu::TextureFormat) -> &'static [&'static [u8; 4]] {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Bgra8Unorm | F::Bgra8UnormSrgb => &[b"BGRA"],
+        F::Rgba8Unorm | F::Rgba8UnormSrgb => &[b"RGBA"],
+        F::Rgba16Float => &[b"RGhA"],
+        F::R8Unorm => &[b"L008"],
+        F::Rg8Unorm => &[b"2C08"],
+        F::R16Float => &[b"L00h"],
+        F::R32Float => &[b"L00f"],
+        _ => &[],
+    }
+}
+
+fn check_surface(
+    surface: &IOSurfaceRef,
+    desc: &wgpu::TextureDescriptor<'_>,
+) -> Result<(), NativeError> {
+    let size = (surface.width(), surface.height());
+    if size != (desc.size.width as usize, desc.size.height as usize) {
+        return Err(NativeError::type_error(format!(
+            "import_iosurface: the IOSurface is {}x{}, the descriptor asks for {}x{}",
+            size.0, size.1, desc.size.width, desc.size.height
+        )));
+    }
+    // why: a chunky single-plane IOSurface reports zero planes.
+    if surface.plane_count() > 1 {
+        return Err(NativeError::type_error(format!(
+            "import_iosurface: the IOSurface has {} planes; only a single-plane one can be imported",
+            surface.plane_count()
+        )));
+    }
+    let pixel_format = surface.pixel_format();
+    let matches = if pixel_format == 0 {
+        desc.format.block_copy_size(None) == Some(surface.bytes_per_element() as u32)
+    } else {
+        surface_formats(desc.format)
+            .iter()
+            .any(|code| fourcc(code) == pixel_format)
+    };
+    if !matches {
+        let code = pixel_format.to_be_bytes().map(char::from);
+        return Err(NativeError::type_error(format!(
+            "import_iosurface: the IOSurface's pixel format '{}' ({} bytes per element) is not {:?}",
+            code.iter().collect::<String>(),
+            surface.bytes_per_element(),
+            desc.format
+        )));
+    }
+    Ok(())
+}
+
 fn metal_usage(desc: &wgpu::TextureDescriptor<'_>) -> MTLTextureUsage {
     let mut usage = MTLTextureUsage::ShaderRead;
     if desc.usage.contains(wgpu::TextureUsages::STORAGE_BINDING) {
@@ -48,7 +104,10 @@ fn metal_usage(desc: &wgpu::TextureDescriptor<'_>) -> MTLTextureUsage {
     usage
 }
 
-pub(super) fn import_iosurface(
+/// # Safety
+///
+/// `iosurface` is null or a live `IOSurfaceRef`.
+pub(super) unsafe fn import_iosurface(
     entry: &DeviceEntry,
     iosurface: *mut c_void,
     desc: &wgpu::TextureDescriptor<'_>,
@@ -61,6 +120,9 @@ pub(super) fn import_iosurface(
             desc.format
         ))
     })?;
+    // SAFETY: the caller hands over a live IOSurfaceRef; Metal retains it for the texture's lifetime.
+    let surface = unsafe { surface.as_ref() };
+    check_surface(surface, desc)?;
     let raw = {
         // SAFETY: only the device handle is read; the guard is dropped before wgpu is called again.
         let hal = unsafe { entry.device.as_hal::<Metal>() }
@@ -75,8 +137,6 @@ pub(super) fn import_iosurface(
             )
         };
         descriptor.setUsage(metal_usage(desc));
-        // SAFETY: the caller hands over a live IOSurfaceRef; Metal retains it for the texture's lifetime.
-        let surface = unsafe { surface.as_ref() };
         hal.raw_device()
             .newTextureWithDescriptor_iosurface_plane(&descriptor, surface, 0)
             .ok_or_else(|| {
