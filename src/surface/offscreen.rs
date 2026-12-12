@@ -512,6 +512,20 @@ fn readbacks() -> MutexGuard<'static, BTreeMap<Id, Readback>> {
     READBACKS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
+    let mut data = Vec::new();
+    let (width, height, format) = read_texture_into(texture, &mut data)?;
+    Ok(Frame {
+        width,
+        height,
+        format,
+        data,
+        opaque: false,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
     let entry = registry::get::<TextureEntry>(texture)?;
     let device = DeviceEntry::get(entry.device)?;
