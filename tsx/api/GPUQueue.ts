@@ -95,9 +95,8 @@ export class GPUQueue implements SpecGPUQueue {
     size: GPUExtent3DStrict,
   ): undefined {
     const bytes = bytesOf(data, undefined, undefined, "writeTexture");
-    const view = new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
     call(() =>
-      WgpuQueue.writeTexture(this.#device[HANDLE], wire(destination), view, wire(dataLayout), wire(size)),
+      WgpuQueue.writeTexture(this.#device[HANDLE], wire(destination), bytes, wire(dataLayout), wire(size)),
     );
     return undefined;
   }
@@ -144,7 +143,7 @@ export class GPUQueue implements SpecGPUQueue {
       return unsupported("copyExternalImageToTexture from this source (only ImageBitmap and ImageData)");
     }
     try {
-      const info = { origin: wire(source.origin), flipY: source.flipY, bitmap };
+      const info = { origin: source.origin, flipY: source.flipY, bitmap };
       call(() =>
         WgpuQueue.copyExternalImageToTexture(this.#device[HANDLE], wire(info), wire(destination), wire(copySize)),
       );
