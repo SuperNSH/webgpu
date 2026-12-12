@@ -10,6 +10,15 @@
 - A default `surfaces` feature with the platform canvas views. Without it (`default-features = false`) the crate is headless: offscreen canvases only, and no window-system crates. The Windows composition, Direct2D and security bindings are part of `surfaces` too.
 - `interop::register_external_device_with` and `ExternalCallbacks` choose whether nsh-webgpu installs its own uncaptured-error and device-lost callbacks on a host device.
 
+### Changed
+
+- `DeviceEntry` and `BufferEntry` wrap their fields in one `Arc` (`DeviceInner`, `BufferInner`, reached through `Deref`), so cloning an entry is one reference count. Fields that were moved out of an entry now need `.clone()`.
+- Render and compute passes collect `setPipeline`, `setBindGroup`, buffer, draw, dispatch, viewport, scissor and stencil commands in JS and send them to native in one call at `end()` or before the next non-batched command. Argument errors still throw where the method is called.
+- `createCommandEncoder`, `finish`, `createBuffer`, `createView()` and `setBlendConstant` with plain arguments take flat native entries instead of a JSON descriptor; other descriptors keep the checked path and its messages.
+- `getCurrentTexture` asks native for the view size only when it changed.
+- Offscreen canvases present from the readback's map callback without holding a pending ticket, and the readback staging pool hands out 64 KiB-bucketed buffers, best fit first.
+- `copyExternalImageToTexture` swizzles and converts in place, with table-driven sRGB to Display P3 and integer alpha (un)premultiplication that matches exact division.
+
 ### Fixed
 
 - Work submitted with nothing awaiting it is polled again, so `onSubmittedWorkDone` callbacks and resource reclaim happen without another call (it stalled on DX12).
