@@ -16,7 +16,7 @@ use crate::{
         },
         render_pipeline::RenderPipelineEntry,
     },
-    bytes::Bytes,
+    bytes::{Bytes, DynamicOffsets},
     convert::parse,
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
@@ -166,7 +166,7 @@ impl WgpuRenderBundleEncoder {
         encoder: u32,
         index: u32,
         bind_group: Option<u32>,
-        dynamic_offsets: Vec<u32>,
+        dynamic_offsets: DynamicOffsets,
     ) -> Result<(), String> {
         rec(encoder, "setBindGroup", || {
             render_pass_encoder::set_bind_group(index, bind_group, dynamic_offsets)

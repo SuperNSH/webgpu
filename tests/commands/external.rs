@@ -81,7 +81,7 @@ fn render_f(flip_y: Value) -> Vec<u8> {
     )
     .unwrap();
     Pass::set_pipeline(pass, p).unwrap();
-    Pass::set_bind_group(pass, 0, Some(group), vec![]).unwrap();
+    Pass::set_bind_group(pass, 0, Some(group), Default::default()).unwrap();
     Pass::draw(pass, 6, None, None, None).unwrap();
     Pass::end(pass).unwrap();
     let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
@@ -187,7 +187,7 @@ fn render_external(rgba: &[u8], options: Value) -> Option<Vec<u8>> {
     )
     .unwrap();
     Pass::set_pipeline(pass, p).unwrap();
-    Pass::set_bind_group(pass, 0, Some(group), vec![]).unwrap();
+    Pass::set_bind_group(pass, 0, Some(group), Default::default()).unwrap();
     Pass::draw(pass, 3, None, None, None).unwrap();
     Pass::end(pass).unwrap();
     let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();

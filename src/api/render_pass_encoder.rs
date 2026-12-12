@@ -11,7 +11,7 @@ use crate::{
         render_bundle::RenderBundleEntry,
         render_pipeline::RenderPipelineEntry,
     },
-    bytes::Bytes,
+    bytes::{Bytes, DynamicOffsets},
     convert::read,
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
@@ -206,7 +206,7 @@ pub(crate) fn buffer_range(
 pub(crate) fn set_bind_group(
     index: u32,
     bind_group: Option<u32>,
-    dynamic_offsets: Vec<u32>,
+    dynamic_offsets: DynamicOffsets,
 ) -> Result<Made<DrawCommand>, NativeError> {
     let group = bind_group
         .map(registry::get::<BindGroupEntry>)
@@ -217,7 +217,7 @@ pub(crate) fn set_bind_group(
     Ok(Ok(DrawCommand::SetBindGroup(
         index,
         group.map(|g| g.bind_group),
-        dynamic_offsets,
+        dynamic_offsets.0,
     )))
 }
 
@@ -358,7 +358,7 @@ impl WgpuRenderPassEncoder {
         pass: u32,
         index: u32,
         bind_group: Option<u32>,
-        dynamic_offsets: Vec<u32>,
+        dynamic_offsets: DynamicOffsets,
     ) -> Result<(), String> {
         draw(pass, "setBindGroup", || {
             set_bind_group(index, bind_group, dynamic_offsets)

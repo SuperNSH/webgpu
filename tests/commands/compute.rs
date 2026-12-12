@@ -77,7 +77,7 @@ fn matrix_multiplication() {
     let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
     let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
     Pass::set_pipeline(pass, pipeline).unwrap();
-    Pass::set_bind_group(pass, 0, Some(group), vec![]).unwrap();
+    Pass::set_bind_group(pass, 0, Some(group), Default::default()).unwrap();
     Pass::dispatch_workgroups(pass, 2, Some(2), None).unwrap();
     Pass::end(pass).unwrap();
     let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();

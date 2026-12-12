@@ -9,7 +9,7 @@ use crate::{
         device::DeviceEntry,
         render_pass_encoder::{Made, Recording, immediates, record},
     },
-    bytes::Bytes,
+    bytes::{Bytes, DynamicOffsets},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -110,7 +110,7 @@ impl WgpuComputePassEncoder {
         pass: u32,
         index: u32,
         bind_group: Option<u32>,
-        dynamic_offsets: Vec<u32>,
+        dynamic_offsets: DynamicOffsets,
     ) -> Result<(), String> {
         rec(pass, "setBindGroup", || {
             let group = bind_group
@@ -122,7 +122,7 @@ impl WgpuComputePassEncoder {
             Ok(Ok(ComputeCommand::SetBindGroup(
                 index,
                 group.map(|g| g.bind_group),
-                dynamic_offsets,
+                dynamic_offsets.0,
             )))
         })
     }
@@ -355,7 +355,8 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
                 WgpuCommandEncoder::begin_compute_pass(encoder, json!({ "label": "matmul" }))
                     .unwrap();
             WgpuComputePassEncoder::set_pipeline(pass, pipeline).unwrap();
-            WgpuComputePassEncoder::set_bind_group(pass, 0, Some(group), vec![]).unwrap();
+            WgpuComputePassEncoder::set_bind_group(pass, 0, Some(group), DynamicOffsets::default())
+                .unwrap();
             WgpuComputePassEncoder::push_debug_group(pass, "dispatch".into()).unwrap();
             if indirect {
                 WgpuComputePassEncoder::dispatch_workgroups_indirect(pass, indirect_id, 0.0)
@@ -467,7 +468,13 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
             let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
             let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
             WgpuComputePassEncoder::set_pipeline(pass, pipeline).unwrap();
-            WgpuComputePassEncoder::set_bind_group(pass, 0, Some(group), vec![offset]).unwrap();
+            WgpuComputePassEncoder::set_bind_group(
+                pass,
+                0,
+                Some(group),
+                DynamicOffsets(vec![offset]),
+            )
+            .unwrap();
             WgpuComputePassEncoder::dispatch_workgroups(pass, 1, None, None).unwrap();
             WgpuComputePassEncoder::end(pass).unwrap();
             let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
