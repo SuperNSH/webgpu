@@ -10,6 +10,7 @@ use crate::{
         device::DeviceEntry,
         texture::{TextureEntry, WgpuTexture, spec_format, spec_usage},
     },
+    bytes::swap_red_blue,
     convert::parse,
     error::{NativeError, guard},
     pending, pump,
@@ -36,9 +37,7 @@ impl Frame {
             F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(self.data),
             F::Bgra8Unorm | F::Bgra8UnormSrgb => {
                 let mut data = self.data;
-                for pixel in data.as_chunks_mut::<4>().0 {
-                    pixel.swap(0, 2);
-                }
+                swap_red_blue(&mut data);
                 Some(data)
             }
             _ => None,

@@ -50,6 +50,24 @@ impl JsValue for DynamicOffsets {
     }
 }
 
+pub(crate) fn swap_red_blue(pixels: &mut [u8]) {
+    let pixels = pixels.as_chunks_mut::<4>().0.as_flattened_mut();
+    match bytemuck::try_cast_slice_mut::<u8, u32>(pixels) {
+        Ok(words) => {
+            for word in words {
+                let v = u32::from_le(*word);
+                let swapped = (v & 0xff00_ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16);
+                *word = swapped.to_le();
+            }
+        }
+        Err(_) => {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+    }
+}
+
 pub(crate) mod op {
     pub(crate) const SET_PIPELINE: u32 = 0;
     pub(crate) const SET_BIND_GROUP: u32 = 1;
@@ -116,4 +134,31 @@ impl<'a> Batch<'a> {
 
 pub(crate) fn unknown_op(op: u32) -> NativeError {
     NativeError::type_error(format!("{op} is not a pass command"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swap_red_blue;
+
+    #[test]
+    fn red_and_blue_swap_in_place_at_any_alignment() {
+        let source: Vec<u8> = (0..4 * 257 + 3).map(|i| (i * 31 % 256) as u8).collect();
+        for start in 0..4 {
+            let mut data = source[start..].to_vec();
+            let pixels = data.len() / 4 * 4;
+            let mut expected = data.clone();
+            for pixel in expected[..pixels].as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            swap_red_blue(&mut data[..]);
+            assert_eq!(data, expected, "offset {start}");
+            let mut unaligned = source.clone();
+            swap_red_blue(&mut unaligned[start..]);
+            let mut expected = source.clone();
+            for pixel in expected[start..].as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            assert_eq!(unaligned, expected, "slice at {start}");
+        }
+    }
 }
