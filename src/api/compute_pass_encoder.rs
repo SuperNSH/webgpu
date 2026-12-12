@@ -8,8 +8,8 @@ use crate::{
         compute_pipeline::ComputePipelineEntry,
         device::DeviceEntry,
         render_pass_encoder::{
-            Command, Late, Made, Offsets, Recording, bind_group, immediates, record, record_batch,
-            report_ended,
+            Command, Late, Made, Offsets, Recording, bind_group, decode_batch, immediates, record,
+            record_batch, report_ended,
         },
     },
     bytes::{Batch, Bytes, DynamicOffsets, op, unknown_op},
@@ -174,13 +174,17 @@ fn decode(
 }
 
 fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
-    let mut batch = Batch::new(commands);
+    let device = registry::with(pass, |p: &ComputePassEntry| p.device)?;
+    let (decoded, failed) = decode_batch(commands, device, decode);
     let mut late = Late::new();
-    let (device, ended) = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
-        record_batch(p, &mut batch, &mut late, decode)?;
-        Ok::<_, NativeError>((p.device, end.then(|| p.end())))
-    })??;
+    let ended = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
+        record_batch(p, decoded, &mut late);
+        (end && failed.is_none()).then(|| p.end())
+    })?;
     report_ended::<ComputePassEntry>(device, &late)?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
     match ended {
         None => Ok(()),
         Some(Ok(ended)) => ended.replay(),
@@ -572,6 +576,32 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
                 read(&wgpu_device, device, out_id, 4),
                 expected.to_le_bytes()
             );
+        }
+    }
+    #[test]
+    fn a_batch_naming_its_own_pass_as_a_resource_is_a_type_error() {
+        let (device_id, _device) = device();
+        let encoder = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
+        let id = f64::from(pass);
+        let batches = [
+            vec![f64::from(op::SET_PIPELINE), id],
+            vec![f64::from(op::SET_BIND_GROUP), 0.0, id, 0.0],
+            vec![f64::from(op::DISPATCH_INDIRECT), id, 0.0],
+        ];
+        for ops in batches {
+            let bytes: Vec<u8> = ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(encode(pass, &bytes, false).map_err(|e| e.name));
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("encode deadlocked");
+            assert_eq!(result, Err(crate::error::ErrorName::TypeError), "{ops:?}");
+        }
+        for id in [pass, encoder, device_id] {
+            registry::release(id);
         }
     }
 }

@@ -290,27 +290,55 @@ pub(crate) fn report_ended<T: Recording>(device: Id, whats: &[&str]) -> Result<(
 
 pub(crate) type Late = SmallVec<[&'static str; 4]>;
 
-pub(crate) fn record_batch<T: Recording>(
-    r: &mut T,
-    batch: &mut Batch<'_>,
-    late: &mut Late,
+type DecodedCommand<C> = (&'static str, Made<C>, Range<usize>);
+
+pub(crate) struct DecodedBatch<C> {
+    commands: SmallVec<[DecodedCommand<C>; 32]>,
+    offsets: SmallVec<[u32; 32]>,
+}
+
+pub(crate) fn decode_batch<C>(
+    commands: &[u8],
+    device: Id,
     mut decode: impl FnMut(
         &mut Batch<'_>,
         &mut SmallVec<[u32; 8]>,
         Id,
-    ) -> Result<(&'static str, Made<T::Command>), NativeError>,
-) -> Result<(), NativeError> {
+    ) -> Result<(&'static str, Made<C>), NativeError>,
+) -> (DecodedBatch<C>, Option<NativeError>) {
+    let mut batch = Batch::new(commands);
+    let mut decoded = DecodedBatch {
+        commands: SmallVec::new(),
+        offsets: SmallVec::new(),
+    };
     let mut offsets = SmallVec::new();
-    let device = r.device();
     while !batch.is_empty() {
-        let (what, made) = decode(batch, &mut offsets, device)?;
+        offsets.clear();
+        match decode(&mut batch, &mut offsets, device) {
+            Ok((what, made)) => {
+                let start = decoded.offsets.len();
+                decoded.offsets.extend_from_slice(&offsets);
+                let range = start..decoded.offsets.len();
+                decoded.commands.push((what, made, range));
+            }
+            Err(e) => return (decoded, Some(e)),
+        }
+    }
+    (decoded, None)
+}
+
+pub(crate) fn record_batch<T: Recording>(
+    r: &mut T,
+    decoded: DecodedBatch<T::Command>,
+    late: &mut Late,
+) {
+    for (what, made, range) in decoded.commands {
         if r.ended() {
             late.push(what);
         } else {
-            r.push(what, made, &offsets);
+            r.push(what, made, &decoded.offsets[range]);
         }
     }
-    Ok(())
 }
 
 pub(crate) fn buffer_range(
@@ -598,13 +626,17 @@ fn decode(
 }
 
 fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
-    let mut batch = Batch::new(commands);
+    let device = registry::with(pass, |p: &RenderPassEntry| p.device)?;
+    let (decoded, failed) = decode_batch(commands, device, decode);
     let mut late = Late::new();
-    let (device, ended) = registry::with_mut::<RenderPassEntry, _>(pass, |p| {
-        record_batch(p, &mut batch, &mut late, decode)?;
-        Ok::<_, NativeError>((p.device, end.then(|| p.end())))
-    })??;
+    let ended = registry::with_mut::<RenderPassEntry, _>(pass, |p| {
+        record_batch(p, decoded, &mut late);
+        (end && failed.is_none()).then(|| p.end())
+    })?;
     report_ended::<RenderPassEntry>(device, &late)?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
     match ended {
         None => Ok(()),
         Some(Ok(ended)) => ended.replay(),
@@ -876,6 +908,44 @@ mod tests {
 
     fn words(values: &[f64]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    #[test]
+    fn a_batch_naming_its_own_pass_as_a_resource_is_a_type_error() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let device_id = DeviceEntry::register(device, queue, Some(adapter));
+        let pass = registry::insert(RenderPassEntry::new(
+            device_id,
+            0,
+            OwnedRenderPass::empty(),
+            None,
+        ));
+        let id = f64::from(pass);
+        let unset = f64::NAN;
+        let batches = [
+            vec![f64::from(op::SET_PIPELINE), id],
+            vec![f64::from(op::SET_BIND_GROUP), 0.0, id, 0.0],
+            vec![f64::from(op::SET_VERTEX_BUFFER), 0.0, id, 0.0, unset],
+            vec![f64::from(op::SET_INDEX_BUFFER), id, 0.0, 0.0, unset],
+            vec![f64::from(op::DRAW_INDIRECT), id, 0.0],
+        ];
+        for ops in batches {
+            let bytes = words(&ops);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(encode(pass, &bytes, false).map_err(|e| e.name));
+            });
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("encode deadlocked");
+            assert_eq!(result, Err(crate::error::ErrorName::TypeError), "{ops:?}");
+        }
+        for id in [pass, device_id] {
+            registry::release(id);
+        }
     }
 
     #[test]
