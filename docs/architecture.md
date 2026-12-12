@@ -194,7 +194,7 @@ Animation scales a drawable. `offscreen.rs` also keeps its own context functions
 |---|---|---|
 | macOS | `NSView` hosting a `CAMetalLayer` (`surface/macos.rs`, `apple.rs`) | `SurfaceTargetUnsafe::CoreAnimationLayer`; drawable = bounds × backing scale |
 | iOS | `UIView` whose `+layerClass` is `CAMetalLayer` (`surface/ios.rs`, `apple.rs`) | same |
-| Android | `FrameLayout` with a `TextureView` (default) or `SurfaceView` (`surface/android.rs`); lifecycle followed on `AChoreographer` (no Java in an nshm) | `ANativeWindow_fromSurface` → `RawHandle` (AndroidNdk); the instance has one backend (`instance.rs`) |
+| Android | `FrameLayout` with a `TextureView` (default) or `SurfaceView` (`surface/android.rs`); lifecycle followed through view listeners made with `nsh::proxy::implement` | `ANativeWindow_fromSurface` → `RawHandle` (AndroidNdk); the instance has one backend (`instance.rs`) |
 | Windows | a DirectComposition visual (`surface/windows.rs`); a child `HWND` without a DX12 adapter or with `WGPU_BACKEND` set | `SurfaceHandle` (DX12), else `RawHandle` (Win32) |
 | Linux | `gtk::Picture` (`surface/linux.rs`) | none: offscreen frames read back, shown as `gdk::MemoryTexture` |
 | Web | `<canvas>` in the view's element (`tsx/surface/web.tsx`) | the browser's WebGPU context, no wgpu |
@@ -223,10 +223,11 @@ else GL (emulators), unless `WGPU_BACKEND` is set (`android_backends`, tested on
   `parent.document` / `parent.navigator.gpu`. The first `onLayout` comes before the DOM runtime inserted the view's
   element, so the `<canvas>` is looked for again every 16 ms (up to a second). NSH shows no registered native
   component on the web, hence the `<canvas>` inside a plain view. (surfaces-other)
-- **An nshm ships no Java**: Android's canvas cannot implement `SurfaceHolder.Callback` or the reference's
-  `HardwareRenderer` path, so the surface lifecycle is polled on `AChoreographer` each vsync. (surfaces-other)
+- **An nshm ships no Java**: Android's canvas follows its surface through `SurfaceTextureListener`,
+  `SurfaceHolder.Callback` and `OnLayoutChangeListener` made with `nsh::proxy::implement` (a
+  `java.lang.reflect.Proxy`); the reference's `HardwareRenderer` path needs a Java subclass, so it is not taken. (surfaces-other)
 - **GTK 4 widgets have no native window or `wl_surface`**: Linux shows offscreen frames read back each `present()`
-  (one GPU→CPU→GPU copy a frame; wgpu 29 cannot export a texture as dmabuf). (surfaces-other)
+  (one GPU→CPU→GPU copy a frame; wgpu 30 cannot export a texture as dmabuf). (surfaces-other)
 - **Windows without DX12**: the canvas is a child `HWND`, opaque and above whatever NSH draws over it (airspace).
   With DX12 it is a composition visual and has neither limit. (surfaces-other)
 - **macOS window pictures**: `app.screenshot()` returns a black picture and `screencapture` fails without Screen

@@ -51,7 +51,7 @@ type AndroidCanvasProps =
 - `TextureView` (default): composited like any view, transparent unless `opaque: true`.
 - `SurfaceView`: its own compositor layer. `zOrderOnTop` puts it above every view of the window, `zOrderMediaOverlay` above other `SurfaceView`s. Opacity and z-order apply live.
 
-Both `TextureView` and `SurfaceView` were seen on screen on an emulator with the merged code (`docs/evidence/integration/android-canvas-native.png`), and `<Canvas>` itself in `examples/canvas-apple` (`docs/evidence/fixes/android-canvas-apple.png`). The view follows its surface on the UI thread's `AChoreographer` each vsync rather than a `SurfaceHolder.Callback` (no Java), so a surface the system destroys is detached at the next vsync.
+Both `TextureView` and `SurfaceView` were seen on screen on an emulator with the merged code (`docs/evidence/integration/android-canvas-native.png`), and `<Canvas>` itself in `examples/canvas-apple` (`docs/evidence/fixes/android-canvas-apple.png`). The view follows its surface through `SurfaceTextureListener`, `SurfaceHolder.Callback` and `OnLayoutChangeListener` (made with `nsh::proxy::implement`, since an nshm ships no Java), so a surface the system destroys is detached before the destroy callback returns. This listener version has not been run on a device yet.
 
 ## Other platforms
 
