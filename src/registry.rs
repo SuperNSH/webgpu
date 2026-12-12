@@ -199,12 +199,26 @@ impl<T> Table<T> {
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Slab<T>> {
+        #[cfg(test)]
+        LOCKS.with(|l| l.set((l.get().0 + 1, l.get().1)));
         self.0.read()
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, Slab<T>> {
+        #[cfg(test)]
+        LOCKS.with(|l| l.set((l.get().0, l.get().1 + 1)));
         self.0.write()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOCKS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn locks_taken() -> (usize, usize) {
+    LOCKS.with(std::cell::Cell::get)
 }
 
 pub(crate) trait Entry: Sized + Send + Sync + 'static {
@@ -437,6 +451,18 @@ mod tests {
             assert_eq!(slab.get(Key::of(stale)), None, "reuse {reuse}");
             slab.remove(Key::of(id));
         }
+    }
+
+    #[test]
+    fn an_insert_takes_one_write_lock() {
+        let before = locks_taken();
+        let id = insert(CommandBufferEntry {
+            buffer: None,
+            device: 0,
+        });
+        let after = locks_taken();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 1));
+        release(id);
     }
 
     #[test]

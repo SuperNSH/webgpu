@@ -278,7 +278,10 @@ mod tests {
             frame_of: None,
         });
         assert!(matches!(Bound::object(sampler), Ok(Bound::Sampler(_))));
+        let before = registry::locks_taken();
         assert!(matches!(Bound::object(texture), Ok(Bound::View(_))));
+        let after = registry::locks_taken();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
         let message = |id| Bound::object(id).err().map(|e| e.message);
         assert_eq!(
             message(device_id),
