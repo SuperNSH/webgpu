@@ -17,8 +17,8 @@ tests everything. Commit, push to `master`, and read the results with `gh run`.
 - This is an **nshm**: a Rust crate with `#[native_module("nsh-webgpu/native")]` plus TSX exports in an `nsh.json`
   beside its `Cargo.toml`, at the repository's root. Platform views come from `#[native_components(<platform>)]`; no
   third-party frameworks are linked into NSH, system frameworks go through `objc2` / `windows` / `jni`.
-- NSH is the release **0.10.0**; every `nsh-*` crate comes from crates.io at `0.10.0`. Read NSH's source at the tag
-  `v0.10.0`, or in Cargo's registry (`cargo metadata --format-version 1` gives the path).
+- NSH is the release **0.10.1**; every `nsh-*` crate comes from crates.io at `0.10.1`. Read NSH's source at the tag
+  `v0.10.1`, or in Cargo's registry (`cargo metadata --format-version 1` gives the path).
 - GPU backend: `wgpu` 30, standing in for Dawn. WebGPU in Rust, so the JS API maps
   onto wgpu calls almost one to one.
 - Stay inside this checkout. Do not write to any other repository. Do not run `killall`, `shutdown-all`,

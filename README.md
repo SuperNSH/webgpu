@@ -8,7 +8,7 @@ Part of the SuperNSH capability set. Guides in [docs/guide/](docs/guide/README.m
 
 ## Status
 
-**0.1.0, on crates.io. `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.10.0 or a later 0.10.
+**0.1.0, on crates.io. `<Canvas>` runs on screen on macOS, the iOS simulator, Mac Catalyst, an Android emulator, Windows, Linux and the web.** It needs NSH 0.10.1 or a later 0.10.
 
 | Platform | GPU it ran on | What was checked | Evidence |
 |---|---|---|---|
@@ -32,11 +32,11 @@ The crate is the repository's root (its `Cargo.toml` and `nsh.json`), which is w
 
 ## Install
 
-You need Rust and NSH 0.10.0:
+You need Rust and NSH 0.10.1:
 
 ```sh
 curl -fsSL https://nsh.dev/install.sh | sh
-nsh --version   # nsh 0.10.0 or a later 0.10
+nsh --version   # nsh 0.10.1 or a later 0.10
 ```
 
 Add the package, in the app's directory, from crates.io, GitHub or a clone:
@@ -150,7 +150,7 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 - **rust**: Clippy and the tests on Ubuntu, macOS (Metal) and Windows (DX12 on WARP); Linux uses Mesa's software Vulkan (lavapipe) and GL (llvmpipe).
 - **package**: a consumer app adds the package from the checkout, checks, and builds.
 - **cross-check**: Clippy for `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-linux-android` (with the runner's NDK) and `wasm32-unknown-unknown`.
-- **typescript**, on macOS with the NSH 0.10.0 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/tsx-app`.
+- **typescript**, on macOS with the NSH 0.10.1 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/tsx-app`.
 - **demo**, on a push to `master` or by hand: packages `examples/demo` for every target, publishes the builds as the `latest` release, and deploys the web build to Pages.
 
 `.github/workflows/onscreen.yml` runs `<Canvas>` in a window on macOS, Linux and Windows (see Status).
