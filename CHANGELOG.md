@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-18
 
 ### Added
 
@@ -32,6 +32,7 @@
 
 - `interop::import_iosurface`, `import_dmabuf` and `import_dx12_shared_handle` are `unsafe fn`s with documented contracts, and refuse a surface or resource whose size, plane count or pixel format does not match the descriptor.
 - wgpu 30 (was 29).
+- Require NSH 0.10.1.
 - Hot draw-loop descriptors (render passes, bind groups, copies, colours, index formats) are read straight from JSON instead of through `serde_json::from_value`, and `GPUOffscreenCanvas.getImageData()` copies rows in bulk.
 - `setVertexBuffer(slot, null)` unbinds the slot instead of binding a new placeholder buffer, offscreen readbacks reuse their staging buffers and one worker thread, and a submit with nothing awaited no longer wakes the poll thread.
 - `setBindGroup` hands a `Uint32Array` of dynamic offsets to native code as it is, `offscreen::read_texture` waits on its own submission instead of the poll thread, and reconfiguring a canvas expires its frames from a per-canvas index instead of scanning every texture.
