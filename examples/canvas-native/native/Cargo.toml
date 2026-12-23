@@ -6,7 +6,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-nsh-core = { version = "0.10.1" }
+nsh-core = { version = "0.11.0" }
 nsh-webgpu = { path = "../../.." }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 pollster = "0.4"

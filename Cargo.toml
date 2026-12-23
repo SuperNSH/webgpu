@@ -28,7 +28,7 @@ repository = "https://github.com/SuperNSH/webgpu"
 unreachable_pub = "deny"
 
 [workspace.dependencies]
-nsh-core = { version = "0.10.1" }
+nsh-core = { version = "0.11.0" }
 wgpu = { version = "30", default-features = false, features = ["serde", "std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
@@ -105,26 +105,26 @@ objc2-core-graphics = { optional = true, version = "0.3.2", default-features = f
 objc2-quartz-core = { optional = true, version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.10.1", default-features = false, optional = true }
+nsh-platform-macos = { version = "0.11.0", default-features = false, optional = true }
 objc2-app-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSScreen", "objc2-core-foundation", "objc2-quartz-core"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-nsh-platform-ios = { version = "0.10.1", default-features = false, optional = true }
+nsh-platform-ios = { version = "0.11.0", default-features = false, optional = true }
 objc2-ui-kit = { optional = true, version = "0.3.2", default-features = false, features = ["std", "UIResponder", "UIView", "UIScreen", "UITraitCollection", "objc2-core-foundation", "objc2-quartz-core"] }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "0.10.1", default-features = false, optional = true }
+nsh-platform-windows = { version = "0.11.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"] }
 windows-numerics = { version = "0.3", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
-nsh-platform-linux = { version = "0.10.1", default-features = false, optional = true }
+nsh-platform-linux = { version = "0.11.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-platform-android = { version = "0.10.1", default-features = false, optional = true }
+nsh-platform-android = { version = "0.11.0", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

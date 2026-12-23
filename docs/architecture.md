@@ -210,8 +210,8 @@ else GL (emulators), unless `WGPU_BACKEND` is set (`android_backends`, tested on
 ## Blockers and limits in NSH
 
 - **The app's NSH and this crate's have to be compatible versions.** The CLI builds the app against crates.io's
-  `nsh-core` at its own version; nsh-webgpu depends on `0.10.1` or a later 0.10, so a 0.10 CLI
-  shares one `nsh-core` with it and the app needs no crate of its own (run with the 0.10.1 CLI). Two versions are E0308 (`expected Registry, found ...Registry`).
+  `nsh-core` at its own version; nsh-webgpu depends on `0.11.0` or a later 0.10, so a 0.10 CLI
+  shares one `nsh-core` with it and the app needs no crate of its own (run with the 0.11.0 CLI). Two versions are E0308 (`expected Registry, found ...Registry`).
 - `nsh add --path` reads the version with a line parser (`nshm/manifest.rs` `package_version`): `version.workspace =
   true` is "Cargo.toml has no [package] version", so the crate states its version.
 - `#[module]` recognizes `Result` by name: a type alias returning `Result` fails to compile with "`Result<..>: Ret`
