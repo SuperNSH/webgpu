@@ -104,19 +104,23 @@ fn crop(image: &Image, [sx, sy, sw, sh]: [f64; 4]) -> Result<Image, NativeError>
         h.trunc() as u32,
     );
     let mut data = vec![0u8; w as usize * h as usize * 4];
-    for y in 0..h as i64 {
-        let src_y = y0 + y;
-        if src_y < 0 || src_y >= i64::from(image.height) {
-            continue;
-        }
-        for x in 0..w as i64 {
-            let src_x = x0 + x;
-            if src_x < 0 || src_x >= i64::from(image.width) {
-                continue;
-            }
-            let s = ((src_y as usize * image.width as usize) + src_x as usize) * 4;
-            let d = ((y as usize * w as usize) + x as usize) * 4;
-            data[d..d + 4].copy_from_slice(&image.data[s..s + 4]);
+    let (img_w, img_h) = (i64::from(image.width), i64::from(image.height));
+    let (cw, ch) = (i64::from(w), i64::from(h));
+    let src_x_start = x0.max(0);
+    let src_x_end = x0.saturating_add(cw).min(img_w);
+    let src_y_start = y0.max(0);
+    let src_y_end = y0.saturating_add(ch).min(img_h);
+    if src_x_start < src_x_end && src_y_start < src_y_end {
+        let span = (src_x_end - src_x_start) as usize * 4;
+        let src_x = src_x_start as usize * 4;
+        let dst_x = (src_x_start - x0) as usize * 4;
+        let src_row = image.width as usize * 4;
+        let dst_row = w as usize * 4;
+        for src_y in src_y_start..src_y_end {
+            let dst_y = (src_y - y0) as usize;
+            let s = src_y as usize * src_row + src_x;
+            let d = dst_y * dst_row + dst_x;
+            data[d..d + span].copy_from_slice(&image.data[s..s + span]);
         }
     }
     Ok(Image {
@@ -328,7 +332,103 @@ impl WgpuImageBitmap {
 
 #[cfg(test)]
 mod tests {
-    use super::{premultiply, unpremultiply};
+    use super::{Image, crop, premultiply, unpremultiply};
+
+    fn reference_crop(image: &Image, [sx, sy, sw, sh]: [f64; 4]) -> Image {
+        let (x0, w) = if sw < 0.0 { (sx + sw, -sw) } else { (sx, sw) };
+        let (y0, h) = if sh < 0.0 { (sy + sh, -sh) } else { (sy, sh) };
+        let (x0, y0, w, h) = (
+            x0.trunc() as i64,
+            y0.trunc() as i64,
+            w.trunc() as u32,
+            h.trunc() as u32,
+        );
+        let mut data = vec![0u8; w as usize * h as usize * 4];
+        for y in 0..h as i64 {
+            let src_y = y0 + y;
+            if src_y < 0 || src_y >= i64::from(image.height) {
+                continue;
+            }
+            for x in 0..w as i64 {
+                let src_x = x0 + x;
+                if src_x < 0 || src_x >= i64::from(image.width) {
+                    continue;
+                }
+                let s = ((src_y as usize * image.width as usize) + src_x as usize) * 4;
+                let d = ((y as usize * w as usize) + x as usize) * 4;
+                data[d..d + 4].copy_from_slice(&image.data[s..s + 4]);
+            }
+        }
+        Image {
+            width: w,
+            height: h,
+            data,
+        }
+    }
+
+    #[test]
+    fn row_slice_crop_matches_pixel_by_pixel_reference() {
+        let (width, height) = (4u32, 3u32);
+        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                data.extend([
+                    (x * 31 + 1) as u8,
+                    (y * 53 + 2) as u8,
+                    (x * 7 + y * 13) as u8,
+                    (255 - x - y) as u8,
+                ]);
+            }
+        }
+        let image = Image {
+            width,
+            height,
+            data,
+        };
+        let rects = [
+            [0.0, 0.0, 4.0, 3.0],
+            [1.0, 1.0, 2.0, 1.0],
+            [-2.0, -3.0, 5.0, 6.0],
+            [-1.0, 1.0, 4.0, 2.0],
+            [1.0, -1.0, 2.0, 4.0],
+            [3.0, 2.0, -4.0, -3.0],
+            [4.0, 3.0, -2.0, -2.0],
+            [1.0, 1.0, -4.0, 3.0],
+            [2.0, 1.0, 3.0, -4.0],
+            [2.0, 2.0, 5.0, 4.0],
+            [-2.0, -2.0, 10.0, 10.0],
+            [-10.0, 0.0, 5.0, 4.0],
+            [10.0, 0.0, 5.0, 4.0],
+            [0.0, -10.0, 5.0, 4.0],
+            [0.0, 10.0, 5.0, 4.0],
+            [4.0, 0.0, 2.0, 2.0],
+            [0.0, 3.0, 2.0, 2.0],
+            [-0.9, 0.7, 3.8, 2.6],
+            [2.5, 2.5, -3.4, -2.9],
+        ];
+        for rect in rects {
+            let got = crop(&image, rect).expect("non-zero crop");
+            let want = reference_crop(&image, rect);
+            assert_eq!(
+                (got.width, got.height, got.data),
+                (want.width, want.height, want.data),
+                "{rect:?}"
+            );
+        }
+        assert!(crop(&image, [0.0, 0.0, 0.0, 2.0]).is_err());
+        assert!(crop(&image, [0.0, 0.0, 2.0, 0.0]).is_err());
+        let empty = Image {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        };
+        let got = crop(&empty, [0.0, 0.0, 2.0, 2.0]).expect("empty source crop");
+        let want = reference_crop(&empty, [0.0, 0.0, 2.0, 2.0]);
+        assert_eq!(
+            (got.width, got.height, got.data),
+            (want.width, want.height, want.data)
+        );
+    }
 
     #[test]
     fn alpha_conversion_matches_exact_division_for_every_byte_pair() {

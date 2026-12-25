@@ -1,4 +1,5 @@
 use nsh_core::{JsonValue, prelude::*};
+use smallvec::SmallVec;
 
 use crate::{
     api::{
@@ -203,6 +204,27 @@ fn encode(mut rgba: Vec<u8>, format: wgpu::TextureFormat) -> Option<(Vec<u8>, u3
     Some((bytes, texel_size as u32))
 }
 
+fn can_copy_directly(
+    flip_y: bool,
+    origin: wgpu::Origin3d,
+    size: (u32, u32),
+    bitmap: &ImageBitmapEntry,
+    dst_format: wgpu::TextureFormat,
+    dst_premul: bool,
+    dst_color_space: Option<&str>,
+) -> bool {
+    !flip_y
+        && origin.x == 0
+        && origin.y == 0
+        && size == (bitmap.width, bitmap.height)
+        && dst_color_space != Some("display-p3")
+        && bitmap.premultiplied == dst_premul
+        && matches!(
+            dst_format,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+        )
+}
+
 #[module]
 pub struct WgpuQueue;
 
@@ -211,7 +233,8 @@ impl WgpuQueue {
     pub fn submit(device: u32, command_buffers: Vec<u32>) -> Result<(), String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let mut buffers = Vec::with_capacity(command_buffers.len());
+            let mut buffers: SmallVec<[wgpu::CommandBuffer; 4]> =
+                SmallVec::with_capacity(command_buffers.len());
             let mut invalid = None;
             for id in &command_buffers {
                 let taken = registry::with_mut::<CommandBufferEntry, _>(*id, |cb| {
@@ -397,6 +420,47 @@ impl WgpuQueue {
                 return Ok(());
             }
             let (w, h) = (size.width as usize, size.height as usize);
+            let format = texture.format();
+            if size.depth_or_array_layers == 1
+                && can_copy_directly(
+                    source.flip_y,
+                    origin,
+                    (size.width, size.height),
+                    &bitmap,
+                    format,
+                    destination.premultiplied_alpha,
+                    destination.color_space,
+                )
+            {
+                if w == 0 || h == 0 {
+                    return Ok(());
+                }
+                let required = u64::from(bitmap.width) * u64::from(bitmap.height) * 4;
+                if let Some(bytes_per_row) = bitmap.width.checked_mul(4)
+                    && bitmap.pixels.len() as u64 >= required
+                {
+                    entry.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture,
+                            mip_level: destination.texture.mip_level,
+                            origin: destination.texture.origin,
+                            aspect: destination.texture.aspect,
+                        },
+                        &bitmap.pixels,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(bytes_per_row),
+                            rows_per_image: Some(bitmap.height),
+                        },
+                        wgpu::Extent3d {
+                            width: bitmap.width,
+                            height: bitmap.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    return Ok(());
+                }
+            }
             let src_row = bitmap.width as usize * 4;
             let mut staged = vec![0u8; w * h * 4];
             for row in 0..h {
@@ -416,7 +480,6 @@ impl WgpuQueue {
                     destination.premultiplied_alpha,
                 );
             }
-            let format = texture.format();
             let Some((texels, texel_size)) = encode(staged, format) else {
                 entry.report(
                     GpuErrorKind::Validation,
@@ -551,5 +614,45 @@ mod tests {
         srgb_to_display_p3(&mut px);
         assert_eq!(&px[..8], &[255, 255, 255, 255, 0, 0, 0, 255]);
         assert!(px[8] < 255 && px[9] > 0, "{px:?}");
+    }
+
+    #[test]
+    fn can_copy_directly_checks_every_fast_path_condition() {
+        let bitmap = |premultiplied| ImageBitmapEntry {
+            width: 4,
+            height: 2,
+            pixels: std::sync::Arc::new(vec![0; 4 * 2 * 4]),
+            premultiplied,
+        };
+        let straight = bitmap(false);
+        let premul = bitmap(true);
+        let zero = wgpu::Origin3d::ZERO;
+        let rgba = wgpu::TextureFormat::Rgba8Unorm;
+        let rgba_srgb = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+        let origin_x = wgpu::Origin3d { x: 1, y: 0, z: 0 };
+        let origin_y = wgpu::Origin3d { x: 0, y: 1, z: 0 };
+        let p3 = Some("display-p3");
+
+        assert!(can_copy_directly(false, zero, (4, 2), &straight, rgba, false, None));
+        assert!(can_copy_directly(false, zero, (4, 2), &straight, rgba, false, Some("srgb")));
+        assert!(can_copy_directly(false, zero, (4, 2), &straight, rgba_srgb, false, None));
+        assert!(can_copy_directly(false, zero, (4, 2), &premul, rgba, true, None));
+        assert!(!can_copy_directly(true, zero, (4, 2), &straight, rgba, false, None));
+        assert!(!can_copy_directly(false, origin_x, (4, 2), &straight, rgba, false, None));
+        assert!(!can_copy_directly(false, origin_y, (4, 2), &straight, rgba, false, None));
+        assert!(!can_copy_directly(false, zero, (2, 2), &straight, rgba, false, None));
+        assert!(!can_copy_directly(false, zero, (4, 1), &straight, rgba, false, None));
+        assert!(!can_copy_directly(false, zero, (4, 2), &straight, rgba, false, p3));
+        assert!(!can_copy_directly(false, zero, (4, 2), &straight, rgba, true, None));
+        assert!(!can_copy_directly(false, zero, (4, 2), &premul, rgba, false, None));
+        for format in [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureFormat::R8Unorm,
+        ] {
+            assert!(!can_copy_directly(false, zero, (4, 2), &straight, format, false, None));
+        }
     }
 }

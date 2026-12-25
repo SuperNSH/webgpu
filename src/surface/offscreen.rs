@@ -178,22 +178,32 @@ pub fn is_configured(context_id: u32) -> bool {
 }
 
 pub fn current_texture(context_id: u32) -> Result<Id, NativeError> {
-    let mut target = state().targets.get(&context_id).cloned().ok_or_else(|| {
-        NativeError::new(
-            crate::error::ErrorName::InvalidStateError,
-            "getCurrentTexture: the context is not configured",
-        )
-    })?;
-    if let Some((w, h)) = shown_size(context_id)
-        && (w.max(1), h.max(1)) != (target.width, target.height)
-    {
-        target.width = w.max(1);
-        target.height = h.max(1);
-        target.current = None;
-    }
-    if let Some((id, _)) = &target.current {
-        return Ok(*id);
-    }
+    let mut target = {
+        let state = state();
+        let target = state.targets.get(&context_id).ok_or_else(|| {
+            NativeError::new(
+                crate::error::ErrorName::InvalidStateError,
+                "getCurrentTexture: the context is not configured",
+            )
+        })?;
+        let shown = state
+            .shown
+            .get(&context_id)
+            .map(|s| (s.width.max(1), s.height.max(1)));
+        let resized = shown.filter(|&size| size != (target.width, target.height));
+        if resized.is_none()
+            && let Some((id, _)) = &target.current
+        {
+            return Ok(*id);
+        }
+        let mut target = target.clone();
+        if let Some((w, h)) = resized {
+            target.width = w;
+            target.height = h;
+            target.current = None;
+        }
+        target
+    };
     let operation = |e: NativeError| NativeError::operation(e.to_string());
     let device = DeviceEntry::get(target.device).map_err(operation)?;
     let format = spec_format(target.format).map_err(operation)?;
@@ -239,7 +249,7 @@ pub fn size(context_id: u32) -> Option<(u32, u32)> {
 }
 
 pub fn present(context_id: u32) -> Result<(), NativeError> {
-    let (texture, target) = {
+    let (texture, device, opaque) = {
         let mut state = state();
         let Some(target) = state.targets.get_mut(&context_id) else {
             return Ok(());
@@ -248,10 +258,10 @@ pub fn present(context_id: u32) -> Result<(), NativeError> {
             return Ok(());
         };
         target.presented = Some((id, texture.clone()));
-        (texture, target.clone())
+        (texture, target.device, target.opaque)
     };
-    let device = DeviceEntry::get(target.device)?;
-    deliver(context_id, &device, &texture, target.opaque)?;
+    let device = DeviceEntry::get(device)?;
+    deliver(context_id, &device, &texture, opaque)?;
     Ok(())
 }
 
@@ -758,5 +768,31 @@ mod tests {
         assert!(frame.opaque);
         hide(context);
         registry::release(id);
+    }
+
+    #[test]
+    fn repeated_current_texture_returns_the_same_id_without_allocating() {
+        let (device_id, _) = device();
+        let context = crate::api::canvas_context::WgpuCanvasContext::allocate_context_id();
+        super::configure(
+            context,
+            serde_json::json!({
+                "device": device_id,
+                "format": "rgba8unorm",
+                "viewFormats": ["rgba8unorm-srgb"],
+            }),
+            8,
+            8,
+        )
+        .expect("configure");
+        let first = super::current_texture(context).expect("first texture");
+        let before = crate::alloc_count::allocations();
+        let second = super::current_texture(context).expect("second texture");
+        let allocated = crate::alloc_count::allocations() - before;
+        assert_eq!(second, first);
+        assert_eq!(allocated, 0);
+        super::unconfigure(context);
+        registry::release(first);
+        registry::release(device_id);
     }
 }

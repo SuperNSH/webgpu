@@ -1,4 +1,5 @@
 use nsh_core::{JsonValue, prelude::*};
+use smallvec::SmallVec;
 
 use crate::{
     api::{
@@ -277,7 +278,7 @@ pub(crate) struct OwnedDepthStencil {
 
 pub(crate) struct OwnedRenderPass {
     label: String,
-    colors: Vec<Option<OwnedColorAttachment>>,
+    colors: SmallVec<[Option<OwnedColorAttachment>; 4]>,
     depth_stencil: Option<OwnedDepthStencil>,
     pub(crate) occlusion: Option<QuerySetEntry>,
     timestamp_writes: Option<OwnedTimestampWrites>,
@@ -287,7 +288,7 @@ impl OwnedRenderPass {
     pub(crate) fn empty() -> Self {
         Self {
             label: String::new(),
-            colors: Vec::new(),
+            colors: SmallVec::new(),
             depth_stencil: None,
             occlusion: None,
             timestamp_writes: None,
@@ -299,7 +300,7 @@ impl OwnedRenderPass {
         encoder: &mut wgpu::CommandEncoder,
         f: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
-        let colors: Vec<Option<wgpu::RenderPassColorAttachment<'_>>> = self
+        let colors: SmallVec<[Option<wgpu::RenderPassColorAttachment<'_>>; 4]> = self
             .colors
             .iter()
             .map(|c| {
@@ -398,7 +399,7 @@ fn aspect_ops<V: Copy>(
 impl RenderPassDescriptor<'_> {
     fn resolve(self) -> Result<(OwnedRenderPass, Option<String>), NativeError> {
         let mut error = None;
-        let mut colors = Vec::with_capacity(self.color_attachments.len());
+        let mut colors = SmallVec::with_capacity(self.color_attachments.len());
         for a in self.color_attachments {
             let a: Option<ColorAttachment> = read("GPURenderPassColorAttachment", a)?;
             colors.push(match a {
@@ -914,5 +915,32 @@ mod tests {
         let invalid = registry::with_mut::<CommandEncoderEntry, _>(encoder, |e| e.invalid.clone());
         assert_eq!(invalid.unwrap().as_deref(), Some("broken"));
         registry::release(encoder);
+    }
+
+    #[test]
+    fn render_pass_colors_stay_inline_up_to_four_attachments() {
+        let attachments = [
+            JsonValue::Null,
+            JsonValue::Null,
+            JsonValue::Null,
+            JsonValue::Null,
+        ];
+        let before = crate::alloc_count::allocations();
+        let (mut pass, error) = RenderPassDescriptor {
+            label: "",
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        }
+        .resolve()
+        .unwrap();
+        let allocated = crate::alloc_count::allocations() - before;
+        assert_eq!(error, None);
+        assert_eq!(pass.colors.len(), 4);
+        assert!(!pass.colors.spilled());
+        assert_eq!(allocated, 0);
+        pass.colors.push(None);
+        assert!(pass.colors.spilled());
     }
 }
