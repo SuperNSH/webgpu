@@ -1081,6 +1081,11 @@ declare var GPUAdapter: {
   new (): never;
 };
 
+interface GPUMemoryHeapInfo {
+  readonly size: number;
+  readonly properties: number;
+}
+
 interface GPUAdapterInfo {
   readonly __brand: "GPUAdapterInfo";
   readonly vendor: string;
@@ -1090,6 +1095,10 @@ interface GPUAdapterInfo {
   readonly subgroupMinSize?: number;
   readonly subgroupMaxSize?: number;
   readonly isFallbackAdapter: boolean;
+  readonly backend?: string;
+  readonly type?: string;
+  readonly vkDriverVersion?: number | null;
+  readonly memoryHeaps?: GPUMemoryHeapInfo[];
 }
 
 declare var GPUAdapterInfo: {

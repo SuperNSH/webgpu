@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+use ash::vk;
 use nsh_core::{JsonValue, prelude::*};
 use parking_lot::Mutex;
 use rustc_hash::{FxBuildHasher, FxHashSet};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[cfg(target_arch = "wasm32")]
@@ -59,6 +61,108 @@ fn vendor_name(info: &wgpu::AdapterInfo) -> String {
     String::new()
 }
 
+fn backend_name(backend: wgpu::Backend) -> &'static str {
+    match backend {
+        wgpu::Backend::Noop => "null",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        wgpu::Backend::Dx12 => "D3D12",
+        wgpu::Backend::Metal => "metal",
+        wgpu::Backend::Vulkan => "vulkan",
+        wgpu::Backend::Gl => {
+            if cfg!(target_os = "android") {
+                "openGLES"
+            } else {
+                "openGL"
+            }
+        }
+    }
+}
+
+fn type_name(ty: wgpu::DeviceType) -> &'static str {
+    match ty {
+        wgpu::DeviceType::DiscreteGpu => "discrete GPU",
+        wgpu::DeviceType::IntegratedGpu => "integrated GPU",
+        wgpu::DeviceType::Cpu => "CPU",
+        wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => "unknown",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct MemoryHeap {
+    size: u64,
+    properties: u32,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+fn memory_heaps(heaps: &[vk::MemoryHeap], types: &[vk::MemoryType]) -> Vec<MemoryHeap> {
+    // why: Chromium's GPUHeapProperty uses HOST_UNCACHED=8 and HOST_CACHED=16, unlike Vulkan.
+    const DEVICE_LOCAL: u32 = 1;
+    const HOST_VISIBLE: u32 = 2;
+    const HOST_COHERENT: u32 = 4;
+    const HOST_UNCACHED: u32 = 8;
+    const HOST_CACHED: u32 = 16;
+
+    let mut out: Vec<MemoryHeap> = heaps
+        .iter()
+        .map(|heap| MemoryHeap {
+            size: heap.size,
+            properties: if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
+                DEVICE_LOCAL
+            } else {
+                0
+            },
+        })
+        .collect();
+
+    for ty in types {
+        let Some(heap) = out.get_mut(ty.heap_index as usize) else {
+            continue;
+        };
+        let flags = ty.property_flags;
+        if flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL) {
+            heap.properties |= DEVICE_LOCAL;
+        }
+        if flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
+            heap.properties |= HOST_VISIBLE;
+            if !flags.contains(vk::MemoryPropertyFlags::HOST_CACHED) {
+                heap.properties |= HOST_UNCACHED;
+            }
+        }
+        if flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT) {
+            heap.properties |= HOST_COHERENT;
+        }
+        if flags.contains(vk::MemoryPropertyFlags::HOST_CACHED) {
+            heap.properties |= HOST_CACHED;
+        }
+    }
+
+    out
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
+fn vulkan_details(adapter: &wgpu::Adapter) -> (Option<u32>, Vec<MemoryHeap>) {
+    // SAFETY: only reads immutable physical-device metadata from the Vulkan adapter handle.
+    let Some(hal) = (unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }) else {
+        return (None, Vec::new());
+    };
+    let props = hal.physical_device_capabilities().properties();
+    let driver_version = props.driver_version;
+    let instance = hal.shared_instance().raw_instance();
+    let physical_device = hal.raw_physical_device();
+    // SAFETY: instance and physical_device remain valid while `hal` is held.
+    let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
+    let heaps = memory_heaps(
+        mem_props.memory_heaps_as_slice(),
+        mem_props.memory_types_as_slice(),
+    );
+    (Some(driver_version), heaps)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+fn vulkan_details(_adapter: &wgpu::Adapter) -> (Option<u32>, Vec<MemoryHeap>) {
+    (None, Vec::new())
+}
+
 #[module]
 pub struct WgpuAdapter;
 
@@ -75,6 +179,7 @@ impl WgpuAdapter {
         guard(|| {
             let entry = registry::get::<AdapterEntry>(adapter)?;
             let info = entry.adapter.get_info();
+            let (vk_driver_version, memory_heaps) = vulkan_details(&entry.adapter);
             Ok(json!({
                 "vendor": vendor_name(&info),
                 "architecture": "",
@@ -83,6 +188,10 @@ impl WgpuAdapter {
                 "subgroupMinSize": info.subgroup_min_size,
                 "subgroupMaxSize": info.subgroup_max_size,
                 "isFallbackAdapter": entry.fallback || info.device_type == wgpu::DeviceType::Cpu,
+                "backend": backend_name(info.backend),
+                "type": type_name(info.device_type),
+                "vkDriverVersion": vk_driver_version,
+                "memoryHeaps": memory_heaps,
             }))
         })
     }
@@ -142,5 +251,128 @@ impl WgpuAdapter {
         .map_err(|e| NativeError::operation(format!("requestDevice: {e}")))?
         .map_err(|e| NativeError::operation(format!("requestDevice: {e}")))?;
         Ok(DeviceEntry::register(device, queue, Some(adapter_kept)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_names_match_chromium() {
+        assert_eq!(backend_name(wgpu::Backend::Noop), "null");
+        assert_eq!(backend_name(wgpu::Backend::BrowserWebGpu), "WebGPU");
+        assert_eq!(backend_name(wgpu::Backend::Dx12), "D3D12");
+        assert_eq!(backend_name(wgpu::Backend::Metal), "metal");
+        assert_eq!(backend_name(wgpu::Backend::Vulkan), "vulkan");
+        let expected_gl = if cfg!(target_os = "android") {
+            "openGLES"
+        } else {
+            "openGL"
+        };
+        assert_eq!(backend_name(wgpu::Backend::Gl), expected_gl);
+    }
+
+    #[test]
+    fn type_names_match_chromium() {
+        assert_eq!(type_name(wgpu::DeviceType::DiscreteGpu), "discrete GPU");
+        assert_eq!(type_name(wgpu::DeviceType::IntegratedGpu), "integrated GPU");
+        assert_eq!(type_name(wgpu::DeviceType::Cpu), "CPU");
+        assert_eq!(type_name(wgpu::DeviceType::VirtualGpu), "unknown");
+        assert_eq!(type_name(wgpu::DeviceType::Other), "unknown");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    #[test]
+    fn memory_heaps_accumulate_chromium_property_bits() {
+        let heaps = [
+            vk::MemoryHeap::default()
+                .size(8 << 30)
+                .flags(vk::MemoryHeapFlags::DEVICE_LOCAL),
+            vk::MemoryHeap::default().size(16 << 30),
+            vk::MemoryHeap::default().size(1 << 30),
+            vk::MemoryHeap::default()
+                .size(512)
+                .flags(vk::MemoryHeapFlags::DEVICE_LOCAL),
+        ];
+        let types = [
+            vk::MemoryType::default()
+                .heap_index(0)
+                .property_flags(vk::MemoryPropertyFlags::DEVICE_LOCAL),
+            vk::MemoryType::default().heap_index(0).property_flags(
+                vk::MemoryPropertyFlags::DEVICE_LOCAL
+                    | vk::MemoryPropertyFlags::HOST_VISIBLE
+                    | vk::MemoryPropertyFlags::HOST_COHERENT,
+            ),
+            vk::MemoryType::default().heap_index(1).property_flags(
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            ),
+            vk::MemoryType::default().heap_index(1).property_flags(
+                vk::MemoryPropertyFlags::HOST_VISIBLE
+                    | vk::MemoryPropertyFlags::HOST_COHERENT
+                    | vk::MemoryPropertyFlags::HOST_CACHED,
+            ),
+            vk::MemoryType::default().heap_index(2).property_flags(
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED,
+            ),
+            vk::MemoryType::default()
+                .heap_index(99)
+                .property_flags(vk::MemoryPropertyFlags::DEVICE_LOCAL),
+        ];
+        assert_eq!(
+            memory_heaps(&heaps, &types),
+            vec![
+                MemoryHeap {
+                    size: 8 << 30,
+                    properties: 1 | 2 | 4 | 8,
+                },
+                MemoryHeap {
+                    size: 16 << 30,
+                    properties: 2 | 4 | 8 | 16,
+                },
+                MemoryHeap {
+                    size: 1 << 30,
+                    properties: 2 | 16,
+                },
+                MemoryHeap {
+                    size: 512,
+                    properties: 1,
+                },
+            ]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn adapter_info_reports_extra_fields() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let id = registry::insert(AdapterEntry {
+            adapter,
+            fallback: false,
+        });
+        let info = WgpuAdapter::info(id).expect("adapter info");
+        registry::release(id);
+        const BACKENDS: &[&str] = &[
+            "null", "WebGPU", "D3D12", "metal", "vulkan", "openGL", "openGLES",
+        ];
+        let backend = info["backend"].as_str().expect("backend string");
+        assert!(BACKENDS.contains(&backend), "unexpected backend: {backend}");
+        let ty = info["type"].as_str().expect("type string");
+        assert!(
+            ["discrete GPU", "integrated GPU", "CPU", "unknown"].contains(&ty),
+            "unexpected type: {ty}"
+        );
+        let heaps = info["memoryHeaps"].as_array().expect("memoryHeaps array");
+        if backend == "vulkan" {
+            assert!(info["vkDriverVersion"].is_u64());
+            assert!(!heaps.is_empty());
+            for heap in heaps {
+                assert!(heap["size"].as_u64().is_some_and(|s| s > 0));
+                assert!(heap["properties"].is_u64());
+            }
+        } else {
+            assert!(info["vkDriverVersion"].is_null());
+            assert!(heaps.is_empty());
+        }
     }
 }

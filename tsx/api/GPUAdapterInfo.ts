@@ -1,5 +1,10 @@
 import { internal } from "../internal/object";
 
+export interface GPUMemoryHeapInfo {
+  readonly size: number;
+  readonly properties: number;
+}
+
 export interface AdapterInfoData {
   vendor: string;
   architecture: string;
@@ -8,6 +13,10 @@ export interface AdapterInfoData {
   subgroupMinSize: number;
   subgroupMaxSize: number;
   isFallbackAdapter: boolean;
+  backend: string;
+  type: string;
+  vkDriverVersion: number | null;
+  memoryHeaps: GPUMemoryHeapInfo[];
 }
 
 export class GPUAdapterInfo {
@@ -49,8 +58,27 @@ export class GPUAdapterInfo {
     return this.#info.isFallbackAdapter;
   }
 
+  get backend(): string {
+    return this.#info.backend;
+  }
+
+  get type(): string {
+    return this.#info.type;
+  }
+
+  get vkDriverVersion(): number | null {
+    return this.#info.vkDriverVersion;
+  }
+
+  get memoryHeaps(): GPUMemoryHeapInfo[] {
+    return this.#info.memoryHeaps.map((h) => ({ ...h }));
+  }
+
   toJSON(): AdapterInfoData {
-    return { ...this.#info };
+    return {
+      ...this.#info,
+      memoryHeaps: this.memoryHeaps,
+    };
   }
 
   get [Symbol.toStringTag](): string {
