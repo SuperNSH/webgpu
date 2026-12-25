@@ -22,23 +22,114 @@ export function opt(value: number | null | undefined): number {
 
 export class CommandBatch {
   ended = false;
-  readonly words: number[] = [];
+  private buffer = new Float64Array(64);
+  len = 0;
   private readonly held: unknown[] = [];
+
+  private ensure(extra: number): void {
+    const needed = this.len + extra;
+    if (needed <= this.buffer.length) return;
+    let size = this.buffer.length * 2;
+    while (size < needed) size *= 2;
+    const next = new Float64Array(size);
+    next.set(this.buffer);
+    this.buffer = next;
+  }
 
   hold(object: unknown): void {
     this.held.push(object);
   }
 
+  push1(a: number): void {
+    this.ensure(1);
+    this.buffer[this.len++] = a;
+  }
+
+  push2(a: number, b: number): void {
+    this.ensure(2);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = a;
+    buf[i++] = b;
+    this.len = i;
+  }
+
+  push3(a: number, b: number, c: number): void {
+    this.ensure(3);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = a;
+    buf[i++] = b;
+    buf[i++] = c;
+    this.len = i;
+  }
+
+  push4(a: number, b: number, c: number, d: number): void {
+    this.ensure(4);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = a;
+    buf[i++] = b;
+    buf[i++] = c;
+    buf[i++] = d;
+    this.len = i;
+  }
+
+  push5(a: number, b: number, c: number, d: number, e: number): void {
+    this.ensure(5);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = a;
+    buf[i++] = b;
+    buf[i++] = c;
+    buf[i++] = d;
+    buf[i++] = e;
+    this.len = i;
+  }
+
+  push6(a: number, b: number, c: number, d: number, e: number, f: number): void {
+    this.ensure(6);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = a;
+    buf[i++] = b;
+    buf[i++] = c;
+    buf[i++] = d;
+    buf[i++] = e;
+    buf[i++] = f;
+    this.len = i;
+  }
+
+  push7(a: number, b: number, c: number, d: number, e: number, f: number, g: number): void {
+    this.ensure(7);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = a;
+    buf[i++] = b;
+    buf[i++] = c;
+    buf[i++] = d;
+    buf[i++] = e;
+    buf[i++] = f;
+    buf[i++] = g;
+    this.len = i;
+  }
+
   offsets(offsets: ArrayLike<number>): void {
-    this.words.push(offsets.length);
-    for (let i = 0; i < offsets.length; i++) this.words.push(offsets[i]);
+    const n = offsets.length;
+    this.ensure(1 + n);
+    const buf = this.buffer;
+    let i = this.len;
+    buf[i++] = n;
+    for (let j = 0; j < n; j++) buf[i++] = offsets[j];
+    this.len = i;
   }
 
   take(): Float64Array {
-    const words = new Float64Array(this.words);
-    this.words.length = 0;
+    // why: nsh-js copies this Float64Array subarray synchronously in JsIn::as_buffer() before returning, so reusing the backing buffer is safe.
+    const out = this.buffer.subarray(0, this.len);
+    this.len = 0;
     this.held.length = 0;
-    return words;
+    return out;
   }
 }
 

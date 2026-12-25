@@ -59,7 +59,15 @@ export class GPUQueue implements SpecGPUQueue {
   }
 
   submit(commandBuffers: Iterable<GPUCommandBuffer>): undefined {
-    const ids = Array.from(commandBuffers, (cb) => handleOf(cb, "GPUCommandBuffer"));
+    let ids: number[];
+    if (Array.isArray(commandBuffers)) {
+      ids = new Array<number>(commandBuffers.length);
+      for (let i = 0; i < commandBuffers.length; i++) {
+        ids[i] = handleOf(commandBuffers[i], "GPUCommandBuffer");
+      }
+    } else {
+      ids = Array.from(commandBuffers, (cb) => handleOf(cb, "GPUCommandBuffer"));
+    }
     call(() => WgpuQueue.submit(this.#device[HANDLE], ids));
     return undefined;
   }

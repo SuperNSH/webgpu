@@ -5,7 +5,7 @@ import { wire } from "../internal/wire";
 import type { SpecGPURenderPassEncoder } from "../types/spec";
 import type { GPUBindGroup } from "./GPUBindGroup";
 import type { GPUBuffer } from "./GPUBuffer";
-import { dynamicOffsets, f32, groupOf, i32, optU32, optU64, u32, u64 } from "./GPUCommandEncoder";
+import { dynamicOffsets, f32, i32, optU32, optU64, u32, u64 } from "./GPUCommandEncoder";
 import { bytesOf } from "./GPUQueue";
 import type { GPURenderBundle } from "./GPURenderBundle";
 import type { GPURenderPipeline } from "./GPURenderPipeline";
@@ -22,7 +22,7 @@ function finiteColor(color: unknown): [number, number, number, number] | undefin
 
 function flush(pass: GPURenderPassEncoder): void {
   const batch = pass[BATCH];
-  if (batch.words.length === 0) return;
+  if (batch.len === 0) return;
   const commands = batch.take();
   call(() => WgpuRenderPassEncoder.encode(pass[HANDLE], commands));
 }
@@ -38,24 +38,22 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setPipeline(this[HANDLE], p));
       return undefined;
     }
-    batch.words.push(OP.setPipeline, p);
+    batch.push2(OP.setPipeline, p);
     batch.hold(pipeline);
     return undefined;
   }
 
   draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): undefined {
-    const args = [
-      u32(vertexCount, "vertexCount"),
-      optU32(instanceCount, "instanceCount"),
-      optU32(firstVertex, "firstVertex"),
-      optU32(firstInstance, "firstInstance"),
-    ] as const;
+    const vc = u32(vertexCount, "vertexCount");
+    const ic = optU32(instanceCount, "instanceCount");
+    const fv = optU32(firstVertex, "firstVertex");
+    const fi = optU32(firstInstance, "firstInstance");
     const batch = this[BATCH];
     if (batch.ended) {
-      call(() => WgpuRenderPassEncoder.draw(this[HANDLE], ...args));
+      call(() => WgpuRenderPassEncoder.draw(this[HANDLE], vc, ic, fv, fi));
       return undefined;
     }
-    batch.words.push(OP.draw, args[0], opt(args[1]), opt(args[2]), opt(args[3]));
+    batch.push5(OP.draw, vc, opt(ic), opt(fv), opt(fi));
     return undefined;
   }
 
@@ -66,46 +64,42 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     baseVertex?: number,
     firstInstance?: number,
   ): undefined {
-    const args = [
-      u32(indexCount, "indexCount"),
-      optU32(instanceCount, "instanceCount"),
-      optU32(firstIndex, "firstIndex"),
-      baseVertex === undefined ? undefined : i32(baseVertex, "baseVertex"),
-      optU32(firstInstance, "firstInstance"),
-    ] as const;
+    const ic = u32(indexCount, "indexCount");
+    const inst = optU32(instanceCount, "instanceCount");
+    const fi = optU32(firstIndex, "firstIndex");
+    const bv = baseVertex === undefined ? undefined : i32(baseVertex, "baseVertex");
+    const fins = optU32(firstInstance, "firstInstance");
     const batch = this[BATCH];
     if (batch.ended) {
-      call(() => WgpuRenderPassEncoder.drawIndexed(this[HANDLE], ...args));
+      call(() => WgpuRenderPassEncoder.drawIndexed(this[HANDLE], ic, inst, fi, bv, fins));
       return undefined;
     }
-    batch.words.push(OP.drawIndexed, args[0], opt(args[1]), opt(args[2]), opt(args[3]), opt(args[4]));
+    batch.push6(OP.drawIndexed, ic, opt(inst), opt(fi), opt(bv), opt(fins));
     return undefined;
   }
 
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
-    const b = handleOf(indirectBuffer, "GPUBuffer");
+    const b = handleOfKind(indirectBuffer, "GPUBuffer", "BufferEntry");
     const o = u64(indirectOffset, "indirectOffset");
     const batch = this[BATCH];
     if (batch.ended) {
       call(() => WgpuRenderPassEncoder.drawIndirect(this[HANDLE], b, o));
       return undefined;
     }
-    handleOfKind(indirectBuffer, "GPUBuffer", "BufferEntry");
-    batch.words.push(OP.drawIndirect, b, o);
+    batch.push3(OP.drawIndirect, b, o);
     batch.hold(indirectBuffer);
     return undefined;
   }
 
   drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
-    const b = handleOf(indirectBuffer, "GPUBuffer");
+    const b = handleOfKind(indirectBuffer, "GPUBuffer", "BufferEntry");
     const o = u64(indirectOffset, "indirectOffset");
     const batch = this[BATCH];
     if (batch.ended) {
       call(() => WgpuRenderPassEncoder.drawIndexedIndirect(this[HANDLE], b, o));
       return undefined;
     }
-    handleOfKind(indirectBuffer, "GPUBuffer", "BufferEntry");
-    batch.words.push(OP.drawIndexedIndirect, b, o);
+    batch.push3(OP.drawIndexedIndirect, b, o);
     batch.hold(indirectBuffer);
     return undefined;
   }
@@ -118,7 +112,8 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     dynamicOffsetsDataLength?: number,
   ): undefined {
     const i = u32(index, "index");
-    const group = groupOf(bindGroup);
+    const group =
+      bindGroup === null || bindGroup === undefined ? null : handleOfKind(bindGroup, "GPUBindGroup", "BindGroupEntry");
     const offsets = dynamicOffsets(dynamicOffsetsData, dynamicOffsetsDataStart, dynamicOffsetsDataLength, arguments.length);
     const batch = this[BATCH];
     if (batch.ended) {
@@ -126,16 +121,15 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       return undefined;
     }
     if (group !== null) {
-      handleOfKind(bindGroup, "GPUBindGroup", "BindGroupEntry");
       batch.hold(bindGroup);
     }
-    batch.words.push(OP.setBindGroup, i, opt(group));
+    batch.push3(OP.setBindGroup, i, opt(group));
     batch.offsets(offsets);
     return undefined;
   }
 
   setIndexBuffer(buffer: GPUBuffer, indexFormat: GPUIndexFormat, offset?: number, size?: number): undefined {
-    const b = handleOf(buffer, "GPUBuffer");
+    const b = handleOfKind(buffer, "GPUBuffer", "BufferEntry");
     const o = optU64(offset, "offset");
     const s = optU64(size, "size");
     const batch = this[BATCH];
@@ -144,15 +138,14 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       return undefined;
     }
     const format = indexFormatCode(indexFormat);
-    handleOfKind(buffer, "GPUBuffer", "BufferEntry");
-    batch.words.push(OP.setIndexBuffer, b, format, o ?? 0, opt(s));
+    batch.push5(OP.setIndexBuffer, b, format, o ?? 0, opt(s));
     batch.hold(buffer);
     return undefined;
   }
 
   setVertexBuffer(slot: number, buffer: GPUBuffer | null | undefined, offset?: number, size?: number): undefined {
     const sl = u32(slot, "slot");
-    const b = buffer === null || buffer === undefined ? null : handleOf(buffer, "GPUBuffer");
+    const b = buffer === null || buffer === undefined ? null : handleOfKind(buffer, "GPUBuffer", "BufferEntry");
     const o = optU64(offset, "offset");
     const s = optU64(size, "size");
     const batch = this[BATCH];
@@ -161,10 +154,9 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       return undefined;
     }
     if (b !== null) {
-      handleOfKind(buffer, "GPUBuffer", "BufferEntry");
       batch.hold(buffer);
     }
-    batch.words.push(OP.setVertexBuffer, sl, opt(b), o ?? 0, opt(s));
+    batch.push5(OP.setVertexBuffer, sl, opt(b), o ?? 0, opt(s));
     return undefined;
   }
 
@@ -177,31 +169,32 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
   }
 
   setViewport(x: number, y: number, width: number, height: number, minDepth: number, maxDepth: number): undefined {
-    const args = [
-      f32(x, "x"),
-      f32(y, "y"),
-      f32(width, "width"),
-      f32(height, "height"),
-      f32(minDepth, "minDepth"),
-      f32(maxDepth, "maxDepth"),
-    ] as const;
+    const vx = f32(x, "x");
+    const vy = f32(y, "y");
+    const vw = f32(width, "width");
+    const vh = f32(height, "height");
+    const vMin = f32(minDepth, "minDepth");
+    const vMax = f32(maxDepth, "maxDepth");
     const batch = this[BATCH];
     if (batch.ended) {
-      call(() => WgpuRenderPassEncoder.setViewport(this[HANDLE], ...args));
+      call(() => WgpuRenderPassEncoder.setViewport(this[HANDLE], vx, vy, vw, vh, vMin, vMax));
       return undefined;
     }
-    batch.words.push(OP.setViewport, ...args);
+    batch.push7(OP.setViewport, vx, vy, vw, vh, vMin, vMax);
     return undefined;
   }
 
   setScissorRect(x: number, y: number, width: number, height: number): undefined {
-    const args = [u32(x, "x"), u32(y, "y"), u32(width, "width"), u32(height, "height")] as const;
+    const sx = u32(x, "x");
+    const sy = u32(y, "y");
+    const sw = u32(width, "width");
+    const sh = u32(height, "height");
     const batch = this[BATCH];
     if (batch.ended) {
-      call(() => WgpuRenderPassEncoder.setScissorRect(this[HANDLE], ...args));
+      call(() => WgpuRenderPassEncoder.setScissorRect(this[HANDLE], sx, sy, sw, sh));
       return undefined;
     }
-    batch.words.push(OP.setScissorRect, ...args);
+    batch.push5(OP.setScissorRect, sx, sy, sw, sh);
     return undefined;
   }
 
@@ -224,7 +217,7 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setStencilReference(this[HANDLE], r));
       return undefined;
     }
-    batch.words.push(OP.setStencilReference, r);
+    batch.push2(OP.setStencilReference, r);
     return undefined;
   }
 

@@ -1,16 +1,16 @@
 import { BATCH, CommandBatch, OP, opt } from "../internal/batch";
 import { call, WgpuComputePassEncoder } from "../internal/native";
-import { HANDLE, handleOf, handleOfKind, ObjectBase } from "../internal/object";
+import { HANDLE, handleOfKind, ObjectBase } from "../internal/object";
 import type { SpecGPUComputePassEncoder } from "../types/spec";
 import type { GPUBindGroup } from "./GPUBindGroup";
 import type { GPUBuffer } from "./GPUBuffer";
-import { dynamicOffsets, groupOf, optU32, optU64, u32, u64 } from "./GPUCommandEncoder";
+import { dynamicOffsets, optU32, optU64, u32, u64 } from "./GPUCommandEncoder";
 import type { GPUComputePipeline } from "./GPUComputePipeline";
 import { bytesOf } from "./GPUQueue";
 
 function flush(pass: GPUComputePassEncoder): void {
   const batch = pass[BATCH];
-  if (batch.words.length === 0) return;
+  if (batch.len === 0) return;
   const commands = batch.take();
   call(() => WgpuComputePassEncoder.encode(pass[HANDLE], commands));
 }
@@ -26,7 +26,7 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       call(() => WgpuComputePassEncoder.setPipeline(this[HANDLE], p));
       return undefined;
     }
-    batch.words.push(OP.setPipeline, p);
+    batch.push2(OP.setPipeline, p);
     batch.hold(pipeline);
     return undefined;
   }
@@ -40,20 +40,19 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       call(() => WgpuComputePassEncoder.dispatchWorkgroups(this[HANDLE], x, y, z));
       return undefined;
     }
-    batch.words.push(OP.dispatchWorkgroups, x, opt(y), opt(z));
+    batch.push4(OP.dispatchWorkgroups, x, opt(y), opt(z));
     return undefined;
   }
 
   dispatchWorkgroupsIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
-    const b = handleOf(indirectBuffer, "GPUBuffer");
+    const b = handleOfKind(indirectBuffer, "GPUBuffer", "BufferEntry");
     const o = u64(indirectOffset, "indirectOffset");
     const batch = this[BATCH];
     if (batch.ended) {
       call(() => WgpuComputePassEncoder.dispatchWorkgroupsIndirect(this[HANDLE], b, o));
       return undefined;
     }
-    handleOfKind(indirectBuffer, "GPUBuffer", "BufferEntry");
-    batch.words.push(OP.dispatchWorkgroupsIndirect, b, o);
+    batch.push3(OP.dispatchWorkgroupsIndirect, b, o);
     batch.hold(indirectBuffer);
     return undefined;
   }
@@ -66,7 +65,8 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
     dynamicOffsetsDataLength?: number,
   ): undefined {
     const i = u32(index, "index");
-    const group = groupOf(bindGroup);
+    const group =
+      bindGroup === null || bindGroup === undefined ? null : handleOfKind(bindGroup, "GPUBindGroup", "BindGroupEntry");
     const offsets = dynamicOffsets(dynamicOffsetsData, dynamicOffsetsDataStart, dynamicOffsetsDataLength, arguments.length);
     const batch = this[BATCH];
     if (batch.ended) {
@@ -74,10 +74,9 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       return undefined;
     }
     if (group !== null) {
-      handleOfKind(bindGroup, "GPUBindGroup", "BindGroupEntry");
       batch.hold(bindGroup);
     }
-    batch.words.push(OP.setBindGroup, i, opt(group));
+    batch.push3(OP.setBindGroup, i, opt(group));
     batch.offsets(offsets);
     return undefined;
   }
