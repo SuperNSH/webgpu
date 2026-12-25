@@ -94,6 +94,7 @@ export const ComputeToy = (props: ComputeToyProps) => {
 
     const probed: CanvasRef = {
       getContextId: () => canvasRef.getContextId(),
+      getStats: () => canvasRef.getStats(),
       getNativeSurface: () => canvasRef.getNativeSurface(),
       getContext: (name) => {
         const context = canvasRef.getContext(name);
