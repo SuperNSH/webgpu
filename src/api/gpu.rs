@@ -23,8 +23,11 @@ struct RequestAdapterOptions {
     #[serde(default)]
     force_fallback_adapter: bool,
     #[serde(default)]
-    #[allow(dead_code)]
     feature_level: Option<String>,
+}
+
+fn is_known_feature_level(level: Option<&str>) -> bool {
+    matches!(level, None | Some("core") | Some("compatibility"))
 }
 
 #[module]
@@ -35,6 +38,10 @@ impl Wgpu {
     pub async fn request_adapter(options: JsonValue) -> Result<Option<u32>, String> {
         let options: RequestAdapterOptions =
             parse("GPURequestAdapterOptions", options).map_err(String::from)?;
+        if !is_known_feature_level(options.feature_level.as_deref()) {
+            return Ok(None);
+        }
+        // why: wgpu 30.0.2 has no feature_level or compatibility adapters, so "compatibility" returns the core adapter.
         let request = RequestAdapter {
             power_preference: options.power_preference.unwrap_or_default(),
             force_fallback_adapter: options.force_fallback_adapter,
@@ -89,5 +96,27 @@ impl Wgpu {
 
     pub fn alive(id: u32) -> bool {
         registry::contains(id as Id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Wgpu, is_known_feature_level};
+
+    #[test]
+    fn recognizes_spec_feature_levels() {
+        assert!(is_known_feature_level(None));
+        assert!(is_known_feature_level(Some("core")));
+        assert!(is_known_feature_level(Some("compatibility")));
+        assert!(!is_known_feature_level(Some("foobar")));
+        assert!(!is_known_feature_level(Some("")));
+        assert!(!is_known_feature_level(Some("CORE")));
+    }
+
+    #[test]
+    fn unknown_feature_level_returns_none() {
+        let options = serde_json::json!({ "featureLevel": "foobar" });
+        let result = pollster::block_on(Wgpu::request_adapter(options));
+        assert_eq!(result, Ok(None));
     }
 }
