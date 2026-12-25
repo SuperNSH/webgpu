@@ -1638,12 +1638,18 @@ mod tests {
                 .as_f64()
                 .is_some_and(|t| t >= 2.5)
         );
-        assert_eq!(after_first["frames"]["totalPresentationTime"], 2.5);
+        let total = after_first["frames"]["totalPresentationTime"]
+            .as_f64()
+            .expect("presentation time");
+        assert!((total - 2.5).abs() < 1e-9);
 
         shown_frame(id, &offscreen, Some((start + 3.0, start + 5.0)));
         let after_second = WgpuCanvasContext::get_canvas_stats(id);
         assert_eq!(after_second["frames"]["presented"], 1);
-        assert_eq!(after_second["frames"]["totalPresentationTime"], 2.5);
+        let total = after_second["frames"]["totalPresentationTime"]
+            .as_f64()
+            .expect("presentation time");
+        assert!((total - 2.5).abs() < 1e-9);
         contexts().remove(&id);
     }
 
