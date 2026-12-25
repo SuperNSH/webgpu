@@ -22,11 +22,12 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | Export | Status | Notes / reason |
 |---|---|---|
 | `navigator.gpu` (`GPU`): `requestAdapter`, `getPreferredCanvasFormat`, `wgslLanguageFeatures` | done | installed on import by `installWebGPU()`; on the web the browser's own stays (below) |
-| `requestAdapter({ featureLevel })` | partial | accepted, ignored: wgpu has one level |
+| `requestAdapter({ featureLevel })` | partial | unknown values resolve to `null`; `"compatibility"` returns the core adapter because wgpu 30.0.2 has no compatibility-level adapters |
 | `requestAdapter({ powerPreference, forceFallbackAdapter })` | done | |
 | `GPUAdapter`: `info`, `features`, `limits`, `requestDevice` | done | a second `requestDevice` rejects (consumed adapter) |
 | `GPUAdapterInfo`: `vendor`, `device`, `description`, `subgroupMinSize`, `subgroupMaxSize`, `isFallbackAdapter`, `toJSON` | done | `vendor` from the PCI id (`"apple"` for Apple's Metal adapters); `isFallbackAdapter`: `forceFallbackAdapter` asked, or wgpu device type `Cpu` |
 | `GPUAdapterInfo.architecture` | partial | always `""`: wgpu reports no GPU family |
+| `GPUAdapterInfo.backend`, `type`, `vkDriverVersion`, `memoryHeaps` | partial | `backend` and `type` map wgpu's backend and device type; `vkDriverVersion` and `memoryHeaps` are populated on Vulkan only (Metal, DX12 and GL return `null` and `[]`) |
 | `GPUDeviceDescriptor.dawnToggles`, `implicitDeviceSynchronization` | partial | accepted, ignored: Dawn-only (a wgpu device is `Send + Sync`) |
 | `GPUDevice`: `features`, `limits`, `adapterInfo`, `queue`, `label`, `destroy`, `lost` | done | `lost` settles on `destroy()` at once, else from wgpu's lost callback. `destroy()` then releases the device's id and its TSX listeners; its objects still find the destroyed device (no exceptions, as the spec's lost device), and the handle goes when the `GPUDevice` is collected. A device the app drops undestroyed is collected (weak listeners) and released by a `FinalizationRegistry` (`examples/tsx-app/webgpu.test.tsx`) |
 | `GPUDevice.pushErrorScope` / `popErrorScope` | done | per device, kept by nsh-webgpu (wgpu's scopes are per thread) |
@@ -84,16 +85,18 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 |---|---|---|
 | `<Canvas>` (`CanvasProps`: view props, `ref`, `colorSpace`, `toneMapping`, `children`) | done | outer `View` + native `webgpu.canvas` (`flex: 1`); on the web a `<canvas>` in the view with the browser's WebGPU, as the reference's web entry. `children` are accepted and not rendered, as the reference's native view replaces them. The ref is set once the canvas is mounted (its view's first layout, so `getContext()` sizes to a real layout) and set to `null` on unmount; `getContext()` on an unmounted canvas throws `[WebGPU] Cannot get context before mount` (`examples/tsx-app/canvas-lifecycle.test.tsx`). Change warnings are development-only (`appInfo().development`) and include the reference's Android ones |
 | `CanvasProps.android` (`backingView`, `opaque`, `zOrderOnTop`, `zOrderMediaOverlay`) | partial | resolved as the reference's `androidNativeProps`; seen on an emulator only |
+| Android 120 Hz frame-rate voting | partial (not verified) | API 31+ `SurfaceControl` patch for `TextureView` and API 30+ `Surface.setFrameRate` for `SurfaceView` (physical 120 Hz device verification pending); `#657` `TextureView` reattach frame preservation is blocked by lack of Java subclassing |
 | `AndroidBackingView`, `AndroidCanvasProps` and its two members | done | |
 | `CanvasProps.transparent` | partial | react-native-wgpu's former prop, kept: a `TextureView` on Android, no effect elsewhere |
 | `CanvasRef.getContextId`, `getNativeSurface`, `getContext("webgpu")` | done | `getNativeSurface().surface`: the `CAMetalLayer`/`ANativeWindow` pointer, `0n` on Linux (no native surface), the context id on the web; its size is the layout's until the view reports one. A retired canvas's native state is never made again (`WgpuCanvasContext.make` refuses a destroyed id) |
+| `CanvasRef.getStats` | partial | returns `{ timestamp, frames, surface }`; on native `presentFailures` is always `0` because `wgpu::Queue::present` returns `()`, and on the web `frames` is `null` |
 | `GPUCanvasContext.configure`, `unconfigure`, `getCurrentTexture`, `present`, `canvas` | done | Fifo always, as the reference; with no surface the frame renders offscreen and shows when one attaches |
 | `GPUCanvasContext.getConfiguration` | done | missing in the reference; here per spec |
 | `alphaMode: "premultiplied"` on Apple | partial | wgpu's Metal surfaces offer `PostMultiplied`, a non-opaque `CAMetalLayer` that Core Animation composites premultiplied |
 | `alphaMode` a surface cannot do (Android's GL surfaces offer `Opaque` only) | partial | the surface's own mode instead (opaque when offered), as the reference honours `alphaMode` on Apple only (phase 3; before, `configure` failed and nothing showed on Android) |
 | `configure` with a usage, view formats or a format the surface lacks (Android GL: render attachment only, so no `COPY_SRC`) | done | the canvas renders offscreen and is drawn onto the surface at `present()` |
 | `configure({ format: "rgb10a2unorm" })` on Android | done | not the spec's; what `getPreferredHighBitDepthCanvasFormat()` names there, as the reference |
-| `colorSpace: "display-p3"`, `toneMapping: "extended"` | partial | tagged on the Apple layer at mount; `rgba16float` with `"standard"` is not clipped (wgpu sets EDR from the format); Android ignores them, as the reference |
+| `colorSpace: "display-p3"`, `toneMapping: "extended"` | partial | tagged on the Apple layer at mount; `toneMapMode`, `preferredDynamicRange` and `contentsHeadroom` are set dynamically via `dlsym` + `respondsToSelector:` (XDR clipping not yet verified on physical hardware); Android ignores them, as the reference |
 | `getCurrentTexture().destroy()` within a frame | partial (not verified) | wgpu reports destroying a surface texture as an error |
 | `RNWebGPU.MakeWebGPUCanvasContextFromNativeWindow` | unsupported (not exported) | NSH has no `RNWebGPU` global; would be `create_surface_unsafe` on a caller's layer/window |
 | `GPUOffscreenCanvas` (`width`, `height`, `getContext`, `getImageData`) | partial | as the reference (one texture, `format` ignored, `getConfiguration` throws, `present` no-op), except that `getImageData` reads any width (rows padded to 256), where the reference's needs a multiple of 64 |
@@ -120,6 +123,7 @@ Linux (Vulkan on lavapipe) (the platform table in `docs/architecture.md`).
 | `createTestVideoPlayer`, `createNativeBuffer`, `createNativeBufferFromPointer` | unsupported | need platform decoders and buffers wgpu cannot import (no shared texture memory) |
 | `NativeBufferView` (and its prop/ref types) | partial | on the web, a `<canvas>` that `present()` copies a canvas image source into, as the reference's (tested with a stand-in page, not in a browser). Elsewhere unsupported, throws when rendered: no NSH view shows a platform buffer, and none can be made |
 | `purgeGpuResources` | partial | frees what finished work held, on every device; no-op on the web. wgpu has no call that trims its allocators or caches, as Dawn's does. No memory-pressure hook: the poll pump (`src/pump.rs`) frees the same after each submit |
+| `getGpuMemory(device)` | partial | `allocated`/`used` come from wgpu's `generate_allocator_report()`, which returns `None` -> `0` on Metal and GL; `textures`/`buffers`/`msaaTextures`/`depthStencilTextures` track app-created resources |
 | `device.importSharedTextureMemory`, `importSharedFence`, `GPUSharedTextureMemory`, `GPUSharedFence` | unsupported | wgpu has no shared texture memory or fences (the types are kept) |
 | `importDevice`, `adoptTexture` | unsupported | wrap Dawn `WGPUDevice*` / `WGPUTexture*`; wgpu objects are not Dawn's |
 | `types.ts` (`NativeCanvas`, `RNCanvasContext`, `CanvasRef`, `NativeBuffer`, video, shared memory, fence, draw-element and Dawn toggle types) | done | same names and members as the reference |

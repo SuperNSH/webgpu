@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `CanvasRef.getStats()` reporting frame timing and surface metadata (`presentFailures` is always `0` because `wgpu::Queue::present` returns `()`; `frames` is `null` on the web).
+- `GPUAdapterInfo.backend`, `type`, `vkDriverVersion`, and `memoryHeaps` (`vkDriverVersion` and `memoryHeaps` are populated on Vulkan only).
+- `getGpuMemory(device)` tracking app-created textures, buffers, MSAA textures, and depth/stencil textures alongside `wgpu`'s allocator report (`allocated`/`used` are `0` on Metal and GL).
+- `#[ignore]` Rust benchmark test in `tests/perf_hot_paths.rs` covering render-pass batch decode/replay, render-pass begin/end cycles, `WgpuImageBitmap::from_pixels` cropping, and `offscreen::current_texture` cache hits.
+
+### Changed
+
+- `requestAdapter({ featureLevel })` now resolves unknown values to `null` and maps `"compatibility"` to the core adapter (wgpu 30.0.2 has no compatibility-level adapters).
+- `tsx/internal/batch.ts` reuses a backing `Float64Array` buffer when encoding pass command batches.
+- `offscreen::current_texture` avoids cloning the target entry on cache hits and `offscreen::present` avoids cloning the full target state.
+- `WgpuQueue::copy_external_image_to_texture` copies full unflipped RGBA8 bitmaps directly via `write_texture` when no alpha or color-space conversion is required.
+- `WgpuImageBitmap` crops row slices directly instead of pixel by pixel.
+
+### Fixed
+
+- Apple `CAMetalLayer` now sets `toneMapMode`, `preferredDynamicRange`, and `contentsHeadroom` dynamically via `dlsym` and `respondsToSelector:` so `"standard"` tone mapping requests SDR headroom without failing on older OS versions (XDR clipping not yet verified on physical hardware).
+- Android canvases vote for the display's maximum refresh rate while animating via an API 31+ `SurfaceControl` patch (`TextureView`) or API 30+ `Surface.setFrameRate` (`SurfaceView`) (physical 120 Hz device verification pending).
+
 ## [0.4.0] - 2026-12-24
 
 - Require NSH 0.11.0.
