@@ -1,3 +1,4 @@
+import "nsh-webgpu";
 import { describe, expect, test } from "nsh/test";
 import type { CanvasStats } from "nsh-webgpu";
 import { WgpuCanvasContext } from "nsh-webgpu/native";

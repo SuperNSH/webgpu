@@ -1,3 +1,4 @@
+import "nsh-webgpu";
 import { describe, expect, test } from "nsh/test";
 
 describe("GPUAdapterInfo", () => {
