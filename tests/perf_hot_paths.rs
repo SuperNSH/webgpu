@@ -4,20 +4,11 @@ use std::time::{Duration, Instant};
 
 use nsh_webgpu::{
     api::{
-        adapter::WgpuAdapter,
-        bind_group::WgpuBindGroup,
-        bind_group_layout::WgpuBindGroupLayout,
-        canvas_context::WgpuCanvasContext,
-        command_encoder::WgpuCommandEncoder,
-        device::WgpuDevice,
-        gpu::Wgpu,
-        image_bitmap::WgpuImageBitmap,
-        pipeline_layout::WgpuPipelineLayout,
-        render_pass_encoder::WgpuRenderPassEncoder,
-        render_pipeline::WgpuRenderPipeline,
-        shader_module::WgpuShaderModule,
-        texture::WgpuTexture,
-        texture_view::WgpuTextureView,
+        adapter::WgpuAdapter, bind_group::WgpuBindGroup, bind_group_layout::WgpuBindGroupLayout,
+        canvas_context::WgpuCanvasContext, command_encoder::WgpuCommandEncoder, device::WgpuDevice,
+        gpu::Wgpu, image_bitmap::WgpuImageBitmap, pipeline_layout::WgpuPipelineLayout,
+        render_pass_encoder::WgpuRenderPassEncoder, render_pipeline::WgpuRenderPipeline,
+        shader_module::WgpuShaderModule, texture::WgpuTexture, texture_view::WgpuTextureView,
     },
     bytes::Bytes,
     surface::offscreen,
@@ -144,8 +135,9 @@ fn bench_render_pass_batch(device: u32, view: u32, pipeline: u32, bind_group: u3
     Wgpu::release(encoder).expect("release encoder");
 
     let total = BATCH_COUNT * COMMANDS_PER_BATCH;
-    let label =
-        format!("render_pass_batch_decode_replay ({total} cmds = {BATCH_COUNT}x{COMMANDS_PER_BATCH})");
+    let label = format!(
+        "render_pass_batch_decode_replay ({total} cmds = {BATCH_COUNT}x{COMMANDS_PER_BATCH})"
+    );
     report(&label, &mut samples);
 }
 
@@ -163,8 +155,8 @@ fn bench_begin_end_render_pass(device: u32, view: u32) {
 
     for _ in 0..PASS_WARMUP {
         let desc = pass_desc.clone();
-        let pass = WgpuCommandEncoder::begin_render_pass(encoder, desc)
-            .expect("begin warmup render pass");
+        let pass =
+            WgpuCommandEncoder::begin_render_pass(encoder, desc).expect("begin warmup render pass");
         WgpuRenderPassEncoder::end(pass).expect("end warmup render pass");
         Wgpu::release(pass).expect("release warmup pass");
     }
@@ -288,9 +280,11 @@ fn hot_path_benchmarks() {
         WgpuShaderModule::create(device, json!({ "code": SHADER })).expect("create shader");
     let bind_group_layout = WgpuBindGroupLayout::create(device, json!({ "entries": [] }))
         .expect("create bind group layout");
-    let bind_group =
-        WgpuBindGroup::create(device, json!({ "layout": bind_group_layout, "entries": [] }))
-            .expect("create bind group");
+    let bind_group = WgpuBindGroup::create(
+        device,
+        json!({ "layout": bind_group_layout, "entries": [] }),
+    )
+    .expect("create bind group");
     let pipeline_layout =
         WgpuPipelineLayout::create(device, json!({ "bindGroupLayouts": [bind_group_layout] }))
             .expect("create pipeline layout");

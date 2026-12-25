@@ -634,25 +634,129 @@ mod tests {
         let origin_y = wgpu::Origin3d { x: 0, y: 1, z: 0 };
         let p3 = Some("display-p3");
 
-        assert!(can_copy_directly(false, zero, (4, 2), &straight, rgba, false, None));
-        assert!(can_copy_directly(false, zero, (4, 2), &straight, rgba, false, Some("srgb")));
-        assert!(can_copy_directly(false, zero, (4, 2), &straight, rgba_srgb, false, None));
-        assert!(can_copy_directly(false, zero, (4, 2), &premul, rgba, true, None));
-        assert!(!can_copy_directly(true, zero, (4, 2), &straight, rgba, false, None));
-        assert!(!can_copy_directly(false, origin_x, (4, 2), &straight, rgba, false, None));
-        assert!(!can_copy_directly(false, origin_y, (4, 2), &straight, rgba, false, None));
-        assert!(!can_copy_directly(false, zero, (2, 2), &straight, rgba, false, None));
-        assert!(!can_copy_directly(false, zero, (4, 1), &straight, rgba, false, None));
-        assert!(!can_copy_directly(false, zero, (4, 2), &straight, rgba, false, p3));
-        assert!(!can_copy_directly(false, zero, (4, 2), &straight, rgba, true, None));
-        assert!(!can_copy_directly(false, zero, (4, 2), &premul, rgba, false, None));
+        assert!(can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &straight,
+            rgba,
+            false,
+            None
+        ));
+        assert!(can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &straight,
+            rgba,
+            false,
+            Some("srgb")
+        ));
+        assert!(can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &straight,
+            rgba_srgb,
+            false,
+            None
+        ));
+        assert!(can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &premul,
+            rgba,
+            true,
+            None
+        ));
+        assert!(!can_copy_directly(
+            true,
+            zero,
+            (4, 2),
+            &straight,
+            rgba,
+            false,
+            None
+        ));
+        assert!(!can_copy_directly(
+            false,
+            origin_x,
+            (4, 2),
+            &straight,
+            rgba,
+            false,
+            None
+        ));
+        assert!(!can_copy_directly(
+            false,
+            origin_y,
+            (4, 2),
+            &straight,
+            rgba,
+            false,
+            None
+        ));
+        assert!(!can_copy_directly(
+            false,
+            zero,
+            (2, 2),
+            &straight,
+            rgba,
+            false,
+            None
+        ));
+        assert!(!can_copy_directly(
+            false,
+            zero,
+            (4, 1),
+            &straight,
+            rgba,
+            false,
+            None
+        ));
+        assert!(!can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &straight,
+            rgba,
+            false,
+            p3
+        ));
+        assert!(!can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &straight,
+            rgba,
+            true,
+            None
+        ));
+        assert!(!can_copy_directly(
+            false,
+            zero,
+            (4, 2),
+            &premul,
+            rgba,
+            false,
+            None
+        ));
         for format in [
             wgpu::TextureFormat::Bgra8Unorm,
             wgpu::TextureFormat::Bgra8UnormSrgb,
             wgpu::TextureFormat::Rgba16Float,
             wgpu::TextureFormat::R8Unorm,
         ] {
-            assert!(!can_copy_directly(false, zero, (4, 2), &straight, format, false, None));
+            assert!(!can_copy_directly(
+                false,
+                zero,
+                (4, 2),
+                &straight,
+                format,
+                false,
+                None
+            ));
         }
     }
 }

@@ -67,6 +67,7 @@ pub(crate) fn configured_with(
         .filter(|before| before != device)
 }
 
+#[cfg(any(test, all(feature = "surfaces", target_os = "android")))]
 pub(crate) fn set_on_presented(context_id: u32, cb: Option<Arc<dyn Fn() + Send + Sync>>) {
     if let Some(view) = views().get_mut(&context_id) {
         view.on_presented = cb;
@@ -74,7 +75,9 @@ pub(crate) fn set_on_presented(context_id: u32, cb: Option<Arc<dyn Fn() + Send +
 }
 
 pub(crate) fn notify_presented(context_id: u32) {
-    let cb = views().get(&context_id).and_then(|v| v.on_presented.clone());
+    let cb = views()
+        .get(&context_id)
+        .and_then(|v| v.on_presented.clone());
     if let Some(cb) = cb {
         cb();
     }

@@ -654,7 +654,10 @@ mod tests {
         let after = read(device);
         assert_eq!(after["textures"], before["textures"]);
         assert_eq!(after["msaaTextures"], before["msaaTextures"]);
-        assert_eq!(after["depthStencilTextures"], before["depthStencilTextures"]);
+        assert_eq!(
+            after["depthStencilTextures"],
+            before["depthStencilTextures"]
+        );
         assert_eq!(after["buffers"], before["buffers"]);
 
         WgpuDevice::destroy(device).unwrap();

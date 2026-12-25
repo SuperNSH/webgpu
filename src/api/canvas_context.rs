@@ -1542,8 +1542,8 @@ mod tests {
 
     #[test]
     fn get_canvas_stats_does_not_allocate_a_context() {
-        use serde_json::json;
         use super::{context_count, contexts};
+        use serde_json::json;
 
         let id = WgpuCanvasContext::allocate_context_id();
         let before = context_count();
@@ -1649,8 +1649,8 @@ mod tests {
 
     #[test]
     fn canvas_stats_tracks_offscreen_transitions_and_retired_holders() {
-        use serde_json::json;
         use super::contexts;
+        use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let (device, queue) =

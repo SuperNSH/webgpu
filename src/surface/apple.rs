@@ -165,7 +165,12 @@ mod tests {
 
         for (extended, tone_sym, range_sym, expected_headroom) in [
             (true, c"CAToneMapModeNever", c"CADynamicRangeHigh", 16.0),
-            (false, c"CAToneMapModeIfSupported", c"CADynamicRangeStandard", 1.0),
+            (
+                false,
+                c"CAToneMapModeIfSupported",
+                c"CADynamicRangeStandard",
+                1.0,
+            ),
         ] {
             tag_colorspace(&layer, false, extended);
             assert_eq!(layer.wantsExtendedDynamicRangeContent(), extended);
@@ -189,7 +194,10 @@ mod tests {
                 let actual = actual.expect("preferredDynamicRange");
                 // SAFETY: NSString implements isEqual: for AnyObject.
                 let equal: bool = unsafe { msg_send![&*actual, isEqual: expected] };
-                assert!(equal, "preferredDynamicRange mismatch for extended={extended}");
+                assert!(
+                    equal,
+                    "preferredDynamicRange mismatch for extended={extended}"
+                );
             }
 
             if layer.respondsToSelector(sel!(setContentsHeadroom:)) {

@@ -403,7 +403,8 @@ fn has_preference(env: &mut JNIEnv<'_>, root: &JObject<'_>) -> nsh::jni::errors:
             &[],
         )?
         .l()?;
-    if params.is_null() || !env.is_instance_of(&params, "android/view/WindowManager$LayoutParams")?
+    if params.is_null()
+        || !env.is_instance_of(&params, "android/view/WindowManager$LayoutParams")?
     {
         return Ok(false);
     }
@@ -416,10 +417,17 @@ fn find_root<'local>(
     env: &mut JNIEnv<'local>,
     view: &JObject<'_>,
 ) -> nsh::jni::errors::Result<Option<JObject<'local>>> {
-    if !env.call_method(view, "isAttachedToWindow", "()Z", &[])?.z()? {
+    if !env
+        .call_method(view, "isAttachedToWindow", "()Z", &[])?
+        .z()?
+    {
         return Ok(None);
     }
-    if env.call_method(view, "getWindowVisibility", "()I", &[])?.i()? != VIEW_VISIBLE {
+    if env
+        .call_method(view, "getWindowVisibility", "()I", &[])?
+        .i()?
+        != VIEW_VISIBLE
+    {
         return Ok(None);
     }
     let root = env

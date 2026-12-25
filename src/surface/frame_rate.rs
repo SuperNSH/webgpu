@@ -76,7 +76,10 @@ mod tests {
         assert!(timing.record_present(start + Duration::from_millis(16)));
         assert!(!timing.record_present(start + Duration::from_millis(32)));
         assert_eq!(timing.last_present, Some(start + Duration::from_millis(32)));
-        assert_eq!(timing.last_animating, Some(start + Duration::from_millis(32)));
+        assert_eq!(
+            timing.last_animating,
+            Some(start + Duration::from_millis(32))
+        );
         assert!(timing.update_pending);
     }
 
