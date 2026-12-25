@@ -19,8 +19,30 @@ export type RNCanvasContext = GPUCanvasContext & {
   present: () => void;
 };
 
+export interface CanvasStats {
+  readonly timestamp: number;
+  readonly frames: {
+    readonly timeToFirstFrame: number | null;
+    readonly presented: number;
+    readonly acquired: number;
+    readonly offscreenAcquisitions: number;
+    readonly acquireFailures: number;
+    readonly presentFailures: number;
+    readonly totalAcquisitionTime: number;
+    readonly totalPresentationTime: number;
+  } | null;
+  readonly surface: {
+    readonly pixelWidth: number;
+    readonly pixelHeight: number;
+    readonly format: GPUTextureFormat;
+    readonly bytesPerBuffer: number;
+    readonly attached: boolean;
+  } | null;
+}
+
 export interface CanvasRef {
   getContextId: () => number;
+  getStats(): CanvasStats;
   getContext(contextName: "webgpu"): RNCanvasContext | null;
   getNativeSurface: () => NativeCanvas;
 }
@@ -154,6 +176,17 @@ export interface GPUSharedTextureMemory {
 
 export interface CreateNativeBufferFromPointerOptions {
   colorSpace?: NativeBufferColorSpace;
+}
+
+export type { GPUMemoryHeapInfo } from "./api/GPUAdapterInfo";
+
+export interface GpuMemory {
+  readonly textures: number;
+  readonly buffers: number;
+  readonly msaaTextures: number;
+  readonly depthStencilTextures: number;
+  readonly allocated: number;
+  readonly used: number;
 }
 
 export interface CreateNativeBufferOptions {

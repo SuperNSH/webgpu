@@ -14,10 +14,10 @@ import {
 import { forgetContext, makeCanvasContext, nativeSurface, setMountedColorSpace, showWaiting } from "./api/GPUCanvasContext";
 import { SURFACE_VERSION } from "./internal/canvasState";
 import { call, WgpuCanvasContext } from "./internal/native";
-import { allocateContextIdWeb, getNativeSurfaceWeb, isWeb, makeWebGPUCanvasContextWeb, hasPage, WebCanvasView } from "./surface/web";
-import type { CanvasRef, NativeCanvas, RNCanvasContext } from "./types";
+import { allocateContextIdWeb, getCanvasStatsWeb, getNativeSurfaceWeb, isWeb, makeWebGPUCanvasContextWeb, hasPage, WebCanvasView } from "./surface/web";
+import type { CanvasRef, CanvasStats, NativeCanvas, RNCanvasContext } from "./types";
 
-export type { CanvasRef, NativeCanvas, RNCanvasContext } from "./types";
+export type { CanvasRef, CanvasStats, NativeCanvas, RNCanvasContext } from "./types";
 
 export const CANVAS_COMPONENT = "webgpu.canvas";
 
@@ -203,6 +203,7 @@ export function Canvas(props: CanvasProps): JSX.Element {
 
   const canvasRef: CanvasRef = {
     getContextId: () => contextId,
+    getStats: (): CanvasStats => call(() => WgpuCanvasContext.getCanvasStats(contextId)) as CanvasStats,
     getNativeSurface: (): NativeCanvas => {
       const view = nativeSurface(contextId);
       const { width, height } = view.width > 0 || view.height > 0 ? view : layout;
@@ -282,6 +283,7 @@ function WebCanvas(props: CanvasProps): JSX.Element {
   const version = signal(0);
   const canvasRef: CanvasRef = {
     getContextId: () => contextId,
+    getStats: (): CanvasStats => getCanvasStatsWeb(contextId),
     getNativeSurface: () => getNativeSurfaceWeb(contextId) as unknown as NativeCanvas,
     getContext(contextName: "webgpu"): RNCanvasContext | null {
       if (contextName !== "webgpu") {

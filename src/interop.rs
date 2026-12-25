@@ -159,6 +159,7 @@ fn register(entry: &DeviceEntry, texture: wgpu::Texture) -> Id {
         texture,
         device: entry.id,
         frame_of: None,
+        tracked: None,
     })
 }
 

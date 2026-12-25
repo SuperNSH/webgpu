@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 
 use crate::{
-    api::device::DeviceEntry,
+    api::device::{DeviceEntry, TrackedBytes, TrackedKind, estimate_texture_bytes},
     convert::{Extent3d, parse},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
@@ -42,6 +44,7 @@ pub struct TextureEntry {
     pub texture: wgpu::Texture,
     pub device: Id,
     pub frame_of: Option<u32>,
+    pub(crate) tracked: Option<Arc<TrackedBytes>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,10 +85,19 @@ impl TextureEntry {
 impl WgpuTexture {
     pub(crate) fn create_internal(entry: &DeviceEntry, desc: &wgpu::TextureDescriptor<'_>) -> Id {
         let texture = entry.device.create_texture(desc);
+        let tracked = TrackedBytes::new(
+            Arc::clone(&entry.memory),
+            TrackedKind::Texture {
+                msaa: desc.sample_count > 1,
+                depth_stencil: desc.format.is_depth_stencil_format(),
+            },
+            estimate_texture_bytes(desc),
+        );
         registry::insert(TextureEntry {
             texture,
             device: entry.id,
             frame_of: None,
+            tracked,
         })
     }
 }
@@ -122,7 +134,13 @@ impl WgpuTexture {
 
     pub fn destroy(texture: u32) -> Result<(), String> {
         guard(|| {
-            registry::with(texture, |t: &TextureEntry| t.texture.clone())?.destroy();
+            let (handle, tracked) = registry::with(texture, |t: &TextureEntry| {
+                (t.texture.clone(), t.tracked.clone())
+            })?;
+            handle.destroy();
+            if let Some(tracked) = tracked {
+                tracked.release();
+            }
             Ok(())
         })
     }

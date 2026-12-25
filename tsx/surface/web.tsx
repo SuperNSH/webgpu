@@ -1,4 +1,5 @@
 import { platform, View, type JSX } from "nsh";
+import type { CanvasStats } from "../types";
 
 export interface WebNativeCanvas {
   surface: bigint;
@@ -28,6 +29,8 @@ export interface DomStyle {
 }
 export interface DomElement {
   readonly parentElement?: DomElement | null;
+  readonly width?: number;
+  readonly height?: number;
   readonly clientWidth: number;
   readonly clientHeight: number;
   readonly style: DomStyle;
@@ -167,6 +170,35 @@ export function getNativeSurfaceWeb(contextId: number): WebNativeCanvas {
   };
 }
 
+// why: getStats() must never claim an unconfigured canvas via getContext("webgpu") or resize it.
+const configuredContexts = new WeakMap<DomElement, object>();
+
+interface ConfiguredContext {
+  getConfiguration?: () => { format: GPUTextureFormat } | null;
+}
+
+export function getCanvasStatsWeb(contextId: number): CanvasStats {
+  const canvas = page().document?.getElementById(contextIdToId(contextId)) ?? null;
+  const config = canvas ? (configuredContexts.get(canvas) as ConfiguredContext | undefined)?.getConfiguration?.() : null;
+  const timestamp = performance.now();
+  if (!canvas || !config) {
+    return { timestamp, frames: null, surface: null };
+  }
+  const width = canvas.width ?? 0;
+  const height = canvas.height ?? 0;
+  return {
+    timestamp,
+    frames: null,
+    surface: {
+      pixelWidth: width,
+      pixelHeight: height,
+      format: config.format,
+      bytesPerBuffer: width * height * (config.format === "rgba16float" ? 8 : 4),
+      attached: true,
+    },
+  };
+}
+
 export function makeWebGPUCanvasContextWeb(
   contextId: number,
   width: number,
@@ -183,5 +215,6 @@ export function makeWebGPUCanvasContextWeb(
   }
   const context = canvas.getContext("webgpu");
   if (!context) return null;
+  configuredContexts.set(canvas, context);
   return Object.assign(context, { present: () => {} }) as unknown as WebCanvasContext;
 }

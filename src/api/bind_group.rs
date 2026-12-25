@@ -277,6 +277,7 @@ mod tests {
             }),
             device: device_id,
             frame_of: None,
+            tracked: None,
         });
         assert!(matches!(Bound::object(sampler), Ok(Bound::Sampler(_))));
         let before = registry::locks_taken();

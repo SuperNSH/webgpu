@@ -283,6 +283,7 @@ mod tests {
             texture,
             device: id,
             frame_of: None,
+            tracked: None,
         });
         let mut desc = desc;
         desc["source"] = json!(source);

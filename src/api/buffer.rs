@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 
 use crate::{
-    api::device::DeviceEntry,
+    api::device::{DeviceEntry, TrackedBytes, TrackedKind},
     bytes::Bytes,
     convert::parse,
     error::{GpuErrorKind, NativeError, guard},
@@ -37,6 +37,7 @@ pub struct BufferInner {
     copy: Option<Mutex<Option<wgpu::Buffer>>>,
     written: Option<Mutex<Vec<u8>>>,
     destroyed: AtomicBool,
+    tracked: Option<Arc<TrackedBytes>>,
 }
 
 #[derive(Clone)]
@@ -222,6 +223,7 @@ fn create_buffer(entry: &DeviceEntry, desc: BufferDescriptor) -> Result<u32, Nat
     } else {
         MapState::Unmapped
     };
+    let tracked = TrackedBytes::new(Arc::clone(&entry.memory), TrackedKind::Buffer, desc.size);
     Ok(registry::insert(BufferEntry(Arc::new(BufferInner {
         buffer,
         device,
@@ -231,6 +233,7 @@ fn create_buffer(entry: &DeviceEntry, desc: BufferDescriptor) -> Result<u32, Nat
             .contains(wgpu::BufferUsages::MAP_WRITE)
             .then(Mutex::default),
         destroyed: AtomicBool::new(false),
+        tracked,
     }))))
 }
 
@@ -442,6 +445,9 @@ impl WgpuBuffer {
             let entry = registry::get::<BufferEntry>(buffer)?;
             entry.destroyed.store(true, Ordering::Relaxed);
             entry.buffer.destroy();
+            if let Some(tracked) = &entry.tracked {
+                tracked.release();
+            }
             Ok(())
         })
     }
@@ -474,6 +480,7 @@ mod tests {
             copy: Some(Mutex::default()),
             written: None,
             destroyed: AtomicBool::new(false),
+            tracked: None,
         })));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()

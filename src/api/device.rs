@@ -1,7 +1,10 @@
 use std::{
     cell::RefCell,
     ops::Deref,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use nsh_core::{JsonValue, prelude::*};
@@ -18,6 +21,163 @@ use crate::{
 
 pub(crate) type LostInfo = (String, String);
 
+#[derive(Default)]
+pub(crate) struct DeviceMemory {
+    alive: bool,
+    textures: u64,
+    buffers: u64,
+    msaa_textures: u64,
+    depth_stencil_textures: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TrackedKind {
+    Buffer,
+    Texture { msaa: bool, depth_stencil: bool },
+}
+
+impl DeviceMemory {
+    fn new() -> Self {
+        Self {
+            alive: true,
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, kind: TrackedKind, bytes: u64) {
+        match kind {
+            TrackedKind::Buffer => self.buffers = self.buffers.saturating_add(bytes),
+            TrackedKind::Texture {
+                msaa,
+                depth_stencil,
+            } => {
+                self.textures = self.textures.saturating_add(bytes);
+                if msaa {
+                    self.msaa_textures = self.msaa_textures.saturating_add(bytes);
+                }
+                if depth_stencil {
+                    self.depth_stencil_textures = self.depth_stencil_textures.saturating_add(bytes);
+                }
+            }
+        }
+    }
+
+    fn sub(&mut self, kind: TrackedKind, bytes: u64) {
+        match kind {
+            TrackedKind::Buffer => self.buffers = self.buffers.saturating_sub(bytes),
+            TrackedKind::Texture {
+                msaa,
+                depth_stencil,
+            } => {
+                self.textures = self.textures.saturating_sub(bytes);
+                if msaa {
+                    self.msaa_textures = self.msaa_textures.saturating_sub(bytes);
+                }
+                if depth_stencil {
+                    self.depth_stencil_textures = self.depth_stencil_textures.saturating_sub(bytes);
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.alive = false;
+        self.textures = 0;
+        self.buffers = 0;
+        self.msaa_textures = 0;
+        self.depth_stencil_textures = 0;
+    }
+}
+
+pub(crate) struct TrackedBytes {
+    memory: Arc<Mutex<DeviceMemory>>,
+    kind: TrackedKind,
+    bytes: u64,
+    released: AtomicBool,
+}
+
+impl TrackedBytes {
+    pub(crate) fn new(
+        memory: Arc<Mutex<DeviceMemory>>,
+        kind: TrackedKind,
+        bytes: u64,
+    ) -> Option<Arc<Self>> {
+        let mut state = memory.lock();
+        if !state.alive {
+            return None;
+        }
+        state.add(kind, bytes);
+        drop(state);
+        Some(Arc::new(Self {
+            memory,
+            kind,
+            bytes,
+            released: AtomicBool::new(false),
+        }))
+    }
+
+    pub(crate) fn release(&self) {
+        if self.released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut state = self.memory.lock();
+        if state.alive {
+            state.sub(self.kind, self.bytes);
+        }
+    }
+}
+
+impl Drop for TrackedBytes {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+pub(crate) fn estimate_texture_bytes(desc: &wgpu::TextureDescriptor<'_>) -> u64 {
+    if desc.size.width == 0
+        || desc.size.height == 0
+        || desc.size.depth_or_array_layers == 0
+        || desc.mip_level_count == 0
+    {
+        return 0;
+    }
+    let (bw, bh) = desc.format.block_dimensions();
+    let bw = u64::from(bw.max(1));
+    let bh = u64::from(bh.max(1));
+    let bpp = u64::from(
+        desc.format
+            .block_copy_size(None)
+            .unwrap_or(match desc.format {
+                wgpu::TextureFormat::Stencil8 => 1,
+                wgpu::TextureFormat::Depth16Unorm => 2,
+                wgpu::TextureFormat::Depth24Plus
+                | wgpu::TextureFormat::Depth24PlusStencil8
+                | wgpu::TextureFormat::Depth32Float => 4,
+                wgpu::TextureFormat::Depth32FloatStencil8 => 8,
+                _ => 4,
+            }),
+    );
+    let samples = u64::from(desc.sample_count.max(1));
+    let mut total = 0u64;
+    for mip in 0..desc.mip_level_count.min(32) {
+        let w = u64::from(desc.size.width >> mip).max(1);
+        let h = u64::from(desc.size.height >> mip).max(1);
+        let d = if desc.dimension == wgpu::TextureDimension::D3 {
+            u64::from(desc.size.depth_or_array_layers >> mip).max(1)
+        } else {
+            u64::from(desc.size.depth_or_array_layers).max(1)
+        };
+        let level = w
+            .div_ceil(bw)
+            .saturating_mul(h.div_ceil(bh))
+            .saturating_mul(d)
+            .saturating_mul(bpp)
+            .saturating_mul(samples);
+        total = total.saturating_add(level);
+    }
+    total
+}
+
 pub struct DeviceInner {
     pub id: Id,
     pub device: wgpu::Device,
@@ -28,6 +188,7 @@ pub struct DeviceInner {
     pub(crate) staging: Arc<Mutex<Vec<wgpu::Buffer>>>,
     empty_vertex: OnceLock<wgpu::Buffer>,
     pub(crate) submits: Arc<pump::Submits>,
+    pub(crate) memory: Arc<Mutex<DeviceMemory>>,
 }
 
 #[derive(Clone)]
@@ -86,6 +247,7 @@ impl DeviceEntry {
                 staging: Arc::default(),
                 empty_vertex: OnceLock::new(),
                 submits: Arc::default(),
+                memory: Arc::new(Mutex::new(DeviceMemory::new())),
             }))
         })
     }
@@ -205,10 +367,38 @@ impl WgpuDevice {
         })
     }
 
+    pub fn get_gpu_memory(device: u32) -> Result<JsonValue, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let memory = entry.memory.lock();
+            let (textures, buffers, msaa_textures, depth_stencil_textures) = (
+                memory.textures,
+                memory.buffers,
+                memory.msaa_textures,
+                memory.depth_stencil_textures,
+            );
+            drop(memory);
+            // why: wgpu 30's generate_allocator_report returns None on Metal and GL.
+            let (allocated, used) = match entry.device.generate_allocator_report() {
+                Some(report) => (report.total_reserved_bytes, report.total_allocated_bytes),
+                None => (0, 0),
+            };
+            Ok(json!({
+                "textures": textures,
+                "buffers": buffers,
+                "msaaTextures": msaa_textures,
+                "depthStencilTextures": depth_stencil_textures,
+                "allocated": allocated,
+                "used": used,
+            }))
+        })
+    }
+
     pub fn destroy(device: u32) -> Result<(), String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             entry.device.destroy();
+            entry.memory.lock().clear();
             entry
                 .lost
                 .lock()
@@ -249,10 +439,231 @@ fn forget_listeners(device: Id) {
 
 #[cfg(test)]
 mod tests {
-    use super::DeviceEntry;
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+
+    use super::{DeviceEntry, DeviceMemory, TrackedBytes, TrackedKind, estimate_texture_bytes};
+
+    fn desc(
+        width: u32,
+        height: u32,
+        depth_or_array_layers: u32,
+        mip_level_count: u32,
+        sample_count: u32,
+        dimension: wgpu::TextureDimension,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::TextureDescriptor<'static> {
+        wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers,
+            },
+            mip_level_count,
+            sample_count,
+            dimension,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }
+    }
 
     #[test]
     fn a_device_entry_clones_one_reference() {
         assert_eq!(size_of::<DeviceEntry>(), size_of::<usize>());
+    }
+
+    #[test]
+    fn estimate_texture_bytes_covers_mips_3d_arrays_msaa_depth_and_compressed() {
+        use wgpu::{TextureDimension as D, TextureFormat as F};
+
+        assert_eq!(
+            estimate_texture_bytes(&desc(256, 256, 1, 1, 1, D::D2, F::Rgba8Unorm)),
+            256 * 256 * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(4, 4, 1, 3, 1, D::D2, F::Rgba8Unorm)),
+            (16 + 4 + 1) * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(4, 4, 4, 3, 1, D::D3, F::Rgba8Unorm)),
+            (64 + 8 + 1) * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(4, 4, 6, 3, 1, D::D2, F::Rgba8Unorm)),
+            (96 + 24 + 6) * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 4, D::D2, F::Rgba8Unorm)),
+            64 * 64 * 4 * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 1, D::D2, F::Stencil8)),
+            64 * 64
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 1, D::D2, F::Depth16Unorm)),
+            64 * 64 * 2
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 1, D::D2, F::Depth24Plus)),
+            64 * 64 * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 1, D::D2, F::Depth24PlusStencil8)),
+            64 * 64 * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 1, D::D2, F::Depth32Float)),
+            64 * 64 * 4
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(64, 64, 1, 1, 1, D::D2, F::Depth32FloatStencil8)),
+            64 * 64 * 8
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(10, 10, 1, 1, 1, D::D2, F::Bc1RgbaUnorm)),
+            3 * 3 * 8
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(8, 8, 1, 2, 1, D::D2, F::Bc3RgbaUnorm)),
+            4 * 16 + 16
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(8, 8, 1, 1, 1, D::D2, F::Etc2Rgb8Unorm)),
+            4 * 8
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(0, 64, 1, 1, 1, D::D2, F::Rgba8Unorm)),
+            0
+        );
+        assert_eq!(
+            estimate_texture_bytes(&desc(1, 1, 1, u32::MAX, 1, D::D2, F::Rgba8Unorm)),
+            32 * 4
+        );
+        let max = u32::MAX;
+        assert_eq!(
+            estimate_texture_bytes(&desc(max, max, max, 1, 4, D::D3, F::Rgba32Float)),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn tracked_bytes_handles_release_double_release_and_drop_after_destroy() {
+        let memory = Arc::new(Mutex::new(DeviceMemory::new()));
+        let buffer = TrackedBytes::new(Arc::clone(&memory), TrackedKind::Buffer, 1024).unwrap();
+        let msaa_depth = TrackedBytes::new(
+            Arc::clone(&memory),
+            TrackedKind::Texture {
+                msaa: true,
+                depth_stencil: true,
+            },
+            2048,
+        )
+        .unwrap();
+        let state = memory.lock();
+        assert_eq!(state.buffers, 1024);
+        assert_eq!(state.textures, 2048);
+        assert_eq!(state.msaa_textures, 2048);
+        assert_eq!(state.depth_stencil_textures, 2048);
+        drop(state);
+
+        buffer.release();
+        buffer.release();
+        assert_eq!(memory.lock().buffers, 0);
+        drop(buffer);
+        assert_eq!(memory.lock().buffers, 0);
+
+        memory.lock().clear();
+        assert!(TrackedBytes::new(Arc::clone(&memory), TrackedKind::Buffer, 64).is_none());
+        msaa_depth.release();
+        drop(msaa_depth);
+        let state = memory.lock();
+        assert!(!state.alive);
+        assert_eq!(state.textures, 0);
+        assert_eq!(state.buffers, 0);
+        assert_eq!(state.msaa_textures, 0);
+        assert_eq!(state.depth_stencil_textures, 0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn get_gpu_memory_tracks_live_resources_and_resets_on_destroy() {
+        use serde_json::json;
+
+        use super::WgpuDevice;
+        use crate::api::{buffer::WgpuBuffer, texture::WgpuTexture};
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let backend = adapter.get_info().backend;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let device = DeviceEntry::register(device, queue, Some(adapter));
+
+        let read = |id| WgpuDevice::get_gpu_memory(id).unwrap();
+        let before = read(device);
+
+        let tex = WgpuTexture::create(
+            device,
+            json!({ "size": [256, 256], "format": "rgba8unorm", "usage": 0x10 }),
+        )
+        .unwrap();
+        let msaa = WgpuTexture::create(
+            device,
+            json!({ "size": [64, 64], "format": "rgba8unorm", "sampleCount": 4, "usage": 0x10 }),
+        )
+        .unwrap();
+        let depth = WgpuTexture::create(
+            device,
+            json!({ "size": [64, 64], "format": "depth32float", "usage": 0x10 }),
+        )
+        .unwrap();
+        let buffer = WgpuBuffer::create(device, json!({ "size": 4096, "usage": 0x08 })).unwrap();
+
+        let during = read(device);
+        let plain_bytes = 256u64 * 256 * 4;
+        let msaa_bytes = 64u64 * 64 * 4 * 4;
+        let depth_bytes = 64u64 * 64 * 4;
+        assert_eq!(
+            during["textures"].as_u64().unwrap() - before["textures"].as_u64().unwrap(),
+            plain_bytes + msaa_bytes + depth_bytes
+        );
+        assert_eq!(
+            during["msaaTextures"].as_u64().unwrap() - before["msaaTextures"].as_u64().unwrap(),
+            msaa_bytes
+        );
+        assert_eq!(
+            during["depthStencilTextures"].as_u64().unwrap()
+                - before["depthStencilTextures"].as_u64().unwrap(),
+            depth_bytes
+        );
+        assert!(during["buffers"].as_u64().unwrap() - before["buffers"].as_u64().unwrap() >= 4096);
+        assert!(during["allocated"].as_u64().unwrap() >= during["used"].as_u64().unwrap());
+        if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+            assert_eq!(during["allocated"], 0);
+            assert_eq!(during["used"], 0);
+        }
+
+        WgpuTexture::destroy(tex).unwrap();
+        WgpuTexture::destroy(msaa).unwrap();
+        WgpuTexture::destroy(depth).unwrap();
+        WgpuBuffer::destroy(buffer).unwrap();
+
+        let after = read(device);
+        assert_eq!(after["textures"], before["textures"]);
+        assert_eq!(after["msaaTextures"], before["msaaTextures"]);
+        assert_eq!(after["depthStencilTextures"], before["depthStencilTextures"]);
+        assert_eq!(after["buffers"], before["buffers"]);
+
+        WgpuDevice::destroy(device).unwrap();
+        let destroyed = read(device);
+        assert_eq!(destroyed["textures"], 0);
+        assert_eq!(destroyed["msaaTextures"], 0);
+        assert_eq!(destroyed["depthStencilTextures"], 0);
+        assert_eq!(destroyed["buffers"], 0);
+
+        WgpuDevice::release(device).unwrap();
     }
 }

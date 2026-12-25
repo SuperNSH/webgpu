@@ -9,6 +9,7 @@ pub struct View {
     pub width: u32,
     pub height: u32,
     device: Option<wgpu::Device>,
+    on_presented: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 static VIEWS: Mutex<FxHashMap<u32, View>> = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
@@ -25,6 +26,7 @@ pub fn attach(context_id: u32, surface: wgpu::Surface<'static>, width: u32, heig
             width,
             height,
             device: None,
+            on_presented: None,
         },
     );
     drop(replaced);
@@ -63,4 +65,103 @@ pub(crate) fn configured_with(
     view.device
         .replace(device.clone())
         .filter(|before| before != device)
+}
+
+pub(crate) fn set_on_presented(context_id: u32, cb: Option<Arc<dyn Fn() + Send + Sync>>) {
+    if let Some(view) = views().get_mut(&context_id) {
+        view.on_presented = cb;
+    }
+}
+
+pub(crate) fn notify_presented(context_id: u32) {
+    let cb = views().get(&context_id).and_then(|v| v.on_presented.clone());
+    if let Some(cb) = cb {
+        cb();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::{notify_presented, set_on_presented};
+
+    #[test]
+    fn notify_presented_on_missing_view_is_a_noop() {
+        let context_id = u32::MAX - 1;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        set_on_presented(
+            context_id,
+            Some(Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            })),
+        );
+        notify_presented(context_id);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[cfg(all(feature = "surfaces", target_os = "macos"))]
+    #[test]
+    fn on_presented_fires_outside_views_lock_and_detach_clears_it() {
+        use objc2_quartz_core::CAMetalLayer;
+
+        use super::{VIEWS, attach, detach};
+
+        struct DetachOnDrop(u32);
+
+        impl Drop for DetachOnDrop {
+            fn drop(&mut self) {
+                detach(self.0);
+            }
+        }
+
+        let context_id = u32::MAX - 2;
+        let layer = CAMetalLayer::new();
+        let pointer = std::ptr::from_ref(&*layer) as *mut std::ffi::c_void;
+        // SAFETY: layer is declared before guard, so detach drops the surface before layer drops.
+        let surface = unsafe {
+            crate::instance::instance()
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(pointer))
+        }
+        .expect("a surface for the layer");
+        attach(context_id, surface, 16, 16);
+        let guard = DetachOnDrop(context_id);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let unlocked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let unlocked_count = Arc::clone(&unlocked);
+        set_on_presented(
+            context_id,
+            Some(Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                if VIEWS.try_lock().is_some() {
+                    unlocked_count.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+        );
+
+        notify_presented(context_id);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(unlocked.load(Ordering::Relaxed), 1);
+
+        set_on_presented(context_id, None);
+        notify_presented(context_id);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        let count = Arc::clone(&calls);
+        set_on_presented(
+            context_id,
+            Some(Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            })),
+        );
+        drop(guard);
+        notify_presented(context_id);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
 }
