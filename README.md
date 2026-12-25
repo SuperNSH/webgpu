@@ -147,11 +147,11 @@ The ref is set once the canvas is mounted and laid out (and set to `null` when i
 `.github/workflows/ci.yml` runs on every push to `master` and on pull requests:
 
 - **format**: `cargo fmt --all -- --check`.
-- **rust**: Clippy and the tests on Ubuntu, macOS (Metal) and Windows (DX12 on WARP); Linux uses Mesa's software Vulkan (lavapipe) and GL (llvmpipe).
+- **rust**: Clippy and the tests on Ubuntu, macOS (Metal) and Windows (DX12 on WARP); Linux uses Mesa's software Vulkan (lavapipe) and GL (llvmpipe). The macOS leg also runs Clippy for `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
 - **package**: a consumer app adds the package from the checkout, checks, and builds.
-- **cross-check**: Clippy for `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `aarch64-linux-android` (with the runner's NDK) and `wasm32-unknown-unknown`.
+- **cross-check**: Clippy for `aarch64-linux-android` (with the runner's NDK) and `wasm32-unknown-unknown`.
 - **typescript**, on macOS with the NSH 0.11.0 CLI: `nsh check`, `nsh build` (a warning fails the job), `nsh test` in `examples/tsx-app`.
-- **demo**, on a push to `master` or by hand: packages `examples/demo` for every target, publishes the builds as the `latest` release, and deploys the web build to Pages.
+- **demo**, on a push to `master` or by hand: packages `examples/demo` for every target, publishes the builds as the `latest` release (the Apple builds are added when a Mac is free), and deploys the web build to Pages.
 
 `.github/workflows/onscreen.yml` runs `<Canvas>` in a window on macOS, Linux and Windows (see Status).
 
