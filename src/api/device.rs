@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::{
     api::{features, limits},
     error::{ErrorSink, GpuError, GpuErrorKind, guard},
+    pipeline_cache::DevicePipelineCache,
     pump,
     registry::{self, Id},
 };
@@ -189,8 +190,17 @@ pub struct DeviceInner {
     empty_vertex: OnceLock<wgpu::Buffer>,
     pub(crate) submits: Arc<pump::Submits>,
     pub(crate) memory: Arc<Mutex<DeviceMemory>>,
+    pub(crate) pipeline_cache: Option<DevicePipelineCache>,
     #[cfg(target_os = "linux")]
     pub(crate) dmabuf_fd_device: OnceLock<Option<ash::khr::external_memory_fd::Device>>,
+}
+
+impl Drop for DeviceInner {
+    fn drop(&mut self) {
+        if let Some(cache) = &self.pipeline_cache {
+            cache.save();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -218,12 +228,22 @@ thread_local! {
 }
 
 impl DeviceEntry {
+    #[cfg(test)]
     pub(crate) fn register(
         device: wgpu::Device,
         queue: wgpu::Queue,
         adapter: Option<wgpu::Adapter>,
     ) -> Id {
-        Self::register_with(device, queue, adapter, true)
+        Self::register_inner(device, queue, adapter, true, None)
+    }
+
+    pub(crate) fn register_with_cache(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: Option<wgpu::Adapter>,
+        pipeline_cache: Option<DevicePipelineCache>,
+    ) -> Id {
+        Self::register_inner(device, queue, adapter, true, pipeline_cache)
     }
 
     pub(crate) fn register_with(
@@ -231,6 +251,16 @@ impl DeviceEntry {
         queue: wgpu::Queue,
         adapter: Option<wgpu::Adapter>,
         install_callbacks: bool,
+    ) -> Id {
+        Self::register_inner(device, queue, adapter, install_callbacks, None)
+    }
+
+    fn register_inner(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        adapter: Option<wgpu::Adapter>,
+        install_callbacks: bool,
+        pipeline_cache: Option<DevicePipelineCache>,
     ) -> Id {
         registry::insert_with(|id| {
             let errors = ErrorSink::new(id);
@@ -250,6 +280,7 @@ impl DeviceEntry {
                 empty_vertex: OnceLock::new(),
                 submits: Arc::default(),
                 memory: Arc::new(Mutex::new(DeviceMemory::new())),
+                pipeline_cache,
                 #[cfg(target_os = "linux")]
                 dmabuf_fd_device: OnceLock::new(),
             }))
@@ -421,6 +452,10 @@ impl WgpuDevice {
     pub fn destroy(device: u32) -> Result<(), String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
+            if let Some(cache) = &entry.pipeline_cache {
+                // why: wgpu-core returns None from PipelineCache::get_data() once the device is invalid.
+                cache.save();
+            }
             entry.device.destroy();
             entry.memory.lock().clear();
             entry
