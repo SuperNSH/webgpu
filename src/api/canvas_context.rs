@@ -2373,7 +2373,10 @@ mod tests {
         use serde_json::json;
 
         use super::{contexts, offscreen_shown};
-        use crate::surface::offscreen;
+        use crate::{
+            api::{device::DeviceEntry, texture::TextureEntry},
+            surface::offscreen,
+        };
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let (device, queue) =
