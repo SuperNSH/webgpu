@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, os::fd::AsRawFd, rc::Rc, sync::Arc};
 
 use nsh_core::{JsonValue, prelude::*};
 use nsh_platform_linux::{
@@ -8,7 +8,7 @@ use nsh_platform_linux::{
 use parking_lot::Mutex;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::offscreen::{self, Frame};
+use super::offscreen::{self, DmabufLease, Frame};
 use crate::api::canvas_context;
 
 pub const COMPONENT: &str = "webgpu.canvas";
@@ -40,11 +40,25 @@ impl<T> Coalescer<T> {
     }
 }
 
-static PENDING: Mutex<FxHashMap<u32, Coalescer<Frame>>> =
+enum PendingTexture {
+    Memory(Frame),
+    Dmabuf(DmabufLease),
+}
+
+struct DisplayCache {
+    display: glib::WeakRef<gdk::Display>,
+    formats: Arc<[(u32, u64)]>,
+    contexts: Vec<u32>,
+    handler: Option<glib::SignalHandlerId>,
+}
+
+static PENDING: Mutex<FxHashMap<u32, Coalescer<PendingTexture>>> =
     Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
 thread_local! {
     static PICTURES: RefCell<FxHashMap<u32, gtk::Picture>> =
+        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
+    static DISPLAY_FORMATS: RefCell<FxHashMap<usize, DisplayCache>> =
         const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }
 
@@ -96,8 +110,17 @@ impl Canvas {
 
     fn show(&self, id: u32) {
         PICTURES.with(|p| p.borrow_mut().insert(id, self.picture.clone()));
+        let display = self.picture.display();
+        let formats = register_display(id, &display);
         let (width, height) = pixel_size(self.picture.upcast_ref());
-        offscreen::show(id, Arc::new(move |frame| post(id, frame)), width, height);
+        offscreen::show_with_dmabuf(
+            id,
+            Arc::new(move |frame| post_pending(id, PendingTexture::Memory(frame))),
+            Arc::new(move |lease| post_pending(id, PendingTexture::Dmabuf(lease))),
+            formats,
+            width,
+            height,
+        );
         report(id, self.picture.upcast_ref());
     }
 
@@ -105,6 +128,7 @@ impl Canvas {
         offscreen::hide(id);
         let stale = PENDING.lock().remove(&id);
         drop(stale);
+        unregister_display(id);
         canvas_context::view_gone(id);
         PICTURES.with(|p| p.borrow_mut().remove(&id));
     }
@@ -166,41 +190,167 @@ fn pixel_size(widget: &gtk::Widget) -> (u32, u32) {
     )
 }
 
-fn post(id: u32, frame: Frame) {
+fn read_dmabuf_formats(display: &gdk::Display) -> Arc<[(u32, u64)]> {
+    let formats = display.dmabuf_formats();
+    let count = formats.n_formats();
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        out.push(formats.format(i));
+    }
+    Arc::from(out)
+}
+
+fn register_display(id: u32, display: &gdk::Display) -> Arc<[(u32, u64)]> {
+    unregister_display(id);
+    let key = display.as_ptr() as usize;
+    let existing = DISPLAY_FORMATS.with(|cache| {
+        let mut map = cache.borrow_mut();
+        let entry = map.get_mut(&key)?;
+        if !entry.contexts.contains(&id) {
+            entry.contexts.push(id);
+        }
+        Some(Arc::clone(&entry.formats))
+    });
+    if let Some(formats) = existing {
+        return formats;
+    }
+    let formats = read_dmabuf_formats(display);
+    let handler = display.connect_dmabuf_formats_notify(move |display| {
+        let updated = read_dmabuf_formats(display);
+        let contexts = DISPLAY_FORMATS.with(|cache| {
+            let mut map = cache.borrow_mut();
+            let Some(entry) = map.get_mut(&key) else {
+                return Vec::new();
+            };
+            entry.formats = Arc::clone(&updated);
+            entry.contexts.clone()
+        });
+        for context in contexts {
+            offscreen::set_dmabuf_formats(context, Arc::clone(&updated));
+        }
+    });
+    DISPLAY_FORMATS.with(|cache| {
+        cache.borrow_mut().insert(
+            key,
+            DisplayCache {
+                display: display.downgrade(),
+                formats: Arc::clone(&formats),
+                contexts: vec![id],
+                handler: Some(handler),
+            },
+        );
+    });
+    formats
+}
+
+fn unregister_display(id: u32) {
+    let removed = DISPLAY_FORMATS.with(|cache| {
+        let mut map = cache.borrow_mut();
+        let key = map.iter_mut().find_map(|(&key, entry)| {
+            let pos = entry.contexts.iter().position(|&c| c == id)?;
+            entry.contexts.swap_remove(pos);
+            entry.contexts.is_empty().then_some(key)
+        });
+        key.and_then(|key| map.remove(&key))
+    });
+    if let Some(mut entry) = removed
+        && let Some(handler) = entry.handler.take()
+        && let Some(display) = entry.display.upgrade()
+    {
+        display.disconnect(handler);
+    }
+}
+
+fn post_pending(id: u32, pending: PendingTexture) {
     let (stale, schedule) = {
-        let mut pending = PENDING.lock();
-        pending.entry(id).or_default().replace(frame)
+        let mut map = PENDING.lock();
+        map.entry(id).or_default().replace(pending)
     };
     drop(stale);
     if !schedule {
         return;
     }
     glib::MainContext::default().invoke(move || {
-        let Some(frame) = PENDING.lock().get_mut(&id).and_then(Coalescer::take) else {
+        let Some(pending) = PENDING.lock().get_mut(&id).and_then(Coalescer::take) else {
             return;
         };
         let Some(picture) = PICTURES.with(|p| p.borrow().get(&id).cloned()) else {
             return;
         };
-        if let Some(texture) = texture(frame) {
-            picture.set_paintable(Some(&texture));
+        match pending {
+            PendingTexture::Memory(frame) => {
+                if let Some(tex) = texture(frame) {
+                    picture.set_paintable(Some(&tex));
+                }
+            }
+            PendingTexture::Dmabuf(lease) => {
+                let display = picture.display();
+                match build_dmabuf_texture(&display, lease) {
+                    Ok(tex) => picture.set_paintable(Some(&tex)),
+                    Err(err) => {
+                        log::warn!(
+                            "webgpu.canvas: DMA-BUF texture build failed, falling back to MemoryTexture: {err}"
+                        );
+                        offscreen::disable_dmabuf(id);
+                    }
+                }
+            }
         }
     });
 }
 
-fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
+fn build_dmabuf_texture(
+    display: &gdk::Display,
+    lease: DmabufLease,
+) -> Result<gdk::Texture, glib::Error> {
+    let slot = lease.slot();
+    let (width, height, fourcc, modifier, offset, stride, opaque, raw_fd) = (
+        slot.width,
+        slot.height,
+        slot.fourcc,
+        slot.modifier,
+        slot.offset,
+        slot.stride,
+        slot.opaque,
+        slot.fd.as_raw_fd(),
+    );
+    // why: GTK borrows the fd until the release func runs.
+    let builder = gdk::DmabufTextureBuilder::new()
+        .set_display(display)
+        .set_width(width)
+        .set_height(height)
+        .set_fourcc(fourcc)
+        .set_modifier(modifier)
+        .set_n_planes(1)
+        .set_offset(0, offset)
+        .set_stride(0, stride)
+        .set_premultiplied(!opaque);
+    // SAFETY: `raw_fd` belongs to `lease`, which is moved into the release closure below.
+    let builder = unsafe { builder.set_fd(0, raw_fd) };
+    // SAFETY: `lease` keeps `raw_fd` and the backing Vulkan allocation alive until GTK calls the release closure.
+    unsafe { builder.build_with_release_func(move || drop(lease)) }
+}
+
+fn memory_format(format: wgpu::TextureFormat, opaque: bool) -> Option<(gdk::MemoryFormat, usize)> {
     use wgpu::TextureFormat as F;
-    let (format, bpp) = match frame.format {
-        F::Rgba8Unorm | F::Rgba8UnormSrgb if frame.opaque => (gdk::MemoryFormat::R8g8b8x8, 4),
-        F::Bgra8Unorm | F::Bgra8UnormSrgb if frame.opaque => (gdk::MemoryFormat::B8g8r8x8, 4),
+    Some(match format {
+        F::Rgba8Unorm | F::Rgba8UnormSrgb if opaque => (gdk::MemoryFormat::R8g8b8x8, 4),
+        F::Bgra8Unorm | F::Bgra8UnormSrgb if opaque => (gdk::MemoryFormat::B8g8r8x8, 4),
         F::Rgba8Unorm | F::Rgba8UnormSrgb => (gdk::MemoryFormat::R8g8b8a8Premultiplied, 4),
         F::Bgra8Unorm | F::Bgra8UnormSrgb => (gdk::MemoryFormat::B8g8r8a8Premultiplied, 4),
         F::Rgba16Float => (gdk::MemoryFormat::R16g16b16a16FloatPremultiplied, 8),
         F::Rgba32Float => (gdk::MemoryFormat::R32g32b32a32FloatPremultiplied, 16),
-        other => {
-            log::warn!("webgpu.canvas: cannot show a {other:?} canvas on Linux");
-            return None;
-        }
+        _ => return None,
+    })
+}
+
+fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
+    let Some((format, bpp)) = memory_format(frame.format, frame.opaque) else {
+        log::warn!(
+            "webgpu.canvas: cannot show a {:?} canvas on Linux",
+            frame.format
+        );
+        return None;
     };
     let min_row = frame.width as usize * bpp;
     if frame.stride < min_row || frame.data.len() < frame.stride * frame.height as usize {
@@ -225,7 +375,10 @@ fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
 
 #[cfg(test)]
 mod tests {
-    use super::Coalescer;
+    use nsh_platform_linux::gtk4::gdk;
+
+    use super::{Coalescer, memory_format};
+    use crate::surface::offscreen::{Acquire, DMA_BUF_RING_SIZE, SlotPool};
 
     #[test]
     fn coalescer_keeps_latest_and_schedules_once_until_taken() {
@@ -236,5 +389,73 @@ mod tests {
         assert_eq!(coalescer.take(), Some(3));
         assert_eq!(coalescer.take(), None);
         assert_eq!(coalescer.replace(4), (None, true));
+    }
+
+    #[test]
+    fn coalescer_replace_drops_evicted_slot_lease_immediately() {
+        let pool = SlotPool::new(DMA_BUF_RING_SIZE);
+        let l1 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(1_usize),
+            _ => panic!("expected slot 1"),
+        };
+        let l2 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(2_usize),
+            _ => panic!("expected slot 2"),
+        };
+        let l3 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(3_usize),
+            _ => panic!("expected slot 3"),
+        };
+        assert!(matches!(pool.acquire_or_reserve(), Acquire::Exhausted));
+
+        let mut coalescer = Coalescer::default();
+        let (stale, schedule) = coalescer.replace(l1);
+        assert!(stale.is_none());
+        assert!(schedule);
+        let (stale, schedule) = coalescer.replace(l2);
+        assert!(!schedule);
+        drop(stale);
+        let reused = match pool.acquire_or_reserve() {
+            Acquire::Reuse(lease) => lease,
+            _ => panic!("expected evicted slot 1 to return to pool"),
+        };
+        assert_eq!(*reused.slot(), 1);
+        let (stale, _) = coalescer.replace(l3);
+        drop(stale);
+        let taken = coalescer.take().expect("latest lease");
+        assert_eq!(*taken.slot(), 3);
+        drop(taken);
+        drop(reused);
+    }
+
+    #[test]
+    fn memory_format_covers_supported_and_rejects_unsupported_formats() {
+        use wgpu::TextureFormat as F;
+
+        assert_eq!(
+            memory_format(F::Rgba8Unorm, true),
+            Some((gdk::MemoryFormat::R8g8b8x8, 4))
+        );
+        assert_eq!(
+            memory_format(F::Rgba8Unorm, false),
+            Some((gdk::MemoryFormat::R8g8b8a8Premultiplied, 4))
+        );
+        assert_eq!(
+            memory_format(F::Bgra8Unorm, true),
+            Some((gdk::MemoryFormat::B8g8r8x8, 4))
+        );
+        assert_eq!(
+            memory_format(F::Bgra8Unorm, false),
+            Some((gdk::MemoryFormat::B8g8r8a8Premultiplied, 4))
+        );
+        assert_eq!(
+            memory_format(F::Rgba16Float, false),
+            Some((gdk::MemoryFormat::R16g16b16a16FloatPremultiplied, 8))
+        );
+        assert_eq!(
+            memory_format(F::Rgba32Float, false),
+            Some((gdk::MemoryFormat::R32g32b32a32FloatPremultiplied, 16))
+        );
+        assert_eq!(memory_format(F::Depth32Float, true), None);
     }
 }
