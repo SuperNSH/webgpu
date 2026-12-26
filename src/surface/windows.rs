@@ -497,7 +497,13 @@ fn report_visual(
 ) {
     let scale = resolve_scale(scale_override, fallback_dpi);
     let (width, height, scale) = visual_metrics(size, scale);
-    canvas_context::set_native(context_id, visuals.outer.as_raw() as usize, width, height, scale);
+    canvas_context::set_native(
+        context_id,
+        visuals.outer.as_raw() as usize,
+        width,
+        height,
+        scale,
+    );
 }
 
 fn client_size(hwnd: HWND) -> (u32, u32) {
@@ -731,7 +737,10 @@ mod tests {
     #[test]
     fn resolve_scale_prefers_valid_override_and_falls_back_to_dpi() {
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            assert_eq!(resolve_scale(Some(scale), || panic!("fallback should not run")), scale);
+            assert_eq!(
+                resolve_scale(Some(scale), || panic!("fallback should not run")),
+                scale
+            );
         }
         for invalid in [
             None,
@@ -777,11 +786,23 @@ mod tests {
     #[test]
     fn should_rereport_scale_requires_change_surface_and_placement() {
         let size = Some((600, 450));
-        assert_eq!(should_rereport_scale(Some(1.0), Some(1.5), true, size), size);
+        assert_eq!(
+            should_rereport_scale(Some(1.0), Some(1.5), true, size),
+            size
+        );
         assert_eq!(should_rereport_scale(None, Some(1.25), true, size), size);
         assert_eq!(should_rereport_scale(Some(1.5), None, true, size), size);
-        assert_eq!(should_rereport_scale(Some(1.5), Some(1.5), true, size), None);
-        assert_eq!(should_rereport_scale(Some(1.0), Some(1.5), false, size), None);
-        assert_eq!(should_rereport_scale(Some(1.0), Some(1.5), true, None), None);
+        assert_eq!(
+            should_rereport_scale(Some(1.5), Some(1.5), true, size),
+            None
+        );
+        assert_eq!(
+            should_rereport_scale(Some(1.0), Some(1.5), false, size),
+            None
+        );
+        assert_eq!(
+            should_rereport_scale(Some(1.0), Some(1.5), true, None),
+            None
+        );
     }
 }
