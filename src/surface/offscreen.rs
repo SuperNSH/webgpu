@@ -464,7 +464,10 @@ pub(crate) fn fallback_dmabuf(context_id: u32, seq: u64, frame: PendingFrame) {
         return;
     }
     if let Err(err) = dispatch_readback(frame, shown.presenter, shown.delivery, shown.dmabuf) {
+        #[cfg(feature = "surfaces")]
         log::warn!("webgpu.canvas: MemoryTexture fallback failed after DMA-BUF error: {err}");
+        #[cfg(not(feature = "surfaces"))]
+        let _ = err;
     }
 }
 
