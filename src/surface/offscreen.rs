@@ -240,7 +240,14 @@ impl<S> Drop for SlotLease<S> {
 pub(crate) type DmabufLease = SlotLease<crate::interop::linux::ExportedDmabuf>;
 
 #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
-pub(crate) type DmabufPresenter = Arc<dyn Fn(DmabufLease) + Send + Sync>;
+pub(crate) struct DmabufDelivery {
+    pub(crate) lease: DmabufLease,
+    pub(crate) seq: u64,
+    pub(crate) fallback: PendingFrame,
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) type DmabufPresenter = Arc<dyn Fn(DmabufDelivery) + Send + Sync>;
 
 #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
 enum PoolState {
@@ -269,7 +276,7 @@ enum DmabufAttempt {
     Fallback,
 }
 
-struct PendingFrame {
+pub(crate) struct PendingFrame {
     device: DeviceEntry,
     texture: wgpu::Texture,
     opaque: bool,
@@ -277,7 +284,8 @@ struct PendingFrame {
 
 struct DeliveryState<T> {
     in_flight: bool,
-    pending: Option<T>,
+    pending: Option<(u64, T)>,
+    latest_seq: u64,
 }
 
 impl<T> Default for DeliveryState<T> {
@@ -285,21 +293,25 @@ impl<T> Default for DeliveryState<T> {
         Self {
             in_flight: false,
             pending: None,
+            latest_seq: 0,
         }
     }
 }
 
 impl<T> DeliveryState<T> {
-    fn enqueue(&mut self, item: T) -> (Option<T>, Option<T>) {
+    fn enqueue(&mut self, item: T) -> (Option<(u64, T)>, Option<T>) {
+        self.latest_seq = self.latest_seq.wrapping_add(1).max(1);
+        let seq = self.latest_seq;
         if self.in_flight {
-            (None, self.pending.replace(item))
+            let replaced = self.pending.replace((seq, item)).map(|(_, old)| old);
+            (None, replaced)
         } else {
             self.in_flight = true;
-            (Some(item), None)
+            (Some((seq, item)), None)
         }
     }
 
-    fn finish(&mut self) -> Option<T> {
+    fn finish(&mut self) -> Option<(u64, T)> {
         match self.pending.take() {
             Some(next) => Some(next),
             None => {
@@ -310,7 +322,17 @@ impl<T> DeliveryState<T> {
     }
 
     fn clear(&mut self) -> Option<T> {
-        self.pending.take()
+        self.pending.take().map(|(_, item)| item)
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+    fn begin_fallback(&mut self, seq: u64) -> bool {
+        if self.latest_seq == seq && !self.in_flight {
+            self.in_flight = true;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -430,6 +452,20 @@ pub(crate) fn disable_dmabuf(context_id: u32) {
     };
     let retired = sink.pool.lock().replace(PoolState::Disabled);
     drop(retired);
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) fn fallback_dmabuf(context_id: u32, seq: u64, frame: PendingFrame) {
+    disable_dmabuf(context_id);
+    let Some(shown) = state().shown.get(&context_id).cloned() else {
+        return;
+    };
+    if !shown.delivery.lock().begin_fallback(seq) {
+        return;
+    }
+    if let Err(err) = dispatch_readback(frame, shown.presenter, shown.delivery, shown.dmabuf) {
+        log::warn!("webgpu.canvas: MemoryTexture fallback failed after DMA-BUF error: {err}");
+    }
 }
 
 pub fn resize(context_id: u32, width: u32, height: u32) {
@@ -650,10 +686,14 @@ pub fn deliver(
     };
     let (first, replaced) = shown.delivery.lock().enqueue(next);
     drop(replaced);
-    let Some(first) = first else {
+    let Some((seq, first)) = first else {
         return Ok(true);
     };
+    #[cfg(not(all(target_os = "linux", any(test, feature = "surfaces"))))]
+    let _ = seq;
     dispatch_delivery(
+        #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+        seq,
         first,
         shown.presenter,
         shown.delivery,
@@ -782,6 +822,7 @@ fn try_deliver_dmabuf(
 }
 
 fn dispatch_delivery(
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))] seq: u64,
     current: PendingFrame,
     presenter: Presenter,
     delivery: Arc<Mutex<DeliveryState<PendingFrame>>>,
@@ -795,15 +836,20 @@ fn dispatch_delivery(
                     match try_deliver_dmabuf(&sink, key, &formats, &current) {
                         DmabufAttempt::Ready(lease) => {
                             let next = delivery.lock().finish();
-                            if let Some(next) = next {
+                            if let Some((next_seq, next)) = next {
                                 let _ = dispatch_delivery(
+                                    next_seq,
                                     next,
                                     Arc::clone(&presenter),
                                     Arc::clone(&delivery),
                                     Some(sink.clone()),
                                 );
                             }
-                            (sink.presenter)(lease);
+                            (sink.presenter)(DmabufDelivery {
+                                lease,
+                                seq,
+                                fallback: current,
+                            });
                         }
                         DmabufAttempt::Fallback => {
                             let _ = dispatch_readback(current, presenter, delivery, Some(sink));
@@ -834,7 +880,7 @@ fn dispatch_readback(
             Err(e) => {
                 let err = first_error.unwrap_or(e);
                 match delivery.lock().finish() {
-                    Some(next) => {
+                    Some((_, next)) => {
                         first_error = Some(err);
                         current = next;
                         continue;
@@ -854,8 +900,12 @@ fn dispatch_readback(
                 let present = move || {
                     let frame = outcome.and_then(|()| readback.into_padded_frame(opaque));
                     let next = delivery.lock().finish();
-                    if let Some(next) = next {
+                    if let Some((next_seq, next)) = next {
+                        #[cfg(not(all(target_os = "linux", any(test, feature = "surfaces"))))]
+                        let _ = next_seq;
                         let _ = dispatch_delivery(
+                            #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+                            next_seq,
                             next,
                             Arc::clone(&presenter),
                             Arc::clone(&delivery),
@@ -1387,16 +1437,16 @@ mod tests {
     #[test]
     fn delivery_state_keeps_latest_pending_frame_until_in_flight_finishes() {
         let mut state = DeliveryState::default();
-        assert_eq!(state.enqueue(1), (Some(1), None));
+        assert_eq!(state.enqueue(1), (Some((1, 1)), None));
         assert_eq!(state.enqueue(2), (None, None));
         assert_eq!(state.enqueue(3), (None, Some(2)));
-        assert_eq!(state.finish(), Some(3));
+        assert_eq!(state.finish(), Some((3, 3)));
         assert_eq!(state.finish(), None);
-        assert_eq!(state.enqueue(4), (Some(4), None));
+        assert_eq!(state.enqueue(4), (Some((4, 4)), None));
         assert_eq!(state.enqueue(5), (None, None));
         assert_eq!(state.clear(), Some(5));
         assert_eq!(state.finish(), None);
-        assert_eq!(state.enqueue(6), (Some(6), None));
+        assert_eq!(state.enqueue(6), (Some((6, 6)), None));
     }
 
     #[test]
@@ -1697,7 +1747,7 @@ mod tests {
     fn dmabuf_fallback_delivers_memory_frame_when_unsupported_or_disabled() {
         enum Presented {
             Memory(super::Frame),
-            Dmabuf(u32),
+            Dmabuf(super::DmabufDelivery),
         }
 
         let (id, entry) = device();
@@ -1710,8 +1760,8 @@ mod tests {
             Arc::new(move |frame| {
                 let _ = mem_tx.send(Presented::Memory(frame));
             }),
-            Arc::new(move |lease| {
-                let _ = dma_tx.send(Presented::Dmabuf(lease.slot.as_ref().unwrap().fourcc));
+            Arc::new(move |delivery| {
+                let _ = dma_tx.send(Presented::Dmabuf(delivery));
             }),
             Arc::from([]),
             8,
@@ -1738,7 +1788,21 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("linear delivery")
         {
-            Presented::Dmabuf(got_fourcc) => assert_eq!(got_fourcc, fourcc),
+            Presented::Dmabuf(delivery) => {
+                assert_eq!(delivery.lease.slot.as_ref().unwrap().fourcc, fourcc);
+                assert!(delivery.seq > 0);
+                drop(delivery.lease);
+                super::fallback_dmabuf(context, delivery.seq, delivery.fallback);
+                match rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("redelivered fallback frame")
+                {
+                    Presented::Memory(frame) => {
+                        assert_eq!(frame.into_rgba8().expect("rgba8"), pixels);
+                    }
+                    Presented::Dmabuf(_) => panic!("expected MemoryTexture redelivery"),
+                }
+            }
             Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
         }
 
@@ -1750,6 +1814,86 @@ mod tests {
         {
             Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
             Presented::Dmabuf(_) => panic!("expected MemoryTexture fallback after disable"),
+        }
+
+        hide(context);
+        registry::release(id);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dmabuf_fallback_redelivers_single_latest_frame_and_skips_stale_frames() {
+        enum Presented {
+            Memory(super::Frame),
+            Dmabuf,
+        }
+
+        let (id, entry) = device();
+        let context = crate::api::canvas_context::WgpuCanvasContext::allocate_context_id();
+        let (tx, rx) = mpsc::channel();
+        let mem_tx = tx.clone();
+        let dma_tx = tx;
+        let fourcc = crate::interop::linux::dmabuf_fourcc(wgpu::TextureFormat::Rgba8Unorm, true)
+            .expect("fourcc");
+        super::show_with_dmabuf(
+            context,
+            Arc::new(move |frame| {
+                let _ = mem_tx.send(Presented::Memory(frame));
+            }),
+            Arc::new(move |_| {
+                let _ = dma_tx.send(Presented::Dmabuf);
+            }),
+            Arc::from([(fourcc, crate::interop::linux::DRM_FORMAT_MOD_LINEAR)]),
+            8,
+            8,
+        );
+        let (texture, pixels) = pattern(&entry, 8);
+        let shown = super::state()
+            .shown
+            .get(&context)
+            .cloned()
+            .expect("shown entry");
+        let (first, _) = shown.delivery.lock().enqueue(super::PendingFrame {
+            device: entry.clone(),
+            texture: texture.clone(),
+            opaque: true,
+        });
+        let (seq, frame) = first.expect("first frame");
+        assert!(shown.delivery.lock().finish().is_none());
+
+        super::fallback_dmabuf(context, seq, frame);
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("redelivered memory frame")
+        {
+            Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
+            Presented::Dmabuf => panic!("expected MemoryTexture redelivery after DMA-BUF failure"),
+        }
+
+        let (stale_first, _) = shown.delivery.lock().enqueue(super::PendingFrame {
+            device: entry.clone(),
+            texture: texture.clone(),
+            opaque: true,
+        });
+        let (stale_seq, stale_frame) = stale_first.expect("stale frame");
+        assert!(shown.delivery.lock().finish().is_none());
+        let (newer, _) = shown.delivery.lock().enqueue(super::PendingFrame {
+            device: entry.clone(),
+            texture: texture.clone(),
+            opaque: true,
+        });
+        assert!(newer.is_some());
+        super::fallback_dmabuf(context, stale_seq, stale_frame);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert!(shown.delivery.lock().finish().is_none());
+
+        assert!(deliver(context, &entry, &texture, true).expect("post-fallback delivery"));
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("subsequent memory frame")
+        {
+            Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
+            Presented::Dmabuf => panic!("expected DMA-BUF to remain disabled after fallback"),
         }
 
         hide(context);

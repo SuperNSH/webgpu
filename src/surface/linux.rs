@@ -8,7 +8,7 @@ use nsh_platform_linux::{
 use parking_lot::Mutex;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::offscreen::{self, DmabufLease, Frame};
+use super::offscreen::{self, DmabufDelivery, DmabufLease, Frame};
 use crate::api::canvas_context;
 
 pub const COMPONENT: &str = "webgpu.canvas";
@@ -42,7 +42,7 @@ impl<T> Coalescer<T> {
 
 enum PendingTexture {
     Memory(Frame),
-    Dmabuf(DmabufLease),
+    Dmabuf(DmabufDelivery),
 }
 
 struct DisplayCache {
@@ -116,7 +116,7 @@ impl Canvas {
         offscreen::show_with_dmabuf(
             id,
             Arc::new(move |frame| post_pending(id, PendingTexture::Memory(frame))),
-            Arc::new(move |lease| post_pending(id, PendingTexture::Dmabuf(lease))),
+            Arc::new(move |delivery| post_pending(id, PendingTexture::Dmabuf(delivery))),
             formats,
             width,
             height,
@@ -283,15 +283,15 @@ fn post_pending(id: u32, pending: PendingTexture) {
                     picture.set_paintable(Some(&tex));
                 }
             }
-            PendingTexture::Dmabuf(lease) => {
+            PendingTexture::Dmabuf(delivery) => {
                 let display = picture.display();
-                match build_dmabuf_texture(&display, lease) {
+                match build_dmabuf_texture(&display, delivery.lease) {
                     Ok(tex) => picture.set_paintable(Some(&tex)),
                     Err(err) => {
                         log::warn!(
                             "webgpu.canvas: DMA-BUF texture build failed, falling back to MemoryTexture: {err}"
                         );
-                        offscreen::disable_dmabuf(id);
+                        offscreen::fallback_dmabuf(id, delivery.seq, delivery.fallback);
                     }
                 }
             }
