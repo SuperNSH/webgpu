@@ -23,6 +23,7 @@ pub struct Frame {
     pub height: u32,
     pub format: wgpu::TextureFormat,
     pub data: Vec<u8>,
+    pub stride: usize,
     pub opaque: bool,
 }
 
@@ -33,10 +34,24 @@ impl Frame {
 
     pub fn into_rgba8(self) -> Option<Vec<u8>> {
         use wgpu::TextureFormat as F;
+        let row = self.width as usize * 4;
+        let unpad = |data: Vec<u8>| {
+            if self.stride == row {
+                return data;
+            }
+            if self.stride < row {
+                return Vec::new();
+            }
+            let mut packed = Vec::with_capacity(row * self.height as usize);
+            for line in data.chunks_exact(self.stride).take(self.height as usize) {
+                packed.extend_from_slice(&line[..row]);
+            }
+            packed
+        };
         match self.format {
-            F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(self.data),
+            F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(unpad(self.data)),
             F::Bgra8Unorm | F::Bgra8UnormSrgb => {
-                let mut data = self.data;
+                let mut data = unpad(self.data);
                 swap_red_blue(&mut data);
                 Some(data)
             }
@@ -47,12 +62,57 @@ impl Frame {
 
 pub type Presenter = Arc<dyn Fn(Frame) + Send + Sync>;
 
+struct PendingFrame {
+    device: DeviceEntry,
+    texture: wgpu::Texture,
+    opaque: bool,
+}
+
+struct DeliveryState<T> {
+    in_flight: bool,
+    pending: Option<T>,
+}
+
+impl<T> Default for DeliveryState<T> {
+    fn default() -> Self {
+        Self {
+            in_flight: false,
+            pending: None,
+        }
+    }
+}
+
+impl<T> DeliveryState<T> {
+    fn enqueue(&mut self, item: T) -> (Option<T>, Option<T>) {
+        if self.in_flight {
+            (None, self.pending.replace(item))
+        } else {
+            self.in_flight = true;
+            (Some(item), None)
+        }
+    }
+
+    fn finish(&mut self) -> Option<T> {
+        match self.pending.take() {
+            Some(next) => Some(next),
+            None => {
+                self.in_flight = false;
+                None
+            }
+        }
+    }
+
+    fn clear(&mut self) -> Option<T> {
+        self.pending.take()
+    }
+}
+
 #[derive(Clone)]
 struct Shown {
     presenter: Presenter,
     width: u32,
     height: u32,
-    in_flight: Arc<Mutex<bool>>,
+    delivery: Arc<Mutex<DeliveryState<PendingFrame>>>,
 }
 
 #[derive(Clone)]
@@ -90,7 +150,7 @@ pub fn show(context_id: u32, presenter: Presenter, width: u32, height: u32) {
             presenter,
             width,
             height,
-            in_flight: Arc::default(),
+            delivery: Arc::default(),
         },
     );
 }
@@ -104,7 +164,10 @@ pub fn resize(context_id: u32, width: u32, height: u32) {
 
 pub fn hide(context_id: u32) {
     let shown = state().shown.remove(&context_id);
-    drop(shown);
+    if let Some(shown) = shown {
+        let pending = shown.delivery.lock().clear();
+        drop(pending);
+    }
 }
 
 pub fn shown_size(context_id: u32) -> Option<(u32, u32)> {
@@ -274,46 +337,72 @@ pub fn deliver(
     let Some(shown) = state().shown.get(&context_id).cloned() else {
         return Ok(false);
     };
-    {
-        let mut busy = shown.in_flight.lock();
-        if *busy {
-            return Ok(true);
-        }
-        *busy = true;
-    }
-    let readback = match Readback::copy(device, texture, None) {
-        Ok((readback, _)) => readback,
-        Err(e) => {
-            *shown.in_flight.lock() = false;
-            return Err(e);
-        }
+    let next = PendingFrame {
+        device: device.clone(),
+        texture: texture.clone(),
+        opaque,
     };
-    let Shown {
-        presenter,
-        in_flight,
-        ..
-    } = shown;
-    let done = Arc::clone(&readback.done);
-    pump::watch(&device.device, &done);
-    pending::then(
-        &done,
-        Box::new(move |outcome| {
-            let present = move || {
-                let frame = outcome
-                    .and_then(|()| readback.unpad())
-                    .map(|f| Frame { opaque, ..f });
-                *in_flight.lock() = false;
-                if let Ok(frame) = frame {
-                    presenter(frame);
-                }
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            worker::run(Box::new(present));
-            #[cfg(target_arch = "wasm32")]
-            present();
-        }),
-    );
+    let (first, replaced) = shown.delivery.lock().enqueue(next);
+    drop(replaced);
+    let Some(first) = first else {
+        return Ok(true);
+    };
+    dispatch_delivery(first, shown.presenter, shown.delivery)?;
     Ok(true)
+}
+
+fn dispatch_delivery(
+    mut current: PendingFrame,
+    presenter: Presenter,
+    delivery: Arc<Mutex<DeliveryState<PendingFrame>>>,
+) -> Result<(), NativeError> {
+    let mut first_error = None;
+    loop {
+        let readback = match Readback::copy(&current.device, &current.texture, None) {
+            Ok((readback, _)) => readback,
+            Err(e) => {
+                let err = first_error.unwrap_or(e);
+                match delivery.lock().finish() {
+                    Some(next) => {
+                        first_error = Some(err);
+                        current = next;
+                        continue;
+                    }
+                    None => return Err(err),
+                }
+            }
+        };
+        let opaque = current.opaque;
+        let done = Arc::clone(&readback.done);
+        pump::watch(&current.device.device, &done);
+        pending::then(
+            &done,
+            Box::new(move |outcome| {
+                let present = move || {
+                    let frame = outcome.and_then(|()| readback.into_padded_frame(opaque));
+                    let next = delivery.lock().finish();
+                    if let Some(next) = next {
+                        let _ = dispatch_delivery(
+                            next,
+                            Arc::clone(&presenter),
+                            Arc::clone(&delivery),
+                        );
+                    }
+                    if let Ok(frame) = frame {
+                        presenter(frame);
+                    }
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                worker::run(Box::new(present));
+                #[cfg(target_arch = "wasm32")]
+                present();
+            }),
+        );
+        return match first_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        };
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -361,6 +450,23 @@ const STAGING_GRANULE: u64 = 64 * 1024;
 
 type Staging = Arc<Mutex<Vec<wgpu::Buffer>>>;
 
+fn staging_bucket(used: u64) -> u64 {
+    let used = used.max(STAGING_GRANULE);
+    let p = used.next_power_of_two();
+    let step = (p >> 2).max(STAGING_GRANULE);
+    used.next_multiple_of(step)
+}
+
+fn return_pooled<T>(pool: &Mutex<Vec<T>>, item: T) {
+    let evicted = {
+        let mut pool = pool.lock();
+        let evicted = (pool.len() >= POOLED).then(|| pool.remove(0));
+        pool.push(item);
+        evicted
+    };
+    drop(evicted);
+}
+
 fn staging(device: &DeviceEntry, used: u64) -> wgpu::Buffer {
     let pooled = {
         let mut pool = device.staging.lock();
@@ -375,7 +481,7 @@ fn staging(device: &DeviceEntry, used: u64) -> wgpu::Buffer {
     pooled.unwrap_or_else(|| {
         device.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nsh-webgpu readback"),
-            size: used.next_multiple_of(STAGING_GRANULE),
+            size: staging_bucket(used),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         })
@@ -490,6 +596,7 @@ impl Readback {
     }
 
     fn unpad(self) -> Result<Frame, NativeError> {
+        let stride = self.row as usize;
         let mut data = Vec::new();
         let (width, height, format) = self.read_into(&mut data)?;
         Ok(Frame {
@@ -497,7 +604,30 @@ impl Readback {
             height,
             format,
             data,
+            stride,
             opaque: false,
+        })
+    }
+
+    fn into_padded_frame(self, opaque: bool) -> Result<Frame, NativeError> {
+        let mut data = Vec::new();
+        let read = self
+            .buffer
+            .slice(..self.used)
+            .get_mapped_range()
+            .map(|mapped| {
+                data.extend_from_slice(&mapped[..self.used as usize]);
+            })
+            .map_err(|e| NativeError::operation(format!("readback: {e}")));
+        self.buffer.unmap();
+        return_pooled(&self.pool, self.buffer);
+        read.map(|()| Frame {
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            data,
+            stride: self.padded_row as usize,
+            opaque,
         })
     }
 
@@ -520,12 +650,7 @@ impl Readback {
             })
             .map_err(|e| NativeError::operation(format!("readback: {e}")));
         self.buffer.unmap();
-        let mut pool = self.pool.lock();
-        if pool.len() >= POOLED {
-            pool.remove(0);
-        }
-        pool.push(self.buffer);
-        drop(pool);
+        return_pooled(&self.pool, self.buffer);
         read.map(|()| (self.width, self.height, self.format))
     }
 }
@@ -541,11 +666,16 @@ fn readbacks() -> MutexGuard<'static, FxHashMap<Id, Readback>> {
 pub fn read_texture(texture: Id) -> Result<Frame, NativeError> {
     let mut data = Vec::new();
     let (width, height, format) = read_texture_into(texture, &mut data)?;
+    let bpp = format
+        .block_copy_size(None)
+        .filter(|_| format.block_dimensions() == (1, 1))
+        .unwrap_or(0);
     Ok(Frame {
         width,
         height,
         format,
         data,
+        stride: width as usize * bpp as usize,
         opaque: false,
     })
 }
@@ -640,9 +770,17 @@ impl WgpuOffscreenCanvas {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::{Arc, Weak, mpsc},
+        time::Duration,
+    };
 
-    use super::{POOLED, Readback, STAGING_GRANULE, deliver, hide, show, staging};
+    use parking_lot::Mutex;
+
+    use super::{
+        DeliveryState, Frame, POOLED, Readback, STAGING_GRANULE, deliver, hide, return_pooled,
+        show, staging, staging_bucket,
+    };
     use crate::{api::device::DeviceEntry, pending, registry};
 
     fn device() -> (crate::registry::Id, DeviceEntry) {
@@ -764,10 +902,160 @@ mod tests {
         assert_eq!(pending::count_for(&entry.device), 0);
         assert!(entry.submits.tracked());
         let frame = rx.recv_timeout(Duration::from_secs(5)).expect("the frame");
-        assert_eq!(frame.data, pixels);
         assert!(frame.opaque);
+        assert_eq!(frame.stride, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+        assert_eq!(frame.into_rgba8().expect("rgba8"), pixels);
         hide(context);
         registry::release(id);
+    }
+
+    #[test]
+    fn delivery_state_keeps_latest_pending_frame_until_in_flight_finishes() {
+        let mut state = DeliveryState::default();
+        assert_eq!(state.enqueue(1), (Some(1), None));
+        assert_eq!(state.enqueue(2), (None, None));
+        assert_eq!(state.enqueue(3), (None, Some(2)));
+        assert_eq!(state.finish(), Some(3));
+        assert_eq!(state.finish(), None);
+        assert_eq!(state.enqueue(4), (Some(4), None));
+        assert_eq!(state.enqueue(5), (None, None));
+        assert_eq!(state.clear(), Some(5));
+        assert_eq!(state.finish(), None);
+        assert_eq!(state.enqueue(6), (Some(6), None));
+    }
+
+    #[test]
+    fn padded_frame_preserves_stride_and_into_rgba8_unpads_odd_width() {
+        let (width, height) = (6_u32, 4_u32);
+        let row = width as usize * 4;
+        let stride = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let mut expected_rgba = Vec::with_capacity(row * height as usize);
+        let mut padded_bgra = vec![0xAA_u8; stride * height as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let r = (x * 37) as u8;
+                let g = (y * 53) as u8;
+                let b = ((x + y) * 19) as u8;
+                let a = 255;
+                expected_rgba.extend_from_slice(&[r, g, b, a]);
+                let off = y * stride + x * 4;
+                padded_bgra[off..off + 4].copy_from_slice(&[b, g, r, a]);
+            }
+        }
+        let bgra = Frame {
+            width,
+            height,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            data: padded_bgra,
+            stride,
+            opaque: true,
+        };
+        assert_eq!(bgra.to_rgba8().expect("rgba8"), expected_rgba);
+        assert_eq!(bgra.into_rgba8().expect("rgba8"), expected_rgba);
+
+        let (id, entry) = device();
+        let texture = entry.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        entry.queue.write_texture(
+            texture.as_image_copy(),
+            &expected_rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row as u32),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        let (readback, submitted) = Readback::copy(&entry, &texture, None).expect("a copy");
+        entry
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submitted),
+                timeout: None,
+            })
+            .expect("the copy");
+        let frame = readback.into_padded_frame(true).expect("padded frame");
+        assert_eq!(frame.stride, stride);
+        assert_eq!(frame.data.len(), stride * height as usize);
+        assert!(frame.opaque);
+        assert_eq!(frame.into_rgba8().expect("rgba8"), expected_rgba);
+        registry::release(id);
+    }
+
+    #[test]
+    fn staging_bucket_is_monotonic_aligned_and_tight_at_hd_and_4k() {
+        let samples = [
+            0_u64,
+            1,
+            STAGING_GRANULE - 1,
+            STAGING_GRANULE,
+            STAGING_GRANULE + 1,
+            256 * 1024,
+            512 * 1024 + 1,
+            1024 * 1024,
+            1024 * 1024 + 1,
+            1920 * 1080 * 4,
+            2560 * 1440 * 4,
+            3840 * 2160 * 4,
+        ];
+        let mut prev = 0;
+        for used in samples {
+            let bucket = staging_bucket(used);
+            assert!(bucket >= used);
+            assert!(bucket >= prev);
+            assert!(bucket.is_multiple_of(STAGING_GRANULE));
+            prev = bucket;
+        }
+        for used in [1920_u64 * 1080 * 4, 3840_u64 * 2160 * 4] {
+            let bucket = staging_bucket(used);
+            assert!(bucket - used <= used / 4);
+        }
+    }
+
+    #[test]
+    fn staging_eviction_drops_lru_outside_lock_and_keeps_mru() {
+        struct DropProbe {
+            id: usize,
+            pool: Weak<Mutex<Vec<DropProbe>>>,
+            dropped: Arc<Mutex<Vec<(usize, bool)>>>,
+        }
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                if let Some(pool) = self.pool.upgrade() {
+                    let unlocked = pool.try_lock().is_some();
+                    self.dropped.lock().push((self.id, unlocked));
+                }
+            }
+        }
+
+        let pool = Arc::new(Mutex::new(Vec::new()));
+        let dropped = Arc::new(Mutex::new(Vec::new()));
+        for id in 0..=POOLED {
+            return_pooled(
+                &pool,
+                DropProbe {
+                    id,
+                    pool: Arc::downgrade(&pool),
+                    dropped: Arc::clone(&dropped),
+                },
+            );
+        }
+        let ids: Vec<usize> = pool.lock().iter().map(|p| p.id).collect();
+        assert_eq!(ids, (1..=POOLED).collect::<Vec<_>>());
+        assert_eq!(*dropped.lock(), vec![(0, true)]);
     }
 
     #[test]

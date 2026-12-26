@@ -1,18 +1,51 @@
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use nsh_core::{JsonValue, prelude::*};
 use nsh_platform_linux::{
     ComponentContext, Components, NativeComponent,
     gtk4::{self as gtk, gdk, glib, prelude::*},
 };
+use parking_lot::Mutex;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::offscreen::{self, Frame};
 use crate::api::canvas_context;
 
 pub const COMPONENT: &str = "webgpu.canvas";
 
+struct Coalescer<T> {
+    frame: Option<T>,
+    scheduled: bool,
+}
+
+impl<T> Default for Coalescer<T> {
+    fn default() -> Self {
+        Self {
+            frame: None,
+            scheduled: false,
+        }
+    }
+}
+
+impl<T> Coalescer<T> {
+    fn replace(&mut self, frame: T) -> (Option<T>, bool) {
+        let stale = self.frame.replace(frame);
+        let should_schedule = !std::mem::replace(&mut self.scheduled, true);
+        (stale, should_schedule)
+    }
+
+    fn take(&mut self) -> Option<T> {
+        self.scheduled = false;
+        self.frame.take()
+    }
+}
+
+static PENDING: Mutex<FxHashMap<u32, Coalescer<Frame>>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
 thread_local! {
-            static PICTURES: RefCell<BTreeMap<u32, gtk::Picture>> = const { RefCell::new(BTreeMap::new()) };
+    static PICTURES: RefCell<FxHashMap<u32, gtk::Picture>> =
+        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
 }
 
 #[native_components(linux)]
@@ -41,12 +74,13 @@ impl Canvas {
         picture.set_vexpand(true);
         let context_id = Rc::new(RefCell::new(0_u32));
         let id = Rc::clone(&context_id);
-        let last = RefCell::new((0_u32, 0_u32));
+        let last = RefCell::new((0_i32, 0_i32, 0_i32));
         let tick = picture.add_tick_callback(move |widget, _clock| {
-            let size = pixel_size(widget.upcast_ref());
+            let key = (widget.width(), widget.height(), widget.scale_factor());
             let id = *id.borrow();
-            if id != 0 && *last.borrow() != size {
-                *last.borrow_mut() = size;
+            if id != 0 && *last.borrow() != key {
+                *last.borrow_mut() = key;
+                let size = pixel_size(widget.upcast_ref());
                 offscreen::resize(id, size.0, size.1);
                 report(id, widget.upcast_ref());
             }
@@ -69,6 +103,8 @@ impl Canvas {
 
     fn hide(id: u32) {
         offscreen::hide(id);
+        let stale = PENDING.lock().remove(&id);
+        drop(stale);
         canvas_context::view_gone(id);
         PICTURES.with(|p| p.borrow_mut().remove(&id));
     }
@@ -131,7 +167,18 @@ fn pixel_size(widget: &gtk::Widget) -> (u32, u32) {
 }
 
 fn post(id: u32, frame: Frame) {
+    let (stale, schedule) = {
+        let mut pending = PENDING.lock();
+        pending.entry(id).or_default().replace(frame)
+    };
+    drop(stale);
+    if !schedule {
+        return;
+    }
     glib::MainContext::default().invoke(move || {
+        let Some(frame) = PENDING.lock().get_mut(&id).and_then(Coalescer::take) else {
+            return;
+        };
         let Some(picture) = PICTURES.with(|p| p.borrow().get(&id).cloned()) else {
             return;
         };
@@ -155,13 +202,39 @@ fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
             return None;
         }
     };
-    let stride = frame.width as usize * bpp;
+    let min_row = frame.width as usize * bpp;
+    if frame.stride < min_row || frame.data.len() < frame.stride * frame.height as usize {
+        log::warn!(
+            "webgpu.canvas: invalid frame buffer ({}x{}, stride {}, {} bytes)",
+            frame.width,
+            frame.height,
+            frame.stride,
+            frame.data.len()
+        );
+        return None;
+    }
     let bytes = glib::Bytes::from_owned(frame.data);
     Some(gdk::MemoryTexture::new(
         frame.width as i32,
         frame.height as i32,
         format,
         &bytes,
-        stride,
+        frame.stride,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coalescer;
+
+    #[test]
+    fn coalescer_keeps_latest_and_schedules_once_until_taken() {
+        let mut coalescer = Coalescer::default();
+        assert_eq!(coalescer.replace(1), (None, true));
+        assert_eq!(coalescer.replace(2), (Some(1), false));
+        assert_eq!(coalescer.replace(3), (Some(2), false));
+        assert_eq!(coalescer.take(), Some(3));
+        assert_eq!(coalescer.take(), None);
+        assert_eq!(coalescer.replace(4), (None, true));
+    }
 }
