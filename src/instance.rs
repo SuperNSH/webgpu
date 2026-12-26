@@ -1,55 +1,121 @@
 use std::sync::LazyLock;
+#[cfg(windows)]
+use std::sync::OnceLock;
+
+#[cfg(not(target_arch = "wasm32"))]
+use parking_lot::Mutex;
+
+#[cfg(not(target_arch = "wasm32"))]
+type CachedAdapters = (Vec<wgpu::Adapter>, Vec<wgpu::DeviceType>);
+
+#[cfg(not(target_arch = "wasm32"))]
+// why: wgpu-hal GL adapters share one EGL context with separate locks, so re-enumerating concurrently panics with EGL_BAD_ACCESS.
+static ADAPTERS: Mutex<Option<CachedAdapters>> = Mutex::new(None);
+
+#[cfg(windows)]
+static DX12_ONLY: OnceLock<bool> = OnceLock::new();
 
 static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
-    #[allow(unused_mut)]
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     #[cfg(target_os = "android")]
-    if let Some(backends) = android_backends(std::env::var_os("WGPU_BACKEND").is_some(), || {
-        let mut probe = wgpu::InstanceDescriptor::new_without_display_handle();
-        probe.backends = wgpu::Backends::VULKAN;
-        let vulkan = wgpu::Instance::new(probe);
-        !pollster::block_on(vulkan.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty()
-    }) {
-        desc.backends = backends;
+    {
+        let mut probed: Option<(wgpu::Instance, Vec<wgpu::Adapter>)> = None;
+        // why: ANativeWindow allows one producer API, so mixing Vulkan and GL makes GL surface creation fail with EGL_BAD_ALLOC.
+        let backends = android_backends(std::env::var_os("WGPU_BACKEND").is_some(), || {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            desc.backends = wgpu::Backends::VULKAN;
+            let vulkan = wgpu::Instance::new(desc);
+            let adapters = pollster::block_on(vulkan.enumerate_adapters(wgpu::Backends::VULKAN));
+            if adapters.is_empty() {
+                false
+            } else {
+                probed = Some((vulkan, adapters));
+                true
+            }
+        });
+        if backends == Some(wgpu::Backends::VULKAN)
+            && let Some((vulkan, adapters)) = probed
+        {
+            seed_adapters(adapters);
+            return vulkan;
+        }
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if let Some(backends) = backends {
+            desc.backends = backends;
+        }
+        wgpu::Instance::new(desc)
     }
     #[cfg(windows)]
-    if dx12_only() {
+    {
+        if std::env::var_os("WGPU_BACKEND").is_some() {
+            let _ = DX12_ONLY.set(false);
+            return wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            );
+        }
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         desc.backends = wgpu::Backends::DX12;
+        let dx12 = wgpu::Instance::new(desc);
+        let adapters = pollster::block_on(dx12.enumerate_adapters(wgpu::Backends::DX12));
+        if !adapters.is_empty() {
+            let _ = DX12_ONLY.set(true);
+            seed_adapters(adapters);
+            return dx12;
+        }
+        let _ = DX12_ONLY.set(false);
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
     }
-    wgpu::Instance::new(desc)
+    #[cfg(not(any(target_os = "android", windows)))]
+    {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+    }
 });
 
 #[cfg(windows)]
 pub fn dx12_only() -> bool {
-    static DX12: LazyLock<bool> = LazyLock::new(|| {
-        if std::env::var_os("WGPU_BACKEND").is_some() {
-            return false;
-        }
-        let mut probe = wgpu::InstanceDescriptor::new_without_display_handle();
-        probe.backends = wgpu::Backends::DX12;
-        let dx12 = wgpu::Instance::new(probe);
-        !pollster::block_on(dx12.enumerate_adapters(wgpu::Backends::DX12)).is_empty()
-    });
-    *DX12
+    let _ = LazyLock::force(&INSTANCE);
+    *DX12_ONLY.get().unwrap_or(&false)
 }
 
 pub fn instance() -> &'static wgpu::Instance {
     &INSTANCE
 }
 
-pub fn request_adapter(options: &RequestAdapter) -> Option<wgpu::Adapter> {
+#[cfg(not(target_arch = "wasm32"))]
+fn cache_entry(adapters: Vec<wgpu::Adapter>) -> CachedAdapters {
+    let types = adapters
+        .iter()
+        .map(|adapter| adapter.get_info().device_type)
+        .collect();
+    (adapters, types)
+}
+
+#[cfg(any(windows, target_os = "android"))]
+fn seed_adapters(adapters: Vec<wgpu::Adapter>) {
+    *ADAPTERS.lock() = Some(cache_entry(adapters));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn enumerate(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::sync::{Mutex, PoisonError};
-        static ADAPTERS: Mutex<Vec<wgpu::Adapter>> = Mutex::new(Vec::new());
-        let mut adapters = ADAPTERS.lock().unwrap_or_else(PoisonError::into_inner);
-        if adapters.is_empty() {
-            *adapters = pollster::block_on(instance().enumerate_adapters(wgpu::Backends::all()));
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        let vulkan = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        if !vulkan.is_empty() {
+            return vulkan;
         }
-        let types: Vec<_> = adapters.iter().map(|a| a.get_info().device_type).collect();
-        choose(&types, options).map(|index| adapters[index].clone())
+        return pollster::block_on(instance.enumerate_adapters(wgpu::Backends::GL));
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+}
+
+pub fn request_adapter(options: &RequestAdapter) -> Option<wgpu::Adapter> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let instance = instance();
+        let mut cache = ADAPTERS.lock();
+        let (adapters, types) = cache.get_or_insert_with(|| cache_entry(enumerate(instance)));
+        choose(types, options).map(|index| adapters[index].clone())
+    }
+    #[cfg(target_arch = "wasm32")]
     {
         pollster::block_on(instance().request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: options.power_preference,
@@ -70,7 +136,7 @@ pub struct RequestAdapter {
 pub fn choose(types: &[wgpu::DeviceType], options: &RequestAdapter) -> Option<usize> {
     use wgpu::{DeviceType as T, PowerPreference as P};
     let order = |t: T| match (t, options.power_preference) {
-        (_, P::None) => 0,
+        (T::IntegratedGpu | T::DiscreteGpu, P::None) => 0,
         (T::IntegratedGpu, P::LowPower) | (T::DiscreteGpu, P::HighPerformance) => 1,
         (T::DiscreteGpu, P::LowPower) | (T::IntegratedGpu, P::HighPerformance) => 2,
         (T::Other, _) => 3,
@@ -113,16 +179,22 @@ mod tests {
     }
 
     #[test]
-    fn chooses_as_wgpu_core_does() {
+    fn chooses_hardware_before_software() {
         let types = [T::Cpu, T::IntegratedGpu, T::DiscreteGpu, T::Other];
-        assert_eq!(choose(&types, &options(P::None, false)), Some(0));
+        let none = options(P::None, false);
+        assert_eq!(choose(&types, &none), Some(1));
+        assert_eq!(choose(&[T::VirtualGpu, T::DiscreteGpu], &none), Some(1));
+        assert_eq!(choose(&[T::Cpu, T::VirtualGpu], &none), Some(1));
+        assert_eq!(choose(&[T::Other, T::IntegratedGpu], &none), Some(1));
+        assert_eq!(choose(&[T::Cpu], &none), Some(0));
         assert_eq!(choose(&types, &options(P::LowPower, false)), Some(1));
         assert_eq!(choose(&types, &options(P::HighPerformance, false)), Some(2));
         let twice = [T::Cpu, T::Cpu];
         assert_eq!(choose(&twice, &options(P::LowPower, false)), Some(0));
+        assert_eq!(choose(&types, &options(P::None, true)), Some(0));
         assert_eq!(choose(&types[1..], &options(P::None, true)), None);
         assert_eq!(choose(&types, &options(P::HighPerformance, true)), Some(0));
-        assert_eq!(choose(&[], &options(P::None, false)), None);
+        assert_eq!(choose(&[], &none), None);
     }
 
     #[test]
