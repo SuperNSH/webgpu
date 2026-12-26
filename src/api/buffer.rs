@@ -322,7 +322,6 @@ impl WgpuBuffer {
                     "mapAsync: [{offset}, {offset} + {size}) must start at a multiple of 8, have a size that is a multiple of 4 and fit in {total} bytes"
                 ));
             }
-            device.queue.submit([]);
             let (ticket, slot) = pending::start(&device.device);
             entry.set_map_state(MapState::Pending(Arc::clone(&slot)));
             let map = Arc::clone(&entry.map);

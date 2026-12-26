@@ -7,10 +7,10 @@ use crate::{
         command_buffer::CommandBufferEntry,
         command_encoder::enforce_u64,
         device::DeviceEntry,
-        image_bitmap::{ImageBitmapEntry, convert_alpha},
+        image_bitmap::{ImageBitmapEntry, convert_pixel_alpha},
         texture::TextureEntry,
     },
-    bytes::{Bytes, swap_red_blue},
+    bytes::Bytes,
     convert::{Dict, FromJson, TexelCopyTextureInfo, read},
     error::{GpuErrorKind, NativeError, guard},
     pending, pump, registry,
@@ -115,22 +115,27 @@ const LINEAR_TO_SRGB: [u8; LINEAR_STEPS + 1] = {
     table
 };
 
-fn srgb_to_display_p3(data: &mut [u8]) {
+fn srgb_pixel_to_display_p3(px: &mut [u8; 4]) {
     const M: [[f32; 3]; 3] = [
         [0.822_462_1, 0.177_538, 0.0],
         [0.033_194_2, 0.966_805_8, 0.0],
         [0.017_082_7, 0.072_397_4, 0.910_519_9],
     ];
-    for px in data.as_chunks_mut::<4>().0 {
-        let lin = [0, 1, 2].map(|c| SRGB_TO_LINEAR[usize::from(px[c])]);
-        for (c, row) in M.iter().enumerate() {
-            let v = row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2];
-            px[c] = LINEAR_TO_SRGB[(v.clamp(0.0, 1.0) * LINEAR_STEPS as f32).round() as usize];
-        }
+    let lin = [0, 1, 2].map(|c| SRGB_TO_LINEAR[usize::from(px[c])]);
+    for (c, row) in M.iter().enumerate() {
+        let v = row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2];
+        px[c] = LINEAR_TO_SRGB[(v.clamp(0.0, 1.0) * LINEAR_STEPS as f32).round() as usize];
     }
 }
 
-fn f16_bits(v: f32) -> u16 {
+#[cfg(test)]
+fn srgb_to_display_p3(data: &mut [u8]) {
+    for px in data.as_chunks_mut::<4>().0 {
+        srgb_pixel_to_display_p3(px);
+    }
+}
+
+const fn f16_bits(v: f32) -> u16 {
     let bits = v.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
@@ -141,7 +146,7 @@ fn f16_bits(v: f32) -> u16 {
         }
         let m = (mant | 0x80_0000) >> (1 - exp);
         let round = (m & 0x1fff) > 0x1000 || ((m & 0x1fff) == 0x1000 && (m & 0x2000) != 0);
-        return sign | ((m >> 13) as u16 + u16::from(round));
+        return sign | ((m >> 13) as u16 + round as u16);
     }
     if exp >= 31 {
         return sign | 0x7c00;
@@ -149,59 +154,205 @@ fn f16_bits(v: f32) -> u16 {
     let half = sign | ((exp as u16) << 10) | ((mant >> 13) as u16);
     let rest = mant & 0x1fff;
     let round = rest > 0x1000 || (rest == 0x1000 && (half & 1) == 1);
-    half + u16::from(round)
+    half + round as u16
 }
 
-fn encode(mut rgba: Vec<u8>, format: wgpu::TextureFormat) -> Option<(Vec<u8>, u32)> {
+const U8_TO_F32: [f32; 256] = {
+    let mut table = [0.0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    table
+};
+
+const U8_TO_F16: [u16; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = f16_bits(U8_TO_F32[i]);
+        i += 1;
+    }
+    table
+};
+
+fn texel_size(format: wgpu::TextureFormat) -> Option<usize> {
     use wgpu::TextureFormat as F;
-    let unit = |v: u8| f32::from(v) / 255.0;
-    let texel_size = match format {
-        F::Rgba8Unorm | F::Rgba8UnormSrgb => return Some((rgba, 4)),
-        F::Bgra8Unorm | F::Bgra8UnormSrgb => {
-            swap_red_blue(&mut rgba);
-            return Some((rgba, 4));
-        }
+    Some(match format {
         F::R8Unorm => 1,
         F::Rg8Unorm | F::R16Float => 2,
-        F::Rg16Float | F::R32Float | F::Rgb10a2Unorm => 4,
+        F::Rgba8Unorm
+        | F::Rgba8UnormSrgb
+        | F::Bgra8Unorm
+        | F::Bgra8UnormSrgb
+        | F::Rg16Float
+        | F::R32Float
+        | F::Rgb10a2Unorm => 4,
         F::Rgba16Float | F::Rg32Float => 8,
         F::Rgba32Float => 16,
         _ => return None,
-    };
-    let pixels = rgba.as_chunks::<4>().0.iter();
-    let mut bytes = Vec::with_capacity(pixels.len() * texel_size);
-    match format {
-        F::R8Unorm => bytes.extend(pixels.map(|p| p[0])),
-        F::Rg8Unorm => bytes.extend(pixels.flat_map(|p| [p[0], p[1]])),
-        F::R16Float => bytes.extend(pixels.flat_map(|p| f16_bits(unit(p[0])).to_le_bytes())),
-        F::Rg16Float => bytes.extend(
-            pixels
-                .flat_map(|p| [p[0], p[1]].map(|v| f16_bits(unit(v)).to_le_bytes()))
-                .flatten(),
-        ),
-        F::Rgba16Float => bytes.extend(
-            pixels
-                .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| f16_bits(unit(v)).to_le_bytes()))
-                .flatten(),
-        ),
-        F::R32Float => bytes.extend(pixels.flat_map(|p| unit(p[0]).to_le_bytes())),
-        F::Rg32Float => bytes.extend(
-            pixels
-                .flat_map(|p| [p[0], p[1]].map(|v| unit(v).to_le_bytes()))
-                .flatten(),
-        ),
-        F::Rgba32Float => bytes.extend(
-            pixels
-                .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| unit(v).to_le_bytes()))
-                .flatten(),
-        ),
-        _ => bytes.extend(pixels.flat_map(|p| {
-            let ten = |v: u8| ((f32::from(v) / 255.0) * 1023.0).round() as u32;
-            let two = ((f32::from(p[3]) / 255.0) * 3.0).round() as u32;
-            (ten(p[0]) | (ten(p[1]) << 10) | (ten(p[2]) << 20) | (two << 30)).to_le_bytes()
-        })),
+    })
+}
+
+fn transform_pixel(px: &mut [u8; 4], src_premul: bool, dst_premul: bool, display_p3: bool) {
+    if display_p3 {
+        if src_premul {
+            convert_pixel_alpha(px, false);
+        }
+        srgb_pixel_to_display_p3(px);
+        if dst_premul {
+            convert_pixel_alpha(px, true);
+        }
+    } else if src_premul != dst_premul {
+        convert_pixel_alpha(px, dst_premul);
     }
-    Some((bytes, texel_size as u32))
+}
+
+struct CopyRegion<'a> {
+    src: &'a [u8],
+    src_row: usize,
+    origin_x: usize,
+    origin_y: usize,
+    width: usize,
+    height: usize,
+    flip_y: bool,
+    src_premul: bool,
+    dst_premul: bool,
+    display_p3: bool,
+}
+
+impl CopyRegion<'_> {
+    fn write(&self, out: &mut Vec<u8>, mut emit: impl FnMut(&mut Vec<u8>, [u8; 4])) {
+        let row_bytes = self.width * 4;
+        let start_x = self.origin_x * 4;
+        let needs_transform = self.display_p3 || self.src_premul != self.dst_premul;
+        for row in 0..self.height {
+            let y = if self.flip_y {
+                self.height - 1 - row
+            } else {
+                row
+            };
+            let start = (self.origin_y + y) * self.src_row + start_x;
+            let slice = &self.src[start..start + row_bytes];
+            if needs_transform {
+                for p in slice.as_chunks::<4>().0 {
+                    let mut px = *p;
+                    transform_pixel(&mut px, self.src_premul, self.dst_premul, self.display_p3);
+                    emit(out, px);
+                }
+            } else {
+                for p in slice.as_chunks::<4>().0 {
+                    emit(out, *p);
+                }
+            }
+        }
+    }
+}
+
+fn encode_region(
+    flip_y: bool,
+    origin: wgpu::Origin3d,
+    size: (usize, usize),
+    bitmap: &ImageBitmapEntry,
+    format: wgpu::TextureFormat,
+    dst_premul: bool,
+    display_p3: bool,
+) -> Option<(Vec<u8>, u32)> {
+    use wgpu::TextureFormat as F;
+    let bpp = texel_size(format)?;
+    let (width, height) = size;
+    let mut out = Vec::with_capacity(width * height * bpp);
+    if width == 0 || height == 0 {
+        return Some((out, bpp as u32));
+    }
+    let region = CopyRegion {
+        src: &bitmap.pixels,
+        src_row: bitmap.width as usize * 4,
+        origin_x: origin.x as usize,
+        origin_y: origin.y as usize,
+        width,
+        height,
+        flip_y,
+        src_premul: bitmap.premultiplied,
+        dst_premul,
+        display_p3,
+    };
+    let needs_transform = display_p3 || bitmap.premultiplied != dst_premul;
+    if !needs_transform && matches!(format, F::Rgba8Unorm | F::Rgba8UnormSrgb) {
+        let row_bytes = width * 4;
+        let start_x = region.origin_x * 4;
+        for row in 0..height {
+            let y = if flip_y { height - 1 - row } else { row };
+            let start = (region.origin_y + y) * region.src_row + start_x;
+            out.extend_from_slice(&region.src[start..start + row_bytes]);
+        }
+        return Some((out, bpp as u32));
+    }
+    match format {
+        F::Rgba8Unorm | F::Rgba8UnormSrgb => {
+            region.write(&mut out, |out, p| out.extend_from_slice(&p));
+        }
+        F::Bgra8Unorm | F::Bgra8UnormSrgb => {
+            region.write(&mut out, |out, p| {
+                out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            });
+        }
+        F::R8Unorm => {
+            region.write(&mut out, |out, p| out.push(p[0]));
+        }
+        F::Rg8Unorm => {
+            region.write(&mut out, |out, p| out.extend_from_slice(&[p[0], p[1]]));
+        }
+        F::R16Float => {
+            region.write(&mut out, |out, p| {
+                out.extend_from_slice(&U8_TO_F16[usize::from(p[0])].to_le_bytes());
+            });
+        }
+        F::Rg16Float => {
+            region.write(&mut out, |out, p| {
+                for c in [p[0], p[1]] {
+                    out.extend_from_slice(&U8_TO_F16[usize::from(c)].to_le_bytes());
+                }
+            });
+        }
+        F::Rgba16Float => {
+            region.write(&mut out, |out, p| {
+                for c in p {
+                    out.extend_from_slice(&U8_TO_F16[usize::from(c)].to_le_bytes());
+                }
+            });
+        }
+        F::R32Float => {
+            region.write(&mut out, |out, p| {
+                out.extend_from_slice(&U8_TO_F32[usize::from(p[0])].to_le_bytes());
+            });
+        }
+        F::Rg32Float => {
+            region.write(&mut out, |out, p| {
+                for c in [p[0], p[1]] {
+                    out.extend_from_slice(&U8_TO_F32[usize::from(c)].to_le_bytes());
+                }
+            });
+        }
+        F::Rgba32Float => {
+            region.write(&mut out, |out, p| {
+                for c in p {
+                    out.extend_from_slice(&U8_TO_F32[usize::from(c)].to_le_bytes());
+                }
+            });
+        }
+        F::Rgb10a2Unorm => {
+            region.write(&mut out, |out, p| {
+                let ten = |v: u8| (U8_TO_F32[usize::from(v)] * 1023.0).round() as u32;
+                let two = (U8_TO_F32[usize::from(p[3])] * 3.0).round() as u32;
+                let packed = ten(p[0]) | (ten(p[1]) << 10) | (ten(p[2]) << 20) | (two << 30);
+                out.extend_from_slice(&packed.to_le_bytes());
+            });
+        }
+        _ => return None,
+    }
+    Some((out, bpp as u32))
 }
 
 fn can_copy_directly(
@@ -309,7 +460,6 @@ impl WgpuQueue {
     pub fn on_submitted_work_done(device: u32) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            entry.queue.submit([]);
             let (ticket, slot) = pending::start(&entry.device);
             entry
                 .queue
@@ -461,26 +611,15 @@ impl WgpuQueue {
                     return Ok(());
                 }
             }
-            let src_row = bitmap.width as usize * 4;
-            let mut staged = vec![0u8; w * h * 4];
-            for row in 0..h {
-                let src_y = origin.y as usize + if source.flip_y { h - 1 - row } else { row };
-                let start = src_y * src_row + origin.x as usize * 4;
-                staged[row * w * 4..(row + 1) * w * 4]
-                    .copy_from_slice(&bitmap.pixels[start..start + w * 4]);
-            }
-            if destination.color_space == Some("display-p3") {
-                convert_alpha(&mut staged, bitmap.premultiplied, false);
-                srgb_to_display_p3(&mut staged);
-                convert_alpha(&mut staged, false, destination.premultiplied_alpha);
-            } else {
-                convert_alpha(
-                    &mut staged,
-                    bitmap.premultiplied,
-                    destination.premultiplied_alpha,
-                );
-            }
-            let Some((texels, texel_size)) = encode(staged, format) else {
+            let Some((texels, texel_size)) = encode_region(
+                source.flip_y,
+                origin,
+                (w, h),
+                &bitmap,
+                format,
+                destination.premultiplied_alpha,
+                destination.color_space == Some("display-p3"),
+            ) else {
                 entry.report(
                     GpuErrorKind::Validation,
                     format!(
@@ -592,20 +731,245 @@ mod tests {
         }
     }
 
-    #[test]
-    fn eight_bit_targets_take_the_staged_pixels_without_copying() {
-        for format in [
-            wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-        ] {
-            let staged = vec![1, 2, 3, 4, 5, 6, 7, 8];
-            let address = staged.as_ptr();
-            let (texels, size) = encode(staged, format).expect("an 8-bit format");
-            assert_eq!(size, 4);
-            assert_eq!(texels.as_ptr(), address, "{format:?}");
+    fn reference_encode_region(
+        flip_y: bool,
+        origin: wgpu::Origin3d,
+        size: (usize, usize),
+        bitmap: &ImageBitmapEntry,
+        format: wgpu::TextureFormat,
+        dst_premul: bool,
+        display_p3: bool,
+    ) -> Option<(Vec<u8>, u32)> {
+        use wgpu::TextureFormat as F;
+        let (w, h) = size;
+        let src_row = bitmap.width as usize * 4;
+        let mut staged = vec![0u8; w * h * 4];
+        for row in 0..h {
+            let src_y = origin.y as usize + if flip_y { h - 1 - row } else { row };
+            let start = src_y * src_row + origin.x as usize * 4;
+            staged[row * w * 4..(row + 1) * w * 4]
+                .copy_from_slice(&bitmap.pixels[start..start + w * 4]);
         }
-        let (bgra, _) = encode(vec![1, 2, 3, 4], wgpu::TextureFormat::Bgra8Unorm).expect("bgra");
-        assert_eq!(bgra, [3, 2, 1, 4]);
+        if display_p3 {
+            crate::api::image_bitmap::convert_alpha(&mut staged, bitmap.premultiplied, false);
+            reference_display_p3(&mut staged);
+            crate::api::image_bitmap::convert_alpha(&mut staged, false, dst_premul);
+        } else {
+            crate::api::image_bitmap::convert_alpha(&mut staged, bitmap.premultiplied, dst_premul);
+        }
+        let unit = |v: u8| f32::from(v) / 255.0;
+        let texel_size = match format {
+            F::Rgba8Unorm | F::Rgba8UnormSrgb => return Some((staged, 4)),
+            F::Bgra8Unorm | F::Bgra8UnormSrgb => {
+                crate::bytes::swap_red_blue(&mut staged);
+                return Some((staged, 4));
+            }
+            F::R8Unorm => 1,
+            F::Rg8Unorm | F::R16Float => 2,
+            F::Rg16Float | F::R32Float | F::Rgb10a2Unorm => 4,
+            F::Rgba16Float | F::Rg32Float => 8,
+            F::Rgba32Float => 16,
+            _ => return None,
+        };
+        let pixels = staged.as_chunks::<4>().0.iter();
+        let mut bytes = Vec::with_capacity(pixels.len() * texel_size);
+        match format {
+            F::R8Unorm => bytes.extend(pixels.map(|p| p[0])),
+            F::Rg8Unorm => bytes.extend(pixels.flat_map(|p| [p[0], p[1]])),
+            F::R16Float => bytes.extend(pixels.flat_map(|p| f16_bits(unit(p[0])).to_le_bytes())),
+            F::Rg16Float => bytes.extend(
+                pixels
+                    .flat_map(|p| [p[0], p[1]].map(|v| f16_bits(unit(v)).to_le_bytes()))
+                    .flatten(),
+            ),
+            F::Rgba16Float => bytes.extend(
+                pixels
+                    .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| f16_bits(unit(v)).to_le_bytes()))
+                    .flatten(),
+            ),
+            F::R32Float => bytes.extend(pixels.flat_map(|p| unit(p[0]).to_le_bytes())),
+            F::Rg32Float => bytes.extend(
+                pixels
+                    .flat_map(|p| [p[0], p[1]].map(|v| unit(v).to_le_bytes()))
+                    .flatten(),
+            ),
+            F::Rgba32Float => bytes.extend(
+                pixels
+                    .flat_map(|p| [p[0], p[1], p[2], p[3]].map(|v| unit(v).to_le_bytes()))
+                    .flatten(),
+            ),
+            _ => bytes.extend(pixels.flat_map(|p| {
+                let ten = |v: u8| ((f32::from(v) / 255.0) * 1023.0).round() as u32;
+                let two = ((f32::from(p[3]) / 255.0) * 3.0).round() as u32;
+                (ten(p[0]) | (ten(p[1]) << 10) | (ten(p[2]) << 20) | (two << 30)).to_le_bytes()
+            })),
+        }
+        Some((bytes, texel_size as u32))
+    }
+
+    #[test]
+    fn u8_float_tables_match_runtime_conversion() {
+        for i in 0..=255u8 {
+            let expected_f32 = f32::from(i) / 255.0;
+            assert_eq!(
+                U8_TO_F32[usize::from(i)].to_bits(),
+                expected_f32.to_bits(),
+                "{i}"
+            );
+            assert_eq!(U8_TO_F16[usize::from(i)], f16_bits(expected_f32), "{i}");
+        }
+    }
+
+    #[test]
+    fn fused_encode_region_matches_multi_pass_reference() {
+        use wgpu::TextureFormat as F;
+        let straight_pixels = vec![
+            10, 20, 30, 0, 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 200, 100, 50, 255,
+            180, 90, 45, 128, 17, 34, 51, 64, 240, 120, 60, 192, 128, 255, 0, 255, 5, 10, 15, 255,
+            100, 100, 100, 255, 90, 60, 30, 128, 12, 24, 36, 0, 255, 255, 255, 255, 70, 80, 90,
+            255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255,
+        ];
+        let mut premul_pixels = straight_pixels.clone();
+        crate::api::image_bitmap::convert_alpha(&mut premul_pixels, false, true);
+        let origin = wgpu::Origin3d { x: 1, y: 1, z: 0 };
+        let formats = [
+            F::Rgba8Unorm,
+            F::Rgba8UnormSrgb,
+            F::Bgra8Unorm,
+            F::Bgra8UnormSrgb,
+            F::R8Unorm,
+            F::Rg8Unorm,
+            F::R16Float,
+            F::Rg16Float,
+            F::Rgba16Float,
+            F::R32Float,
+            F::Rg32Float,
+            F::Rgba32Float,
+            F::Rgb10a2Unorm,
+        ];
+        for (src_premul, pixels) in [(false, &straight_pixels), (true, &premul_pixels)] {
+            let bitmap = ImageBitmapEntry {
+                width: 5,
+                height: 4,
+                pixels: std::sync::Arc::new(pixels.clone()),
+                premultiplied: src_premul,
+            };
+            for flip_y in [false, true] {
+                for dst_premul in [false, true] {
+                    for display_p3 in [false, true] {
+                        for format in formats {
+                            let (got, got_bpp) = encode_region(
+                                flip_y,
+                                origin,
+                                (3, 2),
+                                &bitmap,
+                                format,
+                                dst_premul,
+                                display_p3,
+                            )
+                            .expect("supported format");
+                            let (want, want_bpp) = reference_encode_region(
+                                flip_y,
+                                origin,
+                                (3, 2),
+                                &bitmap,
+                                format,
+                                dst_premul,
+                                display_p3,
+                            )
+                            .expect("supported format");
+                            assert_eq!(got_bpp, want_bpp, "{format:?}");
+                            if !display_p3 {
+                                assert_eq!(
+                                    got, want,
+                                    "{format:?} flip={flip_y} src={src_premul} dst={dst_premul}"
+                                );
+                                continue;
+                            }
+                            assert_eq!(got.len(), want.len());
+                            let case = format!(
+                                "{format:?} flip={flip_y} src={src_premul} dst={dst_premul}"
+                            );
+                            match format {
+                                F::R16Float | F::Rg16Float | F::Rgba16Float => {
+                                    let decode = |h: u16| {
+                                        let e = ((h >> 10) & 0x1f) as i32;
+                                        let m = f32::from(h & 0x3ff);
+                                        if e == 0 {
+                                            m / 1024.0 * 2f32.powi(-14)
+                                        } else {
+                                            2f32.powi(e - 15) * (1.0 + m / 1024.0)
+                                        }
+                                    };
+                                    let got_h = got.as_chunks::<2>().0;
+                                    let want_h = want.as_chunks::<2>().0;
+                                    for (g, w) in got_h.iter().zip(want_h) {
+                                        let gh = u16::from_le_bytes(*g);
+                                        let wh = u16::from_le_bytes(*w);
+                                        assert!(
+                                            (decode(gh) - decode(wh)).abs() <= 1.0 / 255.0 + 1e-3,
+                                            "{case}: {gh:#x} vs {wh:#x}"
+                                        );
+                                    }
+                                }
+                                F::R32Float | F::Rg32Float | F::Rgba32Float => {
+                                    let got_f = got.as_chunks::<4>().0;
+                                    let want_f = want.as_chunks::<4>().0;
+                                    for (g, w) in got_f.iter().zip(want_f) {
+                                        let gf = f32::from_le_bytes(*g);
+                                        let wf = f32::from_le_bytes(*w);
+                                        assert!(
+                                            (gf - wf).abs() <= 1.0 / 255.0 + 1e-6,
+                                            "{case}: {gf} vs {wf}"
+                                        );
+                                    }
+                                }
+                                F::Rgb10a2Unorm => {
+                                    let got_u = got.as_chunks::<4>().0;
+                                    let want_u = want.as_chunks::<4>().0;
+                                    for (g, w) in got_u.iter().zip(want_u) {
+                                        let gv = u32::from_le_bytes(*g);
+                                        let wv = u32::from_le_bytes(*w);
+                                        for shift in [0, 10, 20] {
+                                            let gc = (gv >> shift) & 0x3ff;
+                                            let wc = (wv >> shift) & 0x3ff;
+                                            assert!(
+                                                gc.abs_diff(wc) <= 5,
+                                                "{case} shift={shift}: {gc} vs {wc}"
+                                            );
+                                        }
+                                        assert_eq!(gv >> 30, wv >> 30);
+                                    }
+                                }
+                                _ => {
+                                    for (g, w) in got.iter().zip(&want) {
+                                        assert!(g.abs_diff(*w) <= 1, "{case}: {g} vs {w}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let bitmap = ImageBitmapEntry {
+            width: 5,
+            height: 4,
+            pixels: std::sync::Arc::new(straight_pixels),
+            premultiplied: false,
+        };
+        let empty = encode_region(false, origin, (0, 0), &bitmap, F::Rgba8Uint, false, false);
+        assert!(empty.is_none());
+        let bad = encode_region(false, origin, (2, 1), &bitmap, F::Rgba8Uint, false, false);
+        assert!(bad.is_none());
+        assert_eq!(
+            encode_region(false, origin, (0, 2), &bitmap, F::Bgra8Unorm, false, false),
+            Some((Vec::new(), 4))
+        );
+        assert_eq!(
+            encode_region(false, origin, (2, 0), &bitmap, F::Bgra8Unorm, false, false),
+            Some((Vec::new(), 4))
+        );
     }
 
     #[test]
