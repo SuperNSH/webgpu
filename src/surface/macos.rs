@@ -1,24 +1,47 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+};
 
 use nsh_core::{JsonValue, prelude::*};
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained},
+    sel,
 };
-use objc2_app_kit::{NSResponder, NSScreen, NSView};
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_app_kit::{
+    NSResponder, NSScreen, NSView, NSWindowDidChangeOcclusionStateNotification,
+    NSWindowOcclusionState,
+};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+};
 use objc2_quartz_core::CAMetalLayer;
 
-use super::apple::{self, COMPONENT, CanvasProps};
+use super::apple::{self, COMPONENT, CanvasProps, PropChange};
+use crate::api::canvas_context;
 
-#[derive(Default)]
+const UNSET: (f64, f64, f64) = (-1.0, -1.0, -1.0);
+
 pub(crate) struct CanvasViewIvars {
     context_id: Cell<u32>,
+    layer: OnceCell<Retained<CAMetalLayer>>,
+    last: Cell<(f64, f64, f64)>,
+}
+
+impl Default for CanvasViewIvars {
+    fn default() -> Self {
+        Self {
+            context_id: Cell::new(0),
+            layer: OnceCell::new(),
+            last: Cell::new(UNSET),
+        }
+    }
 }
 
 define_class!(
-        #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "NshWebGPUCanvasView"]
     #[ivars = CanvasViewIvars]
@@ -55,7 +78,31 @@ define_class!(
         fn did_move_to_window(&self) {
             // SAFETY: NSView's own.
             let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
-            self.changed();
+            self.remove_occlusion_observer();
+            if let Some(window) = self.window() {
+                let center = NSNotificationCenter::defaultCenter();
+                // SAFETY: occlusionChanged: takes &NSNotification; observers are removed on window change and Drop.
+                unsafe {
+                    center.addObserver_selector_name_object(
+                        self,
+                        sel!(occlusionChanged:),
+                        Some(NSWindowDidChangeOcclusionStateNotification),
+                        Some(&window),
+                    );
+                }
+                self.set_occluded(!window.occlusionState().contains(NSWindowOcclusionState::Visible));
+                self.changed();
+            } else {
+                self.set_occluded(true);
+            }
+        }
+
+        #[unsafe(method(occlusionChanged:))]
+        fn occlusion_changed(&self, _: &NSNotification) {
+            let visible = self
+                .window()
+                .is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible));
+            self.set_occluded(!visible);
         }
     }
 );
@@ -69,11 +116,31 @@ impl CanvasView {
         let layer = CAMetalLayer::new();
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
+        let _ = view.ivars().layer.set(layer);
         view
     }
 
-    fn metal_layer(&self) -> Option<Retained<CAMetalLayer>> {
-        self.layer()?.downcast::<CAMetalLayer>().ok()
+    fn metal_layer(&self) -> Option<&CAMetalLayer> {
+        self.ivars().layer.get().map(std::ops::Deref::deref)
+    }
+
+    fn remove_occlusion_observer(&self) {
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: removes only this view's registration for the occlusion notification name.
+        unsafe {
+            center.removeObserver_name_object(
+                self,
+                Some(NSWindowDidChangeOcclusionStateNotification),
+                None,
+            );
+        }
+    }
+
+    fn set_occluded(&self, occluded: bool) {
+        let id = self.ivars().context_id.get();
+        if id != 0 {
+            canvas_context::set_occluded(id, occluded);
+        }
     }
 
     fn scale(&self) -> f64 {
@@ -88,15 +155,24 @@ impl CanvasView {
         if id == 0 {
             return;
         }
+        let Some(window) = self.window() else {
+            return;
+        };
+        let scale = window.backingScaleFactor();
+        let size = self.frame().size;
+        let next = (size.width, size.height, scale);
+        if self.ivars().last.get() == next {
+            return;
+        }
         if let Some(layer) = self.metal_layer() {
-            let size = self.frame().size;
-            apple::resize(id, &layer, size.width, size.height, self.scale());
+            self.ivars().last.set(next);
+            apple::resize(id, layer, size.width, size.height, scale);
         }
     }
 
     fn retag(&self, display_p3: bool, extended: bool) {
         if let Some(layer) = self.metal_layer() {
-            apple::tag_colorspace(&layer, display_p3, extended);
+            apple::tag_colorspace(layer, display_p3, extended);
         }
     }
 
@@ -104,10 +180,15 @@ impl CanvasView {
         let Some(layer) = self.metal_layer() else {
             return;
         };
-        apple::tag_colorspace(&layer, display_p3, extended);
+        apple::tag_colorspace(layer, display_p3, extended);
         self.ivars().context_id.set(id);
         let size = self.frame().size;
-        apple::attach(id, &layer, size.width, size.height, self.scale());
+        let scale = self.scale();
+        self.ivars().last.set((size.width, size.height, scale));
+        apple::attach(id, layer, size.width, size.height, scale);
+        if let Some(window) = self.window() {
+            self.set_occluded(!window.occlusionState().contains(NSWindowOcclusionState::Visible));
+        }
     }
 }
 
@@ -122,12 +203,11 @@ impl NativeComponent for Canvas {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
-        let first = self.props.set(name, value);
-        match self.props.context_id {
-            Some(id) if first => self
+        match self.props.set(name, value) {
+            PropChange::Attach(id) => self
                 .view
                 .attach(id, self.props.display_p3, self.props.extended),
-            Some(_) if name != "contextId" => {
+            PropChange::Retag if self.props.context_id.is_some() => {
                 self.view.retag(self.props.display_p3, self.props.extended)
             }
             _ => {}
@@ -137,6 +217,7 @@ impl NativeComponent for Canvas {
 
 impl Drop for Canvas {
     fn drop(&mut self) {
+        self.view.remove_occlusion_observer();
         if let Some(id) = self.props.context_id {
             self.view.ivars().context_id.set(0);
             apple::detach(id);

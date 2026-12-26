@@ -12,15 +12,26 @@ use objc2_foundation::{NSObject, NSObjectProtocol};
 use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::{UIResponder, UITraitEnvironment, UIView};
 
-use super::apple::{self, COMPONENT, CanvasProps};
+use super::apple::{self, COMPONENT, CanvasProps, PropChange};
 
-#[derive(Default)]
+const UNSET: (f64, f64, f64) = (-1.0, -1.0, -1.0);
+
 pub(crate) struct CanvasViewIvars {
     context_id: Cell<u32>,
+    last: Cell<(f64, f64, f64)>,
+}
+
+impl Default for CanvasViewIvars {
+    fn default() -> Self {
+        Self {
+            context_id: Cell::new(0),
+            last: Cell::new(UNSET),
+        }
+    }
 }
 
 define_class!(
-        #[unsafe(super(UIView, UIResponder, NSObject))]
+    #[unsafe(super(UIView, UIResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "NshWebGPUCanvasView"]
     #[ivars = CanvasViewIvars]
@@ -76,9 +87,14 @@ impl CanvasView {
             return;
         }
         let scale = self.scale();
-        self.setContentScaleFactor(scale);
+        let size = self.bounds().size;
+        let next = (size.width, size.height, scale);
+        if self.ivars().last.get() == next {
+            return;
+        }
         if let Some(layer) = self.metal_layer() {
-            let size = self.bounds().size;
+            self.setContentScaleFactor(scale);
+            self.ivars().last.set(next);
             apple::resize(id, &layer, size.width, size.height, scale);
         }
     }
@@ -98,6 +114,7 @@ impl CanvasView {
         let scale = self.scale();
         self.setContentScaleFactor(scale);
         let size = self.bounds().size;
+        self.ivars().last.set((size.width, size.height, scale));
         apple::attach(id, &layer, size.width, size.height, scale);
     }
 }
@@ -113,12 +130,11 @@ impl NativeComponent for Canvas {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
-        let first = self.props.set(name, value);
-        match self.props.context_id {
-            Some(id) if first => self
+        match self.props.set(name, value) {
+            PropChange::Attach(id) => self
                 .view
                 .attach(id, self.props.display_p3, self.props.extended),
-            Some(_) if name != "contextId" => {
+            PropChange::Retag if self.props.context_id.is_some() => {
                 self.view.retag(self.props.display_p3, self.props.extended)
             }
             _ => {}

@@ -1,12 +1,8 @@
 use std::{
-    cell::Cell,
-    collections::BTreeMap,
+    cell::{Cell, RefCell},
     num::NonZeroIsize,
     rc::Rc,
-    sync::{
-        Mutex, MutexGuard, Once, PoisonError, Weak,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Mutex, MutexGuard, Once, PoisonError, Weak},
 };
 
 use nsh_core::{JsonValue, prelude::*};
@@ -15,16 +11,19 @@ use nsh_platform_windows::{
     windows::{
         Win32::{
             Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
-            Graphics::DirectComposition::{
-                DCompositionCreateSurfaceHandle, IDCompositionDesktopDevice,
-                IDCompositionRectangleClip, IDCompositionVisual2, IDCompositionVisual3,
+            Graphics::{
+                Direct2D::Common::D2D_RECT_F,
+                DirectComposition::{
+                    DCompositionCreateSurfaceHandle, IDCompositionDesktopDevice,
+                    IDCompositionRectangleClip, IDCompositionVisual2, IDCompositionVisual3,
+                },
             },
             System::LibraryLoader::GetModuleHandleW,
             UI::HiDpi::{GetDpiForSystem, GetDpiForWindow},
             UI::WindowsAndMessaging::{
-                CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-                GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, HTTRANSPARENT, IDC_ARROW,
-                LoadCursorW, RegisterClassW, SetWindowLongPtrW, WM_ERASEBKGND, WM_NCHITTEST,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect,
+                GetWindowLongPtrW, HTTRANSPARENT, IDC_ARROW, LoadCursorW, RegisterClassW,
+                SIZE_MINIMIZED, SetWindowLongPtrW, WM_DPICHANGED, WM_ERASEBKGND, WM_NCHITTEST,
                 WM_SIZE, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
                 WS_POPUP,
             },
@@ -32,6 +31,7 @@ use nsh_platform_windows::{
         core::{Interface, w},
     },
 };
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use windows_numerics::Matrix3x2;
 
 use super::views;
@@ -53,12 +53,36 @@ fn components(components: &Components) {
     );
 }
 
-static ATTACHED: AtomicU32 = AtomicU32::new(0);
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlacedKey {
+    matrix: Matrix3x2,
+    size: (i32, i32),
+    clip: D2D_RECT_F,
+    radii: [f32; 4],
+    alpha: f32,
+}
+
+impl From<&Placement> for PlacedKey {
+    fn from(at: &Placement) -> Self {
+        Self {
+            matrix: at.matrix,
+            size: at.size,
+            clip: at.clip,
+            radii: at.radii,
+            alpha: at.alpha,
+        }
+    }
+}
+
+fn placement_changed(prev: Option<PlacedKey>, next: PlacedKey) -> bool {
+    prev != Some(next)
+}
 
 #[derive(Clone)]
 struct Visuals {
     device: IDCompositionDesktopDevice,
     outer: IDCompositionVisual2,
+    outer3: Option<IDCompositionVisual3>,
     inner: IDCompositionVisual2,
     corners: IDCompositionRectangleClip,
     content: IDCompositionVisual2,
@@ -72,19 +96,23 @@ impl Visuals {
             let handle = DCompositionCreateSurfaceHandle(COMPOSITIONOBJECT_ALL_ACCESS, None)?;
             let made = (|| {
                 let outer = device.CreateVisual()?;
+                let outer3 = outer.cast::<IDCompositionVisual3>().ok();
                 let inner = device.CreateVisual()?;
                 let content = device.CreateVisual()?;
                 let corners = device.CreateRectangleClip()?;
+                corners.SetLeft2(0.0)?;
+                corners.SetTop2(0.0)?;
                 content.SetContent(&device.CreateSurfaceFromHandle(handle)?)?;
                 inner.SetClip(&corners)?;
                 inner.AddVisual(&content, true, None)?;
                 outer.AddVisual(&inner, true, None)?;
-                Ok((outer, inner, corners, content))
+                Ok((outer, outer3, inner, corners, content))
             })();
             match made {
-                Ok((outer, inner, corners, content)) => Ok(Self {
+                Ok((outer, outer3, inner, corners, content)) => Ok(Self {
                     device: device.clone(),
                     outer,
+                    outer3,
                     inner,
                     corners,
                     content,
@@ -104,8 +132,6 @@ impl Visuals {
         // SAFETY: plain calls on the live visuals.
         unsafe {
             let _ = self.inner.SetTransform2(&at.matrix);
-            let _ = c.SetLeft2(0.0);
-            let _ = c.SetTop2(0.0);
             let _ = c.SetRight2(at.size.0 as f32);
             let _ = c.SetBottom2(at.size.1 as f32);
             let _ = c.SetTopLeftRadiusX2(tl);
@@ -117,7 +143,7 @@ impl Visuals {
             let _ = c.SetBottomLeftRadiusX2(bl);
             let _ = c.SetBottomLeftRadiusY2(bl);
             let _ = self.outer.SetClip2(&at.clip);
-            if let Ok(outer) = self.outer.cast::<IDCompositionVisual3>() {
+            if let Some(outer) = &self.outer3 {
                 let _ = outer.SetOpacity2(at.alpha.clamp(0.0, 1.0));
             }
         }
@@ -143,25 +169,30 @@ struct Composed {
     buffer: (u32, u32),
 }
 
-// SAFETY: DirectComposition's device and visuals are free-threaded ("Basic
+// SAFETY: DirectComposition's device and visuals are free-threaded ("Basic concepts": its interfaces take calls from any thread); the handle is a number.
 unsafe impl Send for Composed {}
 
-static COMPOSED: Mutex<BTreeMap<u32, Composed>> = Mutex::new(BTreeMap::new());
+static COMPOSED: Mutex<FxHashMap<u32, Composed>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
-fn composed() -> MutexGuard<'static, BTreeMap<u32, Composed>> {
+fn composed() -> MutexGuard<'static, FxHashMap<u32, Composed>> {
     COMPOSED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn buffer_size(context_id: u32, width: u32, height: u32) {
-    let mut all = composed();
-    let Some(canvas) = all.get_mut(&context_id) else {
-        return;
-    };
-    if std::mem::replace(&mut canvas.buffer, (width, height)) != (width, height) {
+    let device = {
+        let mut all = composed();
+        let Some(canvas) = all.get_mut(&context_id) else {
+            return;
+        };
+        if std::mem::replace(&mut canvas.buffer, (width, height)) == (width, height) {
+            return;
+        }
         canvas.visuals.scale(canvas.view, canvas.buffer);
-        // SAFETY: a plain call on the live device.
-        let _ = unsafe { canvas.visuals.device.Commit() };
-    }
+        canvas.visuals.device.clone()
+    };
+    // SAFETY: a plain call on the live device.
+    let _ = unsafe { device.Commit() };
 }
 
 type Closing = (isize, Weak<wgpu::Surface<'static>>);
@@ -181,11 +212,17 @@ fn close_handles(more: Option<Closing>) {
     });
 }
 
+thread_local! {
+    static WINDOW_STATE: RefCell<FxHashMap<isize, (u32, u32, u32)>> =
+        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
+}
+
 struct Canvas {
     hwnd: Option<HWND>,
     composed: bool,
     visuals: Option<Visuals>,
     placed: Option<(u32, u32)>,
+    last_placed: Option<PlacedKey>,
     surface: Weak<wgpu::Surface<'static>>,
     context_id: Cell<u32>,
     _context: ComponentContext,
@@ -203,6 +240,7 @@ impl Canvas {
             composed,
             visuals: None,
             placed: None,
+            last_placed: None,
             surface: Weak::new(),
             context_id: Cell::new(NO_CONTEXT),
             _context: context,
@@ -233,12 +271,11 @@ impl Canvas {
                     },
                 );
                 views::attach(context_id, surface, size.0, size.1);
-                if let Some(view) = views::get(context_id) {
-                    self.surface = std::sync::Arc::downgrade(&view.surface);
+                if let Some(surface) = views::weak_surface(context_id) {
+                    self.surface = surface;
                 }
                 report_visual(visuals, context_id, size);
                 canvas_context::surface_attached(context_id);
-                ATTACHED.fetch_add(1, Ordering::Relaxed);
             }
             Err(err) => log::error!("webgpu.canvas: cannot make a surface: {err}"),
         }
@@ -247,6 +284,7 @@ impl Canvas {
     fn detach(&mut self, context_id: u32) {
         canvas_context::view_gone(context_id);
         composed().remove(&context_id);
+        close_handles(None);
     }
 
     fn attach(&self, context_id: u32) {
@@ -260,7 +298,7 @@ impl Canvas {
         // SAFETY: the module handle of this process.
         let instance = unsafe { GetModuleHandleW(None) }.ok();
         window.hinstance = instance.and_then(|h| NonZeroIsize::new(h.0 as isize));
-        // SAFETY: the window lives until `Drop`, which detaches the surface
+        // SAFETY: the window lives until `Drop`, which detaches the surface first (the context's own clones of the `Arc` may outlive that by a frame: presenting to a destroyed window fails with a surface error, it does not crash).
         let surface = unsafe {
             crate::instance::instance().create_surface_unsafe(
                 wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -275,13 +313,17 @@ impl Canvas {
             Ok(surface) => {
                 let (width, height) = client_size(hwnd);
                 // SAFETY: a plain call on our live window.
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                WINDOW_STATE.with_borrow_mut(|state| {
+                    state.insert(hwnd.0 as isize, (width, height, dpi));
+                });
+                // SAFETY: a plain call on our live window.
                 unsafe {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, context_id as isize);
                 }
                 views::attach(context_id, surface, width, height);
-                report_native(hwnd, context_id, width, height);
+                report_native(hwnd, context_id, width, height, dpi);
                 canvas_context::surface_attached(context_id);
-                ATTACHED.fetch_add(1, Ordering::Relaxed);
             }
             Err(err) => log::error!("webgpu.canvas: cannot make a surface: {err}"),
         }
@@ -326,6 +368,7 @@ impl NativeComponent for Canvas {
             Ok(visuals) => {
                 let outer = visuals.outer.clone();
                 self.visuals = Some(visuals);
+                self.last_placed = None;
                 Some(outer)
             }
             Err(err) => {
@@ -339,7 +382,11 @@ impl NativeComponent for Canvas {
         let (Some(at), Some(visuals)) = (at, &self.visuals) else {
             return;
         };
-        visuals.place(&at);
+        let key = PlacedKey::from(&at);
+        if placement_changed(self.last_placed, key) {
+            visuals.place(&at);
+            self.last_placed = Some(key);
+        }
         let size = (
             u32::try_from(at.size.0).unwrap_or(0).max(1),
             u32::try_from(at.size.1).unwrap_or(0).max(1),
@@ -370,17 +417,25 @@ impl Drop for Canvas {
         let visuals = self.visuals.take();
         close_handles(visuals.map(|v| (v.handle.0 as isize, std::mem::take(&mut self.surface))));
         if let Some(hwnd) = self.hwnd.take() {
-            // SAFETY: our window, on the thread that made it (the UI thread
+            // SAFETY: our window, on the thread that made it (the UI thread components live on).
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
+            WINDOW_STATE.with_borrow_mut(|state| {
+                state.remove(&(hwnd.0 as isize));
+            });
         }
     }
 }
 
 fn report_visual(visuals: &Visuals, context_id: u32, size: (u32, u32)) {
-    // SAFETY: a plain call.
-    let scale = f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0;
+    let dpi = nsh_platform_windows::presenting_window()
+        // SAFETY: a plain call on the presenting window.
+        .map(|hwnd| unsafe { GetDpiForWindow(hwnd) })
+        .filter(|&dpi| dpi != 0)
+        // SAFETY: a plain call.
+        .unwrap_or_else(|| unsafe { GetDpiForSystem() });
+    let scale = f64::from(dpi.max(96)) / 96.0;
     canvas_context::set_native(
         context_id,
         visuals.outer.as_raw() as usize,
@@ -400,9 +455,7 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
     )
 }
 
-fn report_native(hwnd: HWND, context_id: u32, width: u32, height: u32) {
-    // SAFETY: a plain call on our live window.
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
+fn report_native(hwnd: HWND, context_id: u32, width: u32, height: u32, dpi: u32) {
     let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
     canvas_context::set_native(
         context_id,
@@ -411,6 +464,18 @@ fn report_native(hwnd: HWND, context_id: u32, width: u32, height: u32) {
         f64::from(height) / scale,
         scale,
     );
+}
+
+fn should_handle_wm_size(
+    wparam: usize,
+    width: u32,
+    height: u32,
+    last_size: Option<(u32, u32)>,
+) -> bool {
+    if wparam == SIZE_MINIMIZED as usize || width == 0 || height == 0 {
+        return false;
+    }
+    last_size != Some((width, height))
 }
 
 unsafe extern "system" fn window_proc(
@@ -426,8 +491,45 @@ unsafe extern "system" fn window_proc(
             if context_id != NO_CONTEXT {
                 let width = (lparam.0 & 0xffff) as u32;
                 let height = ((lparam.0 >> 16) & 0xffff) as u32;
-                views::resize(context_id, width.max(1), height.max(1));
-                report_native(hwnd, context_id, width.max(1), height.max(1));
+                let key = hwnd.0 as isize;
+                let cached = WINDOW_STATE.with_borrow(|state| state.get(&key).copied());
+                let last_size = cached.map(|(w, h, _)| (w, h));
+                if should_handle_wm_size(wparam.0, width, height, last_size) {
+                    let dpi = cached
+                        .map(|(_, _, d)| d)
+                        .filter(|&d| d != 0)
+                        // SAFETY: a plain call on our live window.
+                        .unwrap_or_else(|| unsafe { GetDpiForWindow(hwnd) });
+                    WINDOW_STATE.with_borrow_mut(|state| {
+                        state.insert(key, (width, height, dpi));
+                    });
+                    views::resize(context_id, width, height);
+                    report_native(hwnd, context_id, width, height, dpi);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xffff) as u32;
+            let dpi = if new_dpi != 0 {
+                new_dpi
+            } else {
+                // SAFETY: a plain call on our live window.
+                unsafe { GetDpiForWindow(hwnd) }
+            };
+            let key = hwnd.0 as isize;
+            let size = WINDOW_STATE.with_borrow_mut(|state| {
+                let entry = state.entry(key).or_insert((0, 0, 0));
+                let changed = entry.2 != dpi;
+                entry.2 = dpi;
+                (changed && entry.0 > 0 && entry.1 > 0).then_some((entry.0, entry.1))
+            });
+            if let Some((width, height)) = size {
+                // SAFETY: a plain call on the window this procedure serves.
+                let context_id = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as u32;
+                if context_id != NO_CONTEXT {
+                    report_native(hwnd, context_id, width, height, dpi);
+                }
             }
             LRESULT(0)
         }
@@ -445,7 +547,7 @@ fn make_window() -> Option<HWND> {
     let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.ok()?.into();
     REGISTER.call_once(|| {
         let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: Default::default(),
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
             // SAFETY: a system cursor.
@@ -476,4 +578,71 @@ fn make_window() -> Option<HWND> {
         )
     }
     .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_placed_key() -> PlacedKey {
+        PlacedKey {
+            matrix: Matrix3x2 {
+                M11: 1.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: 10.0,
+                M32: 20.0,
+            },
+            size: (100, 50),
+            clip: D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: 100.0,
+                bottom: 50.0,
+            },
+            radii: [4.0, 4.0, 4.0, 4.0],
+            alpha: 1.0,
+        }
+    }
+
+    #[test]
+    fn should_handle_wm_size_skips_minimized_zero_and_duplicates() {
+        assert!(!should_handle_wm_size(SIZE_MINIMIZED as usize, 100, 100, None));
+        assert!(!should_handle_wm_size(0, 0, 100, None));
+        assert!(!should_handle_wm_size(0, 100, 0, None));
+        assert!(!should_handle_wm_size(0, 0, 0, None));
+        assert!(!should_handle_wm_size(0, 100, 100, Some((100, 100))));
+        assert!(should_handle_wm_size(0, 100, 100, None));
+        assert!(should_handle_wm_size(0, 200, 100, Some((100, 100))));
+        assert!(should_handle_wm_size(0, 100, 200, Some((100, 100))));
+        assert!(should_handle_wm_size(2, 800, 600, Some((400, 300))));
+    }
+
+    #[test]
+    fn placement_changed_detects_missing_and_each_field() {
+        let base = sample_placed_key();
+        assert!(placement_changed(None, base));
+        assert!(!placement_changed(Some(base), base));
+
+        let mut next = base;
+        next.matrix.M31 = 11.0;
+        assert!(placement_changed(Some(base), next));
+
+        let mut next = base;
+        next.size.0 = 101;
+        assert!(placement_changed(Some(base), next));
+
+        let mut next = base;
+        next.clip.right = 99.0;
+        assert!(placement_changed(Some(base), next));
+
+        let mut next = base;
+        next.radii[2] = 8.0;
+        assert!(placement_changed(Some(base), next));
+
+        let mut next = base;
+        next.alpha = 0.5;
+        assert!(placement_changed(Some(base), next));
+    }
 }

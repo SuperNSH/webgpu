@@ -52,6 +52,10 @@ pub fn get(context_id: u32) -> Option<View> {
     views().get(&context_id).cloned()
 }
 
+pub fn weak_surface(context_id: u32) -> Option<std::sync::Weak<wgpu::Surface<'static>>> {
+    views().get(&context_id).map(|v| Arc::downgrade(&v.surface))
+}
+
 pub(crate) fn configured_with(
     context_id: u32,
     surface: &Arc<wgpu::Surface<'static>>,
@@ -166,5 +170,49 @@ mod tests {
         drop(guard);
         notify_presented(context_id);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn weak_surface_on_missing_view_is_none() {
+        assert!(super::weak_surface(u32::MAX - 3).is_none());
+    }
+
+    #[cfg(all(feature = "surfaces", target_os = "macos"))]
+    #[test]
+    fn weak_surface_tracks_attached_and_detached_view() {
+        use objc2_quartz_core::CAMetalLayer;
+
+        use super::{attach, detach, get, weak_surface};
+
+        struct DetachOnDrop(u32);
+
+        impl Drop for DetachOnDrop {
+            fn drop(&mut self) {
+                detach(self.0);
+            }
+        }
+
+        let context_id = u32::MAX - 4;
+        assert!(weak_surface(context_id).is_none());
+
+        let layer = CAMetalLayer::new();
+        let pointer = std::ptr::from_ref(&*layer) as *mut std::ffi::c_void;
+        // SAFETY: layer is declared before guard, so detach drops the surface before layer drops.
+        let surface = unsafe {
+            crate::instance::instance()
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(pointer))
+        }
+        .expect("a surface for the layer");
+        attach(context_id, surface, 16, 16);
+        let guard = DetachOnDrop(context_id);
+
+        let weak = weak_surface(context_id).expect("a weak surface");
+        let strong = weak.upgrade().expect("the surface is live");
+        assert!(Arc::ptr_eq(&strong, &get(context_id).unwrap().surface));
+        drop(strong);
+
+        drop(guard);
+        assert!(weak.upgrade().is_none());
+        assert!(weak_surface(context_id).is_none());
     }
 }
