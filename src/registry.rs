@@ -563,7 +563,7 @@ mod tests {
             buffer: None,
             device: 5,
         });
-        let unknown = 99u32 << TAG_SHIFT;
+        let unknown = 31u32 << TAG_SHIFT;
 
         let before = locks_taken();
         release_many(&[cb1, rb1, cb2, unknown, cb1, bm1, rb2]);

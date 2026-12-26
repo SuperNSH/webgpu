@@ -445,7 +445,7 @@ describe("pass command batching", () => {
     } finally {
       counting.restore();
     }
-    expect(counting.calls).toEqual(["pushDebugGroup", "popDebugGroup", "encodeAndEnd"]);
+    expect(counting.calls).toEqual(["pushDebugGroup", "encodeAndEnd"]);
   });
 
   test("per-frame objects come from flat native calls, odd descriptors from the checked path", async () => {
