@@ -27,6 +27,7 @@ impl BindGroupEntry {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Resource {
     Object(Id),
     Buffer {
@@ -101,42 +102,157 @@ enum Bound {
     External(wgpu::ExternalTexture),
 }
 
-impl Bound {
-    fn of(resource: &Resource) -> Result<Self, NativeError> {
-        match resource {
-            Resource::Buffer {
-                buffer,
-                offset,
-                size,
-            } => Ok(Bound::Buffer {
-                buffer: registry::with(*buffer, |b: &BufferEntry| b.buffer.clone())?,
-                offset: *offset,
-                size: size.and_then(NonZeroU64::new),
-            }),
-            Resource::Object(id) => Self::object(*id),
+enum LookupError {
+    Buffer(Id),
+    NotBindable(Id),
+}
+
+impl LookupError {
+    fn into_native(self) -> NativeError {
+        match self {
+            LookupError::Buffer(id) => registry::missing::<BufferEntry>(id),
+            LookupError::NotBindable(id) => not_bindable(id),
         }
     }
+}
 
-    fn object(id: Id) -> Result<Self, NativeError> {
-        let bound = match registry::tag_of(id) {
-            SamplerEntry::TAG => registry::with(id, |s: &SamplerEntry| Bound::Sampler(s.clone())),
-            TextureViewEntry::TAG => {
-                registry::with(id, |v: &TextureViewEntry| Bound::View(v.view.clone()))
+enum Pending {
+    Empty,
+    Bound(Bound),
+    Texture(wgpu::Texture),
+}
+
+fn record_error(first: &mut Option<(usize, LookupError)>, index: usize, error: LookupError) {
+    if first.as_ref().is_none_or(|(i, _)| index < *i) {
+        *first = Some((index, error));
+    }
+}
+
+fn resolve_tag<T: registry::Entry>(
+    entries: &[Entry],
+    pending: &mut [Pending],
+    first_error: &mut Option<(usize, LookupError)>,
+    wrap: impl Fn(&T) -> Pending,
+) {
+    let guard = registry::read_table::<T>();
+    let limit = first_error.as_ref().map_or(entries.len(), |(i, _)| *i);
+    for (i, entry) in entries[..limit].iter().enumerate() {
+        if let Resource::Object(id) = entry.resource
+            && registry::tag_of(id) == T::TAG
+        {
+            match guard.get(id) {
+                Some(item) => pending[i] = wrap(item),
+                None => {
+                    record_error(first_error, i, LookupError::NotBindable(id));
+                    break;
+                }
             }
-            TextureEntry::TAG => registry::with(id, |t: &TextureEntry| {
-                Bound::View(TextureViewEntry::default_of(t).view)
-            }),
-            BufferEntry::TAG => registry::with(id, |b: &BufferEntry| Bound::Buffer {
-                buffer: b.buffer.clone(),
-                offset: 0,
-                size: None,
-            }),
-            ExternalTextureEntry::TAG => registry::with(id, |e: &ExternalTextureEntry| {
-                Bound::External(e.external_texture.clone())
-            }),
-            _ => return Err(not_bindable(id)),
-        };
-        bound.map_err(|_| not_bindable(id))
+        }
+    }
+    drop(guard);
+}
+
+impl Bound {
+    fn resolve_all(entries: &[Entry]) -> Result<SmallVec<[Bound; 16]>, NativeError> {
+        let mut pending: SmallVec<[Pending; 16]> = SmallVec::with_capacity(entries.len());
+        pending.resize_with(entries.len(), || Pending::Empty);
+        let mut need_buffer = false;
+        let mut need_sampler = false;
+        let mut need_view = false;
+        let mut need_texture = false;
+        let mut need_external = false;
+        let mut first_error = None;
+        for (i, entry) in entries.iter().enumerate() {
+            match entry.resource {
+                Resource::Buffer { .. } => need_buffer = true,
+                Resource::Object(id) => match registry::tag_of(id) {
+                    BufferEntry::TAG => need_buffer = true,
+                    SamplerEntry::TAG => need_sampler = true,
+                    TextureViewEntry::TAG => need_view = true,
+                    TextureEntry::TAG => need_texture = true,
+                    ExternalTextureEntry::TAG => need_external = true,
+                    _ => {
+                        first_error = Some((i, LookupError::NotBindable(id)));
+                        break;
+                    }
+                },
+            }
+        }
+        if need_buffer {
+            let guard = registry::read_table::<BufferEntry>();
+            let limit = first_error.as_ref().map_or(entries.len(), |(i, _)| *i);
+            for (i, entry) in entries[..limit].iter().enumerate() {
+                match entry.resource {
+                    Resource::Buffer {
+                        buffer,
+                        offset,
+                        size,
+                    } => match guard.get(buffer) {
+                        Some(b) => {
+                            pending[i] = Pending::Bound(Bound::Buffer {
+                                buffer: b.buffer.clone(),
+                                offset,
+                                size: size.and_then(NonZeroU64::new),
+                            });
+                        }
+                        None => {
+                            record_error(&mut first_error, i, LookupError::Buffer(buffer));
+                            break;
+                        }
+                    },
+                    Resource::Object(id) if registry::tag_of(id) == BufferEntry::TAG => {
+                        match guard.get(id) {
+                            Some(b) => {
+                                pending[i] = Pending::Bound(Bound::Buffer {
+                                    buffer: b.buffer.clone(),
+                                    offset: 0,
+                                    size: None,
+                                });
+                            }
+                            None => {
+                                record_error(&mut first_error, i, LookupError::NotBindable(id));
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            drop(guard);
+        }
+        if need_sampler {
+            resolve_tag::<SamplerEntry>(entries, &mut pending, &mut first_error, |s| {
+                Pending::Bound(Bound::Sampler(s.clone()))
+            });
+        }
+        if need_view {
+            resolve_tag::<TextureViewEntry>(entries, &mut pending, &mut first_error, |v| {
+                Pending::Bound(Bound::View(v.view.clone()))
+            });
+        }
+        if need_texture {
+            resolve_tag::<TextureEntry>(entries, &mut pending, &mut first_error, |t| {
+                Pending::Texture(t.texture.clone())
+            });
+        }
+        if need_external {
+            resolve_tag::<ExternalTextureEntry>(entries, &mut pending, &mut first_error, |e| {
+                Pending::Bound(Bound::External(e.external_texture.clone()))
+            });
+        }
+        if let Some((_, error)) = first_error {
+            return Err(error.into_native());
+        }
+        Ok(pending
+            .into_iter()
+            .map(|item| match item {
+                Pending::Bound(bound) => bound,
+                Pending::Texture(texture) => {
+                    Bound::View(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+                }
+                Pending::Empty => unreachable!("nsh-webgpu: every bind group entry was resolved"),
+            })
+            .collect())
     }
 
     fn resource(&self) -> wgpu::BindingResource<'_> {
@@ -175,11 +291,7 @@ impl WgpuBindGroup {
             let entry = DeviceEntry::get(device)?;
             let desc: BindGroupDescriptor = read("GPUBindGroupDescriptor", &descriptor)?;
             let layout = registry::get::<BindGroupLayoutEntry>(desc.layout)?;
-            let bound = desc
-                .entries
-                .iter()
-                .map(|e| Bound::of(&e.resource))
-                .collect::<Result<SmallVec<[Bound; 16]>, _>>()?;
+            let bound = Bound::resolve_all(&desc.entries)?;
             let mut valid = layout.valid;
             if let Some(e) = desc
                 .entries
@@ -241,11 +353,31 @@ impl WgpuBindGroup {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::Bound;
+    use super::{Bound, Entry, Resource};
     use crate::{
-        api::{device::DeviceEntry, sampler::SamplerEntry, texture::TextureEntry},
+        api::{
+            buffer::WgpuBuffer, device::DeviceEntry, sampler::SamplerEntry, texture::TextureEntry,
+            texture_view::TextureViewEntry,
+        },
         registry,
     };
+
+    fn test_texture(device: &wgpu::Device) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    }
 
     #[test]
     fn a_bound_object_is_found_by_its_tag_and_a_wrong_one_is_named() {
@@ -261,30 +393,24 @@ mod tests {
             valid: true,
         });
         let texture = registry::insert(TextureEntry {
-            texture: device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            }),
+            texture: test_texture(&device),
             device: device_id,
             frame_of: None,
             tracked: None,
         });
-        assert!(matches!(Bound::object(sampler), Ok(Bound::Sampler(_))));
+        let object = |id| {
+            Bound::resolve_all(&[Entry {
+                binding: 0,
+                resource: Resource::Object(id),
+            }])
+            .map(|mut bound| bound.remove(0))
+        };
+        assert!(matches!(object(sampler), Ok(Bound::Sampler(_))));
         let before = registry::locks_taken();
-        assert!(matches!(Bound::object(texture), Ok(Bound::View(_))));
+        assert!(matches!(object(texture), Ok(Bound::View(_))));
         let after = registry::locks_taken();
         assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
-        let message = |id| Bound::object(id).err().map(|e| e.message);
+        let message = |id| object(id).err().map(|e| e.message);
         assert_eq!(
             message(device_id),
             Some(format!("object {device_id} is not a GPUBindingResource"))
@@ -296,5 +422,135 @@ mod tests {
         );
         registry::release(texture);
         registry::release(device_id);
+    }
+
+    #[test]
+    fn batched_lookup_takes_one_read_lock_per_resource_tag() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
+        let sampler_a = registry::insert(SamplerEntry {
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor::default()),
+            device: device_id,
+            comparison: false,
+            valid: true,
+        });
+        let sampler_b = registry::insert(SamplerEntry {
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor::default()),
+            device: device_id,
+            comparison: false,
+            valid: true,
+        });
+        let buffer_a = WgpuBuffer::create_plain(
+            device_id,
+            64.0,
+            wgpu::BufferUsages::UNIFORM.bits(),
+            false,
+            None,
+        )
+        .expect("buffer a");
+        let buffer_b = WgpuBuffer::create_plain(
+            device_id,
+            64.0,
+            wgpu::BufferUsages::UNIFORM.bits(),
+            false,
+            None,
+        )
+        .expect("buffer b");
+        let tex_a = test_texture(&device);
+        let tex_b = test_texture(&device);
+        let view_a = registry::insert(TextureViewEntry {
+            view: tex_a.create_view(&wgpu::TextureViewDescriptor::default()),
+            device: device_id,
+            frame_of: None,
+        });
+        let view_b = registry::insert(TextureViewEntry {
+            view: tex_b.create_view(&wgpu::TextureViewDescriptor::default()),
+            device: device_id,
+            frame_of: None,
+        });
+        let texture_a = registry::insert(TextureEntry {
+            texture: tex_a,
+            device: device_id,
+            frame_of: None,
+            tracked: None,
+        });
+        let texture_b = registry::insert(TextureEntry {
+            texture: tex_b,
+            device: device_id,
+            frame_of: None,
+            tracked: None,
+        });
+        let entries = [
+            Entry {
+                binding: 0,
+                resource: Resource::Object(sampler_a),
+            },
+            Entry {
+                binding: 1,
+                resource: Resource::Buffer {
+                    buffer: buffer_a,
+                    offset: 0,
+                    size: Some(32),
+                },
+            },
+            Entry {
+                binding: 2,
+                resource: Resource::Object(view_a),
+            },
+            Entry {
+                binding: 3,
+                resource: Resource::Object(texture_a),
+            },
+            Entry {
+                binding: 4,
+                resource: Resource::Object(sampler_b),
+            },
+            Entry {
+                binding: 5,
+                resource: Resource::Object(buffer_b),
+            },
+            Entry {
+                binding: 6,
+                resource: Resource::Object(view_b),
+            },
+            Entry {
+                binding: 7,
+                resource: Resource::Object(texture_b),
+            },
+        ];
+        let before = registry::locks_taken();
+        let bound = Bound::resolve_all(&entries).expect("resolved entries");
+        let after = registry::locks_taken();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (4, 0));
+        assert_eq!(bound.len(), 8);
+        assert!(matches!(bound[0], Bound::Sampler(_)));
+        assert!(matches!(bound[1], Bound::Buffer { .. }));
+        assert!(matches!(bound[2], Bound::View(_)));
+        assert!(matches!(bound[3], Bound::View(_)));
+        assert!(matches!(bound[4], Bound::Sampler(_)));
+        assert!(matches!(bound[5], Bound::Buffer { .. }));
+        assert!(matches!(bound[6], Bound::View(_)));
+        assert!(matches!(bound[7], Bound::View(_)));
+        let missing_buffer = Bound::resolve_all(&[Entry {
+            binding: 0,
+            resource: Resource::Buffer {
+                buffer: device_id,
+                offset: 0,
+                size: None,
+            },
+        }])
+        .err()
+        .map(|e| e.message);
+        assert_eq!(
+            missing_buffer,
+            Some(format!("object {device_id} is not a BufferEntry"))
+        );
+        registry::release_many(&[
+            sampler_a, sampler_b, buffer_a, buffer_b, texture_a, texture_b, view_a, view_b,
+            device_id,
+        ]);
     }
 }

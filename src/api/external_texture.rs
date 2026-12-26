@@ -1,9 +1,8 @@
 use nsh_core::{JsonValue, prelude::*};
-use serde::Deserialize;
 
 use crate::{
     api::{command_encoder::label, device::DeviceEntry, texture::TextureEntry},
-    convert::parse,
+    convert::{Dict, FromJson, invalid, read},
     error::{NativeError, guard},
     registry::{self, Id},
 };
@@ -14,58 +13,77 @@ pub struct ExternalTextureEntry {
     pub device: Id,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pair {
-    Seq(Vec<u32>),
-    Extent {
-        width: u32,
-        #[serde(default = "one")]
-        height: u32,
-    },
-    Origin {
-        #[serde(default)]
-        x: u32,
-        #[serde(default)]
-        y: u32,
-    },
+    Seq(Option<u32>, Option<u32>),
+    Extent { width: u32, height: u32 },
+    Origin { x: u32, y: u32 },
 }
 
-fn one() -> u32 {
-    1
-}
-
-impl Pair {
-    fn get(&self, default_second: u32) -> Result<(u32, u32), NativeError> {
-        match self {
-            Pair::Seq(v) if v.len() <= 2 => Ok((
-                v.first().copied().unwrap_or(0),
-                v.get(1).copied().unwrap_or(default_second),
+impl FromJson<'_> for Pair {
+    fn from_json(value: &JsonValue) -> Result<Self, String> {
+        match value {
+            JsonValue::Array(seq) if seq.len() <= 2 => Ok(Self::Seq(
+                seq.first().map(u32::from_json).transpose()?,
+                seq.get(1).map(u32::from_json).transpose()?,
             )),
-            Pair::Seq(v) => Err(NativeError::type_error(format!(
+            JsonValue::Array(seq) => Err(format!(
                 "a 2D origin or extent has at most 2 members, not {}",
-                v.len()
-            ))),
-            Pair::Origin { x, y } => Ok((*x, *y)),
-            Pair::Extent { width, height } => Ok((*width, *height)),
+                seq.len()
+            )),
+            JsonValue::Object(map) => {
+                let d = Dict::from_json(value)?;
+                if map.contains_key("width") {
+                    Ok(Self::Extent {
+                        width: d.req("width")?,
+                        height: d.or("height", 1)?,
+                    })
+                } else {
+                    Ok(Self::Origin {
+                        x: d.or("x", 0)?,
+                        y: d.or("y", 0)?,
+                    })
+                }
+            }
+            other => Err(invalid(other, "a 2D origin or extent")),
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Descriptor {
-    #[serde(default)]
-    label: String,
+impl Pair {
+    fn get(self, default_second: u32) -> (u32, u32) {
+        match self {
+            Pair::Seq(first, second) => (first.unwrap_or(0), second.unwrap_or(default_second)),
+            Pair::Origin { x, y } => (x, y),
+            Pair::Extent { width, height } => (width, height),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Descriptor<'a> {
+    label: &'a str,
     source: Id,
-    #[serde(default)]
-    color_space: Option<String>,
-    #[serde(default)]
+    color_space: Option<&'a str>,
     rotation: Option<f64>,
-    #[serde(default)]
     mirrored: bool,
     crop_origin: Option<Pair>,
     crop_size: Option<Pair>,
+}
+
+impl<'a> FromJson<'a> for Descriptor<'a> {
+    fn from_json(value: &'a JsonValue) -> Result<Self, String> {
+        let d = Dict::from_json(value)?;
+        Ok(Self {
+            label: d.or("label", "")?,
+            source: d.req("source")?,
+            color_space: d.opt("colorSpace")?,
+            rotation: d.opt("rotation")?,
+            mirrored: d.or("mirrored", false)?,
+            crop_origin: d.opt("cropOrigin")?,
+            crop_size: d.opt("cropSize")?,
+        })
+    }
 }
 
 fn affine(f: impl Fn(f32, f32) -> (f32, f32)) -> [f32; 6] {
@@ -99,12 +117,12 @@ impl WgpuExternalTexture {
                     "importExternalTexture on a device without wgpu's EXTERNAL_TEXTURE feature",
                 ));
             }
-            let desc: Descriptor = parse("GPUExternalTextureDescriptor", descriptor)?;
+            let desc: Descriptor = read("GPUExternalTextureDescriptor", &descriptor)?;
             let texture = registry::with(desc.source, |t: &TextureEntry| t.texture.clone())?;
             let (tw, th) = (texture.width(), texture.height());
-            let (ox, oy) = desc.crop_origin.as_ref().map_or(Ok((0, 0)), |p| p.get(0))?;
-            let (cw, ch) = match &desc.crop_size {
-                Some(p) => p.get(1)?,
+            let (ox, oy) = desc.crop_origin.map_or((0, 0), |p| p.get(0));
+            let (cw, ch) = match desc.crop_size {
+                Some(p) => p.get(1),
                 None => (tw.saturating_sub(ox), th.saturating_sub(oy)),
             };
             let rotation = desc.rotation.unwrap_or(0.0);
@@ -144,7 +162,7 @@ impl WgpuExternalTexture {
                 let (pu, pv) = to_plane((x + 0.5) / wf, (y + 0.5) / hf);
                 (pu * tw_f - 0.5, pv * th_f - 0.5)
             });
-            let p3 = match desc.color_space.as_deref() {
+            let p3 = match desc.color_space {
                 None | Some("srgb") => false,
                 Some("display-p3") => true,
                 Some(other) => {
@@ -179,7 +197,7 @@ impl WgpuExternalTexture {
             let plane = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let external_texture = entry.device.create_external_texture(
                 &wgpu::ExternalTextureDescriptor {
-                    label: label(&desc.label),
+                    label: label(desc.label),
                     width: w,
                     height: h,
                     format: wgpu::ExternalTextureFormat::Rgba,
@@ -366,6 +384,60 @@ mod tests {
             .map(|i| [0, 1, 2, 3].map(|c| words[i * 4 + c] as u8))
             .collect();
         Some((size, texels))
+    }
+
+    #[test]
+    fn pair_reads_sequences_extents_and_origins_and_rejects_bad_inputs() {
+        let pair = |v: JsonValue| read::<Pair>("pair", &v);
+        assert_eq!(pair(json!([])).unwrap().get(0), (0, 0));
+        assert_eq!(pair(json!([])).unwrap().get(1), (0, 1));
+        assert_eq!(pair(json!([3])).unwrap().get(0), (3, 0));
+        assert_eq!(pair(json!([3])).unwrap().get(1), (3, 1));
+        assert_eq!(pair(json!([3, 4])).unwrap().get(0), (3, 4));
+        assert_eq!(pair(json!([3, 4])).unwrap().get(1), (3, 4));
+        assert_eq!(
+            pair(json!({ "width": 8, "height": 6 })).unwrap().get(0),
+            (8, 6)
+        );
+        assert_eq!(pair(json!({ "width": 8 })).unwrap().get(0), (8, 1));
+        assert_eq!(pair(json!({ "x": 2, "y": 5 })).unwrap().get(1), (2, 5));
+        assert_eq!(pair(json!({ "x": 2 })).unwrap().get(1), (2, 0));
+        assert_eq!(pair(json!({ "y": 5 })).unwrap().get(1), (0, 5));
+        assert_eq!(pair(json!({})).unwrap().get(1), (0, 0));
+        let too_long = pair(json!([1, 2, 3])).unwrap_err().to_string();
+        assert!(too_long.starts_with("TypeError:"), "{too_long}");
+        assert!(too_long.contains("at most 2 members, not 3"), "{too_long}");
+        for bad in [
+            json!([-1, 0]),
+            json!(["1"]),
+            json!([1.5]),
+            json!({ "width": "bad" }),
+            json!({ "width": 2, "height": -1 }),
+            json!({ "x": "bad" }),
+            json!({ "y": 1.5 }),
+            json!(42),
+            json!("text"),
+            json!(true),
+            json!(null),
+        ] {
+            let err = pair(bad.clone()).unwrap_err().to_string();
+            assert!(err.starts_with("TypeError:"), "{bad}: {err}");
+        }
+        let value = json!({
+            "source": 7,
+            "colorSpace": null,
+            "rotation": null,
+            "cropOrigin": null,
+            "cropSize": null,
+        });
+        let desc: Descriptor = read("GPUExternalTextureDescriptor", &value).unwrap();
+        assert_eq!(desc.source, 7);
+        assert_eq!(desc.label, "");
+        assert_eq!(desc.color_space, None);
+        assert_eq!(desc.rotation, None);
+        assert!(!desc.mirrored);
+        assert_eq!(desc.crop_origin, None);
+        assert_eq!(desc.crop_size, None);
     }
 
     #[test]

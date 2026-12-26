@@ -279,62 +279,112 @@ impl WgpuRenderBundleEncoder {
                 label: String,
             }
             let desc: Desc = parse("GPURenderBundleDescriptor", descriptor)?;
-            let (device, finished, error, (commands, offsets), bundle_desc) =
-                registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| {
-                    let finished = e.finished;
-                    e.finished = true;
-                    (
-                        e.device,
-                        finished,
-                        e.error.take(),
-                        (
-                            std::mem::take(&mut e.commands),
-                            std::mem::take(&mut e.offsets),
-                        ),
-                        e.descriptor.clone(),
-                    )
-                })?;
-            let entry = DeviceEntry::get(device)?;
-            let problem = if finished {
-                Some("finish: the render bundle encoder is already finished".to_owned())
+            finish(encoder, label(&desc.label))
+        })
+    }
+
+    pub fn finish_plain(encoder: u32) -> Result<u32, String> {
+        guard(|| finish(encoder, None))
+    }
+}
+
+fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> {
+    let (device, finished, error, (commands, offsets), bundle_desc) =
+        registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| {
+            let finished = e.finished;
+            e.finished = true;
+            (
+                e.device,
+                finished,
+                e.error.take(),
+                (
+                    std::mem::take(&mut e.commands),
+                    std::mem::take(&mut e.offsets),
+                ),
+                e.descriptor.clone(),
+            )
+        })?;
+    let entry = DeviceEntry::get(device)?;
+    let problem = if finished {
+        Some("finish: the render bundle encoder is already finished".to_owned())
+    } else {
+        error.map(|e| {
+            if e.is_empty() {
+                e
             } else {
-                error.map(|e| {
-                    if e.is_empty() {
-                        e
-                    } else {
-                        format!("finish: {e}")
+                format!("finish: {e}")
+            }
+        })
+    };
+    let bundle = match problem {
+        Some(problem) => {
+            if !problem.is_empty() {
+                entry.report(GpuErrorKind::Validation, problem);
+            }
+            None
+        }
+        None => {
+            let made = bundle_desc.with(|d| {
+                catch(|| {
+                    let mut wgpu_encoder = entry.device.create_render_bundle_encoder(d);
+                    for command in &commands {
+                        wgpu_encoder.replay(command, &offsets);
                     }
+                    wgpu_encoder.finish(&wgpu::RenderBundleDescriptor {
+                        label: bundle_label,
+                    })
                 })
-            };
-            let bundle = match problem {
-                Some(problem) => {
-                    if !problem.is_empty() {
-                        entry.report(GpuErrorKind::Validation, problem);
-                    }
+            });
+            match made {
+                Ok(bundle) => Some(bundle),
+                Err(e) => {
+                    entry.report(GpuErrorKind::Validation, format!("finish: {e}"));
                     None
                 }
-                None => {
-                    let made = bundle_desc.with(|d| {
-                        catch(|| {
-                            let mut wgpu_encoder = entry.device.create_render_bundle_encoder(d);
-                            for command in &commands {
-                                wgpu_encoder.replay(command, &offsets);
-                            }
-                            wgpu_encoder.finish(&wgpu::RenderBundleDescriptor {
-                                label: label(&desc.label),
-                            })
-                        })
-                    });
-                    match made {
-                        Ok(bundle) => Some(bundle),
-                        Err(e) => {
-                            entry.report(GpuErrorKind::Validation, format!("finish: {e}"));
-                            None
-                        }
-                    }
-                }
-            };
-            Ok(registry::insert(RenderBundleEntry { bundle, device }))
-        })
+            }
+        }
+    };
+    Ok(registry::insert(RenderBundleEntry { bundle, device }))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn finish_plain_creates_bundle_and_reports_already_finished() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let dev = crate::interop::register_external_device(device, queue, None);
+        let encoder =
+            WgpuRenderBundleEncoder::create(dev, json!({ "colorFormats": ["rgba8unorm"] }))
+                .unwrap();
+
+        let first = WgpuRenderBundleEncoder::finish_plain(encoder).unwrap();
+        let first_entry = registry::get::<RenderBundleEntry>(first).unwrap();
+        assert!(first_entry.bundle.is_some());
+        assert_eq!(first_entry.device, dev);
+        assert!(
+            DeviceEntry::get(dev)
+                .unwrap()
+                .errors
+                .take_pending()
+                .is_empty()
+        );
+
+        let second = WgpuRenderBundleEncoder::finish_plain(encoder).unwrap();
+        let second_entry = registry::get::<RenderBundleEntry>(second).unwrap();
+        assert!(second_entry.bundle.is_none());
+        let errors = DeviceEntry::get(dev).unwrap().errors.take_pending();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].kind, GpuErrorKind::Validation);
+        assert!(errors[0].message.contains("already finished"));
+
+        for id in [first, second, encoder, dev] {
+            registry::release(id);
+        }
     }
 }

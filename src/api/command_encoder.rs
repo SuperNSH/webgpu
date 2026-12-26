@@ -211,17 +211,26 @@ pub(crate) struct OwnedTimestampWrites {
     pub(crate) end: Option<u32>,
 }
 
+fn timestamp_writes_of(
+    ts: &TimestampWrites,
+    set: QuerySetEntry,
+) -> (OwnedTimestampWrites, Option<String>) {
+    let problem = query_set_problem(&set, "timestamp", "timestampWrites");
+    (
+        OwnedTimestampWrites {
+            query_set: set.query_set,
+            beginning: ts.beginning_of_pass_write_index,
+            end: ts.end_of_pass_write_index,
+        },
+        problem,
+    )
+}
+
 impl TimestampWrites {
     pub(crate) fn resolve(&self) -> Result<(OwnedTimestampWrites, Option<String>), NativeError> {
-        let set = registry::get::<QuerySetEntry>(self.query_set)?;
-        let problem = query_set_problem(&set, "timestamp", "timestampWrites");
-        Ok((
-            OwnedTimestampWrites {
-                query_set: set.query_set,
-                beginning: self.beginning_of_pass_write_index,
-                end: self.end_of_pass_write_index,
-            },
-            problem,
+        Ok(timestamp_writes_of(
+            self,
+            registry::get::<QuerySetEntry>(self.query_set)?,
         ))
     }
 }
@@ -361,10 +370,6 @@ impl OwnedComputePass {
     }
 }
 
-fn view(id: Id) -> Result<wgpu::TextureView, NativeError> {
-    registry::with(id, |v: &TextureViewEntry| v.view.clone())
-}
-
 fn aspect_ops<V: Copy>(
     name: &str,
     has_aspect: bool,
@@ -398,16 +403,40 @@ fn aspect_ops<V: Copy>(
 
 impl RenderPassDescriptor<'_> {
     fn resolve(self) -> Result<(OwnedRenderPass, Option<String>), NativeError> {
-        let mut error = None;
-        let mut colors = SmallVec::with_capacity(self.color_attachments.len());
+        let mut parsed_colors: SmallVec<[Option<ColorAttachment>; 4]> =
+            SmallVec::with_capacity(self.color_attachments.len());
         for a in self.color_attachments {
-            let a: Option<ColorAttachment> = read("GPURenderPassColorAttachment", a)?;
-            colors.push(match a {
-                None => None,
-                Some(a) => Some(OwnedColorAttachment {
-                    view: view(a.view)?,
+            parsed_colors.push(read("GPURenderPassColorAttachment", a)?);
+        }
+        let mut colors = SmallVec::with_capacity(parsed_colors.len());
+        let mut depth_view = None;
+        let mut missing_view = None;
+        if parsed_colors.iter().any(Option::is_some) || self.depth_stencil_attachment.is_some() {
+            let views = registry::read_table::<TextureViewEntry>();
+            let lookup = |id| views.get(id).map(|v| v.view.clone());
+            for attachment in parsed_colors {
+                let Some(a) = attachment else {
+                    colors.push(None);
+                    continue;
+                };
+                let Some(view) = lookup(a.view) else {
+                    missing_view = Some(a.view);
+                    break;
+                };
+                let resolve_target = match a.resolve_target {
+                    None => None,
+                    Some(id) => match lookup(id) {
+                        Some(target) => Some(target),
+                        None => {
+                            missing_view = Some(id);
+                            break;
+                        }
+                    },
+                };
+                colors.push(Some(OwnedColorAttachment {
+                    view,
                     depth_slice: a.depth_slice,
-                    resolve_target: a.resolve_target.map(view).transpose()?,
+                    resolve_target,
                     ops: wgpu::Operations {
                         load: match a.load_op {
                             LoadOp::Clear => wgpu::LoadOp::Clear(
@@ -417,13 +446,26 @@ impl RenderPassDescriptor<'_> {
                         },
                         store: a.store_op,
                     },
-                }),
-            });
+                }));
+            }
+            if missing_view.is_none()
+                && let Some(d) = &self.depth_stencil_attachment
+            {
+                match lookup(d.view) {
+                    Some(view) => depth_view = Some(view),
+                    None => missing_view = Some(d.view),
+                }
+            }
+            drop(views);
+        } else {
+            colors.resize_with(parsed_colors.len(), || None);
         }
-        let depth_stencil = match self.depth_stencil_attachment {
-            None => None,
-            Some(d) => {
-                let view = view(d.view)?;
+        if let Some(id) = missing_view {
+            return Err(registry::missing::<TextureViewEntry>(id));
+        }
+        let mut error = None;
+        let depth_stencil = match (self.depth_stencil_attachment, depth_view) {
+            (Some(d), Some(view)) => {
                 let format = view.texture().format();
                 if let Some(v) = d.depth_clear_value
                     && !(0.0..=1.0).contains(&v)
@@ -460,27 +502,61 @@ impl RenderPassDescriptor<'_> {
                     stencil_ops,
                 })
             }
+            _ => None,
         };
-        let occlusion = self
-            .occlusion_query_set
-            .map(registry::get::<QuerySetEntry>)
-            .transpose()?;
+        let (occlusion, timestamp_entry) =
+            if self.occlusion_query_set.is_some() || self.timestamp_writes.is_some() {
+                let queries = registry::read_table::<QuerySetEntry>();
+                let mut missing_query = None;
+                let occlusion = match self.occlusion_query_set {
+                    None => None,
+                    Some(id) => match queries.get(id) {
+                        Some(entry) => Some(entry.clone()),
+                        None => {
+                            missing_query = Some(id);
+                            None
+                        }
+                    },
+                };
+                let timestamp_entry = if missing_query.is_none() {
+                    match self.timestamp_writes.as_ref() {
+                        None => None,
+                        Some(ts) => match queries.get(ts.query_set) {
+                            Some(entry) => Some(entry.clone()),
+                            None => {
+                                missing_query = Some(ts.query_set);
+                                None
+                            }
+                        },
+                    }
+                } else {
+                    None
+                };
+                drop(queries);
+                if let Some(id) = missing_query {
+                    return Err(registry::missing::<QuerySetEntry>(id));
+                }
+                (occlusion, timestamp_entry)
+            } else {
+                (None, None)
+            };
         if let Some(problem) = occlusion
             .as_ref()
             .and_then(|o| query_set_problem(o, "occlusion", "occlusionQuerySet"))
         {
             error.get_or_insert(problem);
         }
-        let timestamp_writes = match self.timestamp_writes.as_ref().map(TimestampWrites::resolve) {
-            None => None,
-            Some(r) => {
-                let (writes, problem) = r?;
+        let timestamp_writes = self
+            .timestamp_writes
+            .as_ref()
+            .zip(timestamp_entry)
+            .map(|(ts, set)| {
+                let (writes, problem) = timestamp_writes_of(ts, set);
                 if let Some(problem) = problem {
                     error.get_or_insert(problem);
                 }
-                Some(writes)
-            }
-        };
+                writes
+            });
         Ok((
             OwnedRenderPass {
                 label: self.label.to_owned(),
@@ -491,6 +567,23 @@ impl RenderPassDescriptor<'_> {
             },
             error,
         ))
+    }
+}
+
+fn pair<T: registry::Entry, R>(
+    first: Id,
+    second: Id,
+    clone: impl Fn(&T) -> R,
+) -> Result<(R, R), NativeError> {
+    let table = registry::read_table::<T>();
+    let found = table
+        .get(first)
+        .map(|a| (clone(a), table.get(second).map(&clone)));
+    drop(table);
+    match found {
+        None => Err(registry::missing::<T>(first)),
+        Some((_, None)) => Err(registry::missing::<T>(second)),
+        Some((a, Some(b))) => Ok((a, b)),
     }
 }
 
@@ -591,8 +684,7 @@ impl WgpuCommandEncoder {
             let source_offset = enforce_u64("sourceOffset", source_offset)?;
             let destination_offset = enforce_u64("destinationOffset", destination_offset)?;
             let size = size.map(|s| enforce_u64("size", s)).transpose()?;
-            let src = buffer(source)?;
-            let dst = buffer(destination)?;
+            let (src, dst) = pair::<BufferEntry, _>(source, destination, |b| b.buffer.clone())?;
             if let Some(reason) =
                 buffer_copy_problem(&src, source_offset, &dst, destination_offset, size)
             {
@@ -675,8 +767,11 @@ impl WgpuCommandEncoder {
             let source: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &source)?;
             let destination: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &destination)?;
             let size = read::<wgpu::Extent3d>("GPUExtent3D", &copy_size)?;
-            let src_tex = texture(source.texture)?;
-            let dst_tex = texture(destination.texture)?;
+            let (src_tex, dst_tex) = pair::<TextureEntry, _>(
+                source.texture,
+                destination.texture,
+                |t| t.texture.clone(),
+            )?;
             let src = texture_info(&source, &src_tex);
             let dst = texture_info(&destination, &dst_tex);
             with_encoder(encoder, "copyTextureToTexture", |e| {
@@ -942,5 +1037,73 @@ mod tests {
         assert_eq!(allocated, 0);
         pass.colors.push(None);
         assert!(pass.colors.spilled());
+    }
+
+    #[test]
+    fn multi_attachment_begin_render_pass_takes_one_texture_view_read_lock() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
+        let make_view = |format| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            registry::insert(TextureViewEntry {
+                view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                device: device_id,
+                frame_of: None,
+            })
+        };
+        let color_a = make_view(wgpu::TextureFormat::Rgba8Unorm);
+        let resolve_a = make_view(wgpu::TextureFormat::Rgba8Unorm);
+        let color_b = make_view(wgpu::TextureFormat::Rgba8Unorm);
+        let depth = make_view(wgpu::TextureFormat::Depth24Plus);
+        let encoder = registry::insert(CommandEncoderEntry {
+            encoder: None,
+            device: device_id,
+            state: EncoderState::Open,
+            invalid: None,
+        });
+        let descriptor = serde_json::json!({
+            "colorAttachments": [
+                {
+                    "view": color_a,
+                    "resolveTarget": resolve_a,
+                    "loadOp": "clear",
+                    "storeOp": "store",
+                },
+                {
+                    "view": color_b,
+                    "loadOp": "load",
+                    "storeOp": "store",
+                },
+            ],
+            "depthStencilAttachment": {
+                "view": depth,
+                "depthClearValue": 1.0,
+                "depthLoadOp": "clear",
+                "depthStoreOp": "store",
+            },
+        });
+        let before = registry::locks_taken();
+        let pass = WgpuCommandEncoder::begin_render_pass(encoder, descriptor)
+            .expect("render pass began");
+        let after = registry::locks_taken();
+        assert_eq!(after.0 - before.0, 1);
+        assert_eq!(after.1 - before.1, 2);
+        registry::release_many(&[pass, encoder, color_a, resolve_a, color_b, depth, device_id]);
     }
 }
