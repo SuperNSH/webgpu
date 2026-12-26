@@ -1,3 +1,7 @@
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+use std::collections::VecDeque;
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use nsh_core::{JsonValue, prelude::*};
@@ -62,6 +66,209 @@ impl Frame {
 
 pub type Presenter = Arc<dyn Fn(Frame) + Send + Sync>;
 
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+pub(crate) const DMA_BUF_RING_SIZE: usize = 3;
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct DmabufPoolKey {
+    pub(crate) device: Id,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: wgpu::TextureFormat,
+    pub(crate) opaque: bool,
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+struct SlotPoolInner<S> {
+    idle: VecDeque<S>,
+    allocated: usize,
+    retired: bool,
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+pub(crate) struct SlotPool<S> {
+    cap: usize,
+    inner: Arc<Mutex<SlotPoolInner<S>>>,
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+pub(crate) struct SlotLease<S> {
+    slot: Option<S>,
+    pool: Arc<Mutex<SlotPoolInner<S>>>,
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+pub(crate) struct SlotReservation<S> {
+    pool: Option<Arc<Mutex<SlotPoolInner<S>>>>,
+    _marker: PhantomData<fn() -> S>,
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+pub(crate) enum Acquire<S> {
+    Reuse(SlotLease<S>),
+    Reserved(SlotReservation<S>),
+    Exhausted,
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+impl<S> SlotPool<S> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            inner: Arc::new(Mutex::new(SlotPoolInner {
+                idle: VecDeque::new(),
+                allocated: 0,
+                retired: false,
+            })),
+        }
+    }
+
+    pub(crate) fn acquire_or_reserve(&self) -> Acquire<S> {
+        let mut inner = self.inner.lock();
+        if inner.retired {
+            return Acquire::Exhausted;
+        }
+        if let Some(slot) = inner.idle.pop_front() {
+            return Acquire::Reuse(SlotLease {
+                slot: Some(slot),
+                pool: Arc::clone(&self.inner),
+            });
+        }
+        if inner.allocated < self.cap {
+            inner.allocated += 1;
+            return Acquire::Reserved(SlotReservation {
+                pool: Some(Arc::clone(&self.inner)),
+                _marker: PhantomData,
+            });
+        }
+        Acquire::Exhausted
+    }
+
+    pub(crate) fn retire(&self) {
+        let drained: Vec<S> = {
+            let mut inner = self.inner.lock();
+            inner.retired = true;
+            inner.allocated = inner.allocated.saturating_sub(inner.idle.len());
+            inner.idle.drain(..).collect()
+        };
+        drop(drained);
+    }
+
+    #[cfg(test)]
+    fn allocated(&self) -> usize {
+        self.inner.lock().allocated
+    }
+
+    #[cfg(test)]
+    fn idle_len(&self) -> usize {
+        self.inner.lock().idle.len()
+    }
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+impl<S> Drop for SlotPool<S> {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+impl<S> SlotReservation<S> {
+    pub(crate) fn commit(mut self, slot: S) -> SlotLease<S> {
+        let pool = self.pool.take().expect("slot reservation active");
+        SlotLease {
+            slot: Some(slot),
+            pool,
+        }
+    }
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+impl<S> Drop for SlotReservation<S> {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            pool.lock().allocated -= 1;
+        }
+    }
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+impl<S> SlotLease<S> {
+    #[cfg(all(feature = "surfaces", target_os = "linux"))]
+    pub(crate) fn slot(&self) -> &S {
+        self.slot.as_ref().expect("slot lease active")
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+    pub(crate) fn slot_mut(&mut self) -> &mut S {
+        self.slot.as_mut().expect("slot lease active")
+    }
+
+    pub(crate) fn discard(mut self) {
+        let Some(slot) = self.slot.take() else {
+            return;
+        };
+        {
+            self.pool.lock().allocated -= 1;
+        }
+        drop(slot);
+    }
+}
+
+#[cfg(any(test, all(feature = "surfaces", target_os = "linux")))]
+impl<S> Drop for SlotLease<S> {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot.take() else {
+            return;
+        };
+        let discarded = {
+            let mut inner = self.pool.lock();
+            if inner.retired {
+                inner.allocated -= 1;
+                Some(slot)
+            } else {
+                inner.idle.push_back(slot);
+                None
+            }
+        };
+        drop(discarded);
+    }
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) type DmabufLease = SlotLease<crate::interop::linux::ExportedDmabuf>;
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) type DmabufPresenter = Arc<dyn Fn(DmabufLease) + Send + Sync>;
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+enum PoolState {
+    Active(
+        DmabufPoolKey,
+        SlotPool<crate::interop::linux::ExportedDmabuf>,
+    ),
+    Unsupported(DmabufPoolKey),
+    Disabled,
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+type DmabufFormats = Arc<[(u32, u64)]>;
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+#[derive(Clone)]
+struct DmabufSink {
+    presenter: DmabufPresenter,
+    formats: Arc<Mutex<DmabufFormats>>,
+    pool: Arc<Mutex<Option<PoolState>>>,
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+enum DmabufAttempt {
+    Ready(DmabufLease),
+    Fallback,
+}
+
 struct PendingFrame {
     device: DeviceEntry,
     texture: wgpu::Texture,
@@ -113,6 +320,8 @@ struct Shown {
     width: u32,
     height: u32,
     delivery: Arc<Mutex<DeliveryState<PendingFrame>>>,
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+    dmabuf: Option<DmabufSink>,
 }
 
 #[derive(Clone)]
@@ -151,11 +360,102 @@ pub fn show(context_id: u32, presenter: Presenter, width: u32, height: u32) {
             width,
             height,
             delivery: Arc::default(),
+            #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+            dmabuf: None,
         },
     );
 }
 
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) fn show_with_dmabuf(
+    context_id: u32,
+    presenter: Presenter,
+    dmabuf_presenter: DmabufPresenter,
+    formats: DmabufFormats,
+    width: u32,
+    height: u32,
+) {
+    let previous = state().shown.insert(
+        context_id,
+        Shown {
+            presenter,
+            width,
+            height,
+            delivery: Arc::default(),
+            dmabuf: Some(DmabufSink {
+                presenter: dmabuf_presenter,
+                formats: Arc::new(Mutex::new(formats)),
+                pool: Arc::new(Mutex::new(None)),
+            }),
+        },
+    );
+    if let Some(sink) = previous.and_then(|s| s.dmabuf) {
+        let retired = sink.pool.lock().take();
+        drop(retired);
+    }
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) fn set_dmabuf_formats(context_id: u32, formats: DmabufFormats) {
+    let sink = state()
+        .shown
+        .get(&context_id)
+        .and_then(|s| s.dmabuf.clone());
+    let Some(sink) = sink else {
+        return;
+    };
+    let changed = {
+        let mut current = sink.formats.lock();
+        if *current == formats {
+            false
+        } else {
+            *current = formats;
+            true
+        }
+    };
+    if changed {
+        let retired = sink.pool.lock().take();
+        drop(retired);
+    }
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub(crate) fn disable_dmabuf(context_id: u32) {
+    let sink = state()
+        .shown
+        .get(&context_id)
+        .and_then(|s| s.dmabuf.clone());
+    let Some(sink) = sink else {
+        return;
+    };
+    let retired = sink.pool.lock().replace(PoolState::Disabled);
+    drop(retired);
+}
+
 pub fn resize(context_id: u32, width: u32, height: u32) {
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+    let retired = {
+        let mut state = state();
+        if let Some(shown) = state.shown.get_mut(&context_id) {
+            shown.width = width;
+            shown.height = height;
+            let (w, h) = (width.max(1), height.max(1));
+            shown.dmabuf.as_ref().and_then(|sink| {
+                let mut pool = sink.pool.lock();
+                let mismatch = matches!(
+                    pool.as_ref(),
+                    Some(PoolState::Active(k, _) | PoolState::Unsupported(k))
+                        if k.width != w || k.height != h
+                );
+                mismatch.then(|| pool.take()).flatten()
+            })
+        } else {
+            None
+        }
+    };
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+    drop(retired);
+    #[cfg(not(all(target_os = "linux", any(test, feature = "surfaces"))))]
     if let Some(shown) = state().shown.get_mut(&context_id) {
         shown.width = width;
         shown.height = height;
@@ -167,6 +467,11 @@ pub fn hide(context_id: u32) {
     if let Some(shown) = shown {
         let pending = shown.delivery.lock().clear();
         drop(pending);
+        #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+        if let Some(sink) = shown.dmabuf {
+            let retired = sink.pool.lock().take();
+            drop(retired);
+        }
     }
 }
 
@@ -348,14 +653,179 @@ pub fn deliver(
     let Some(first) = first else {
         return Ok(true);
     };
-    dispatch_delivery(first, shown.presenter, shown.delivery)?;
+    dispatch_delivery(
+        first,
+        shown.presenter,
+        shown.delivery,
+        #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+        shown.dmabuf,
+    )?;
     Ok(true)
 }
 
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+fn dmabuf_candidate(
+    sink: &DmabufSink,
+    frame: &PendingFrame,
+) -> Option<(DmabufPoolKey, DmabufFormats)> {
+    if !frame
+        .texture
+        .usage()
+        .contains(wgpu::TextureUsages::COPY_SRC)
+    {
+        return None;
+    }
+    let key = DmabufPoolKey {
+        device: frame.device.id,
+        width: frame.texture.width(),
+        height: frame.texture.height(),
+        format: frame.texture.format(),
+        opaque: frame.opaque,
+    };
+    crate::interop::linux::dmabuf_fourcc(key.format, key.opaque)?;
+    let formats = Arc::clone(&sink.formats.lock());
+    if formats.is_empty() {
+        return None;
+    }
+    let blocked = {
+        let guard = sink.pool.lock();
+        matches!(guard.as_ref(), Some(PoolState::Disabled))
+            || matches!(guard.as_ref(), Some(PoolState::Unsupported(cached)) if *cached == key)
+    };
+    if blocked {
+        return None;
+    }
+    Some((key, formats))
+}
+
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+fn try_deliver_dmabuf(
+    sink: &DmabufSink,
+    key: DmabufPoolKey,
+    formats: &[(u32, u64)],
+    frame: &PendingFrame,
+) -> DmabufAttempt {
+    let (acquire, retired) = {
+        let mut guard = sink.pool.lock();
+        let retired = match guard.as_ref() {
+            Some(PoolState::Disabled) => return DmabufAttempt::Fallback,
+            Some(PoolState::Unsupported(cached)) if *cached == key => {
+                return DmabufAttempt::Fallback;
+            }
+            Some(PoolState::Active(cached, _)) if *cached == key => None,
+            _ => guard.replace(PoolState::Active(key, SlotPool::new(DMA_BUF_RING_SIZE))),
+        };
+        let acquire = match guard.as_ref() {
+            Some(PoolState::Active(_, pool)) => pool.acquire_or_reserve(),
+            _ => Acquire::Exhausted,
+        };
+        (acquire, retired)
+    };
+    drop(retired);
+    let mut lease = match acquire {
+        Acquire::Reuse(lease) => lease,
+        Acquire::Reserved(reservation) => {
+            match crate::interop::linux::export_dmabuf(
+                &frame.device,
+                key.width,
+                key.height,
+                key.format,
+                key.opaque,
+                formats,
+            ) {
+                Ok(exported) => reservation.commit(exported),
+                Err(err) => {
+                    drop(reservation);
+                    if err.name == crate::error::ErrorName::Unsupported {
+                        let retired = {
+                            let mut guard = sink.pool.lock();
+                            let same_key = matches!(
+                                guard.as_ref(),
+                                Some(PoolState::Active(k, _)) if *k == key
+                            ) || guard.is_none();
+                            if same_key {
+                                guard.replace(PoolState::Unsupported(key))
+                            } else {
+                                None
+                            }
+                        };
+                        drop(retired);
+                    }
+                    return DmabufAttempt::Fallback;
+                }
+            }
+        }
+        Acquire::Exhausted => return DmabufAttempt::Fallback,
+    };
+    let submitted = match crate::interop::linux::copy_to_dmabuf(
+        &frame.device,
+        &frame.texture,
+        lease.slot_mut(),
+    ) {
+        Ok(submitted) => submitted,
+        Err(_) => {
+            drop(lease);
+            return DmabufAttempt::Fallback;
+        }
+    };
+    // why: wgpu-hal omits VK_KHR_external_fence_fd and VK_KHR_external_semaphore_fd, so the offscreen worker waits for the copy submission before handing the fd to GDK.
+    match frame.device.device.poll(wgpu::PollType::Wait {
+        submission_index: Some(submitted),
+        timeout: Some(std::time::Duration::from_secs(5)),
+    }) {
+        Ok(_) => DmabufAttempt::Ready(lease),
+        Err(_) => {
+            lease.discard();
+            DmabufAttempt::Fallback
+        }
+    }
+}
+
 fn dispatch_delivery(
+    current: PendingFrame,
+    presenter: Presenter,
+    delivery: Arc<Mutex<DeliveryState<PendingFrame>>>,
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))] dmabuf: Option<DmabufSink>,
+) -> Result<(), NativeError> {
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+    {
+        if let Some(sink) = dmabuf {
+            if let Some((key, formats)) = dmabuf_candidate(&sink, &current) {
+                worker::run(Box::new(move || {
+                    match try_deliver_dmabuf(&sink, key, &formats, &current) {
+                        DmabufAttempt::Ready(lease) => {
+                            let next = delivery.lock().finish();
+                            if let Some(next) = next {
+                                let _ = dispatch_delivery(
+                                    next,
+                                    Arc::clone(&presenter),
+                                    Arc::clone(&delivery),
+                                    Some(sink.clone()),
+                                );
+                            }
+                            (sink.presenter)(lease);
+                        }
+                        DmabufAttempt::Fallback => {
+                            let _ = dispatch_readback(current, presenter, delivery, Some(sink));
+                        }
+                    }
+                }));
+                return Ok(());
+            }
+            dispatch_readback(current, presenter, delivery, Some(sink))
+        } else {
+            dispatch_readback(current, presenter, delivery, None)
+        }
+    }
+    #[cfg(not(all(target_os = "linux", any(test, feature = "surfaces"))))]
+    dispatch_readback(current, presenter, delivery)
+}
+
+fn dispatch_readback(
     mut current: PendingFrame,
     presenter: Presenter,
     delivery: Arc<Mutex<DeliveryState<PendingFrame>>>,
+    #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))] dmabuf: Option<DmabufSink>,
 ) -> Result<(), NativeError> {
     let mut first_error = None;
     loop {
@@ -375,6 +845,8 @@ fn dispatch_delivery(
         };
         let opaque = current.opaque;
         let done = Arc::clone(&readback.done);
+        #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+        let dmabuf_next = dmabuf.clone();
         pump::watch(&current.device.device, &done);
         pending::then(
             &done,
@@ -383,8 +855,13 @@ fn dispatch_delivery(
                     let frame = outcome.and_then(|()| readback.into_padded_frame(opaque));
                     let next = delivery.lock().finish();
                     if let Some(next) = next {
-                        let _ =
-                            dispatch_delivery(next, Arc::clone(&presenter), Arc::clone(&delivery));
+                        let _ = dispatch_delivery(
+                            next,
+                            Arc::clone(&presenter),
+                            Arc::clone(&delivery),
+                            #[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+                            dmabuf_next,
+                        );
                     }
                     if let Ok(frame) = frame {
                         presenter(frame);
@@ -1080,5 +1557,202 @@ mod tests {
         super::unconfigure(context);
         registry::release(first);
         registry::release(device_id);
+    }
+
+    #[test]
+    fn slot_pool_caps_at_three_and_returns_each_slot_once() {
+        use super::{Acquire, DMA_BUF_RING_SIZE, SlotPool};
+
+        struct Probe {
+            id: usize,
+            pool: Arc<Mutex<Vec<(usize, bool)>>>,
+            guard: Weak<Mutex<super::SlotPoolInner<Probe>>>,
+        }
+
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                if let Some(inner) = self.guard.upgrade() {
+                    let unlocked = inner.try_lock().is_some();
+                    self.pool.lock().push((self.id, unlocked));
+                }
+            }
+        }
+
+        let dropped = Arc::new(Mutex::new(Vec::new()));
+        let pool = SlotPool::new(DMA_BUF_RING_SIZE);
+        let probe = |id| Probe {
+            id,
+            pool: Arc::clone(&dropped),
+            guard: Arc::downgrade(&pool.inner),
+        };
+
+        let r0 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r,
+            _ => panic!("expected reservation 0"),
+        };
+        assert_eq!(pool.allocated(), 1);
+        drop(r0);
+        assert_eq!(pool.allocated(), 0);
+
+        let l0 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(probe(0)),
+            _ => panic!("expected reservation 0"),
+        };
+        let l1 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(probe(1)),
+            _ => panic!("expected reservation 1"),
+        };
+        let l2 = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(probe(2)),
+            _ => panic!("expected reservation 2"),
+        };
+        assert_eq!(pool.allocated(), 3);
+        assert!(matches!(pool.acquire_or_reserve(), Acquire::Exhausted));
+
+        drop(l1);
+        assert_eq!(pool.idle_len(), 1);
+        assert_eq!(pool.allocated(), 3);
+        let reused = match pool.acquire_or_reserve() {
+            Acquire::Reuse(lease) => lease,
+            _ => panic!("expected reuse of slot 1"),
+        };
+        assert_eq!(reused.slot.as_ref().unwrap().id, 1);
+        assert_eq!(pool.idle_len(), 0);
+
+        reused.discard();
+        assert_eq!(pool.allocated(), 2);
+        assert_eq!(*dropped.lock(), vec![(1, true)]);
+
+        let replacement = match pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(probe(3)),
+            _ => panic!("expected replacement reservation"),
+        };
+        assert_eq!(pool.allocated(), 3);
+        drop(l0);
+        drop(l2);
+        drop(replacement);
+        assert_eq!(pool.idle_len(), 3);
+        pool.retire();
+        assert_eq!(pool.allocated(), 0);
+        assert_eq!(pool.idle_len(), 0);
+    }
+
+    #[test]
+    fn slot_pool_retire_on_resize_drops_idle_and_frees_in_flight_on_drop() {
+        use super::{Acquire, DMA_BUF_RING_SIZE, SlotPool};
+
+        struct Probe {
+            id: usize,
+            dropped: Arc<Mutex<Vec<(usize, bool)>>>,
+            guard: Weak<Mutex<super::SlotPoolInner<Probe>>>,
+        }
+
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                if let Some(inner) = self.guard.upgrade() {
+                    self.dropped
+                        .lock()
+                        .push((self.id, inner.try_lock().is_some()));
+                }
+            }
+        }
+
+        let dropped = Arc::new(Mutex::new(Vec::new()));
+        let old_pool = SlotPool::new(DMA_BUF_RING_SIZE);
+        let in_flight = match old_pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(Probe {
+                id: 1,
+                dropped: Arc::clone(&dropped),
+                guard: Arc::downgrade(&old_pool.inner),
+            }),
+            _ => panic!("expected reservation 1"),
+        };
+        let idle = match old_pool.acquire_or_reserve() {
+            Acquire::Reserved(r) => r.commit(Probe {
+                id: 2,
+                dropped: Arc::clone(&dropped),
+                guard: Arc::downgrade(&old_pool.inner),
+            }),
+            _ => panic!("expected reservation 2"),
+        };
+        drop(idle);
+        assert_eq!(old_pool.idle_len(), 1);
+        assert_eq!(old_pool.allocated(), 2);
+
+        old_pool.retire();
+        assert_eq!(old_pool.idle_len(), 0);
+        assert_eq!(old_pool.allocated(), 1);
+        assert_eq!(*dropped.lock(), vec![(2, true)]);
+        assert!(matches!(old_pool.acquire_or_reserve(), Acquire::Exhausted));
+
+        let new_pool = SlotPool::<usize>::new(DMA_BUF_RING_SIZE);
+        assert_eq!(new_pool.allocated(), 0);
+        drop(in_flight);
+        assert_eq!(old_pool.allocated(), 0);
+        assert_eq!(*dropped.lock(), vec![(2, true), (1, true)]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dmabuf_fallback_delivers_memory_frame_when_unsupported_or_disabled() {
+        enum Presented {
+            Memory(super::Frame),
+            Dmabuf(u32),
+        }
+
+        let (id, entry) = device();
+        let context = crate::api::canvas_context::WgpuCanvasContext::allocate_context_id();
+        let (tx, rx) = mpsc::channel();
+        let mem_tx = tx.clone();
+        let dma_tx = tx;
+        super::show_with_dmabuf(
+            context,
+            Arc::new(move |frame| {
+                let _ = mem_tx.send(Presented::Memory(frame));
+            }),
+            Arc::new(move |lease| {
+                let _ = dma_tx.send(Presented::Dmabuf(lease.slot.as_ref().unwrap().fourcc));
+            }),
+            Arc::from([]),
+            8,
+            8,
+        );
+        let (texture, pixels) = pattern(&entry, 8);
+        assert!(deliver(context, &entry, &texture, true).expect("delivery with empty formats"));
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("fallback frame")
+        {
+            Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
+            Presented::Dmabuf(_) => panic!("expected MemoryTexture fallback for empty formats"),
+        }
+
+        let fourcc = crate::interop::linux::dmabuf_fourcc(wgpu::TextureFormat::Rgba8Unorm, true)
+            .expect("fourcc");
+        super::set_dmabuf_formats(
+            context,
+            Arc::from([(fourcc, crate::interop::linux::DRM_FORMAT_MOD_LINEAR)]),
+        );
+        assert!(deliver(context, &entry, &texture, true).expect("delivery with linear format"));
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("linear delivery")
+        {
+            Presented::Dmabuf(got_fourcc) => assert_eq!(got_fourcc, fourcc),
+            Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
+        }
+
+        super::disable_dmabuf(context);
+        assert!(deliver(context, &entry, &texture, true).expect("delivery after disable"));
+        match rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("disabled fallback frame")
+        {
+            Presented::Memory(frame) => assert_eq!(frame.into_rgba8().expect("rgba8"), pixels),
+            Presented::Dmabuf(_) => panic!("expected MemoryTexture fallback after disable"),
+        }
+
+        hide(context);
+        registry::release(id);
     }
 }
