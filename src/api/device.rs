@@ -246,6 +246,7 @@ impl DeviceEntry {
         Self::register_inner(device, queue, adapter, true, pipeline_cache)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn register_with(
         device: wgpu::Device,
         queue: wgpu::Queue,
