@@ -105,21 +105,36 @@ pub(super) unsafe fn import_dmabuf(
         // SAFETY: the guard is only read and is dropped before wgpu is called again.
         let hal = unsafe { entry.device.as_hal::<Vulkan>() }
             .ok_or_else(|| unsupported("import_dmabuf: the device is not a Vulkan device"))?;
-        let needed = [
-            ash::khr::external_memory_fd::NAME,
-            ash::ext::external_memory_dma_buf::NAME,
-            ash::ext::image_drm_format_modifier::NAME,
-        ];
-        if let Some(missing) = needed
-            .iter()
-            .find(|name| !hal.enabled_device_extensions().contains(name))
-        {
-            return Err(unsupported(&format!(
-                "import_dmabuf: the Vulkan device lacks {}",
-                missing.to_string_lossy()
-            )));
-        }
         let device = hal.raw_device();
+        let mut missing = None;
+        let Some(fd_device) = entry.dmabuf_fd_device.get_or_init(|| {
+            let needed = [
+                ash::khr::external_memory_fd::NAME,
+                ash::ext::external_memory_dma_buf::NAME,
+                ash::ext::image_drm_format_modifier::NAME,
+            ];
+            missing = needed
+                .iter()
+                .find(|name| !hal.enabled_device_extensions().contains(name))
+                .copied();
+            if missing.is_some() {
+                return None;
+            }
+            Some(ash::khr::external_memory_fd::Device::new(
+                hal.shared_instance().raw_instance(),
+                device,
+            ))
+        }) else {
+            let detail = match missing {
+                Some(name) => name.to_string_lossy().into_owned(),
+                None => "VK_KHR_external_memory_fd, VK_EXT_external_memory_dma_buf, or \
+                    VK_EXT_image_drm_format_modifier"
+                    .to_owned(),
+            };
+            return Err(unsupported(&format!(
+                "import_dmabuf: the Vulkan device lacks {detail}"
+            )));
+        };
         let layout = [vk::SubresourceLayout {
             offset: 0,
             size: 0,
@@ -157,9 +172,7 @@ pub(super) unsafe fn import_dmabuf(
             .push_next(&mut explicit);
         // SAFETY: `info` and its chain outlive the call, and the extensions it uses are enabled.
         let image = unsafe { device.create_image(&info, None) }.map_err(failed("vkCreateImage"))?;
-        let fd_device =
-            ash::khr::external_memory_fd::Device::new(hal.shared_instance().raw_instance(), device);
-        let memory = match bind_imported(device, &fd_device, image, fd) {
+        let memory = match bind_imported(device, fd_device, image, fd) {
             Ok(memory) => memory,
             Err(e) => {
                 // SAFETY: nothing else references `image` yet.
@@ -188,8 +201,7 @@ pub(super) unsafe fn import_dmabuf(
             )
         }
     };
-    // why: an UNINITIALIZED state makes wgpu's first barrier leave UNDEFINED, which may discard the
-    // imported pixels; COPY_SRC | RESOURCE is tracked as GENERAL, which keeps them.
+    // why: UNINITIALIZED makes wgpu's first barrier leave UNDEFINED and may discard pixels; COPY_SRC | RESOURCE stays GENERAL.
     let initial = wgpu::TextureUses::COPY_SRC | wgpu::TextureUses::RESOURCE;
     // SAFETY: `hal_texture` came from this device and its memory holds the DMA-BUF's contents.
     Ok(unsafe {

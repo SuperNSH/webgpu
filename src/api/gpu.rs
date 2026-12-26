@@ -90,6 +90,13 @@ impl Wgpu {
         })
     }
 
+    pub fn release_many(ids: Vec<u32>) -> Result<(), String> {
+        guard(|| {
+            registry::release_many(&ids);
+            Ok(())
+        })
+    }
+
     pub fn object_count() -> u32 {
         registry::len() as u32
     }

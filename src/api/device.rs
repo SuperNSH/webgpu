@@ -189,6 +189,8 @@ pub struct DeviceInner {
     empty_vertex: OnceLock<wgpu::Buffer>,
     pub(crate) submits: Arc<pump::Submits>,
     pub(crate) memory: Arc<Mutex<DeviceMemory>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) dmabuf_fd_device: OnceLock<Option<ash::khr::external_memory_fd::Device>>,
 }
 
 #[derive(Clone)]
@@ -248,6 +250,8 @@ impl DeviceEntry {
                 empty_vertex: OnceLock::new(),
                 submits: Arc::default(),
                 memory: Arc::new(Mutex::new(DeviceMemory::new())),
+                #[cfg(target_os = "linux")]
+                dmabuf_fd_device: OnceLock::new(),
             }))
         })
     }
@@ -367,6 +371,26 @@ impl WgpuDevice {
         })
     }
 
+    pub fn drain(device: u32) -> Result<Option<JsonValue>, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let errors = entry.errors.take_pending();
+            let lost = entry.lost.lock().clone();
+            if errors.is_empty() && lost.is_none() {
+                return Ok(None);
+            }
+            let errors: Vec<JsonValue> = errors
+                .into_iter()
+                .map(|e| json!({ "kind": e.kind.as_str(), "message": e.message }))
+                .collect();
+            let lost = match lost {
+                Some((reason, message)) => json!({ "reason": reason, "message": message }),
+                None => JsonValue::Null,
+            };
+            Ok(Some(json!({ "errors": errors, "lost": lost })))
+        })
+    }
+
     pub fn get_gpu_memory(device: u32) -> Result<JsonValue, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
@@ -405,6 +429,7 @@ impl WgpuDevice {
                 .get_or_insert_with(|| ("destroyed".into(), String::new()));
             entry.errors.silence();
             forget_listeners(device);
+            crate::api::canvas_context::forget_shown(device);
             if let Some(entry) = registry::take::<DeviceEntry>(device) {
                 retired().insert(device, entry);
             }
@@ -414,6 +439,7 @@ impl WgpuDevice {
 
     pub fn release(device: u32) -> Result<(), String> {
         forget_listeners(device);
+        crate::api::canvas_context::forget_shown(device);
         guard(|| {
             let entry = retired().remove(&device);
             drop(entry);
@@ -668,5 +694,42 @@ mod tests {
         assert_eq!(destroyed["buffers"], 0);
 
         WgpuDevice::release(device).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn drain_returns_none_when_clean_then_reports_errors_and_lost() {
+        use serde_json::json;
+
+        use super::WgpuDevice;
+        use crate::error::GpuErrorKind;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let id = DeviceEntry::register(device, queue, Some(adapter));
+
+        assert_eq!(WgpuDevice::drain(id).unwrap(), None);
+
+        DeviceEntry::get(id)
+            .unwrap()
+            .report(GpuErrorKind::Validation, "bad draw");
+        assert_eq!(
+            WgpuDevice::drain(id).unwrap(),
+            Some(json!({
+                "errors": [{ "kind": "validation", "message": "bad draw" }],
+                "lost": null,
+            }))
+        );
+        assert_eq!(WgpuDevice::drain(id).unwrap(), None);
+
+        WgpuDevice::destroy(id).unwrap();
+        let drained = WgpuDevice::drain(id).unwrap().expect("lost report");
+        assert_eq!(drained["errors"], json!([]));
+        assert_eq!(drained["lost"]["reason"], "destroyed");
+        assert!(drained["lost"]["message"].is_string());
+
+        WgpuDevice::release(id).unwrap();
+        assert!(WgpuDevice::drain(id).is_err());
     }
 }

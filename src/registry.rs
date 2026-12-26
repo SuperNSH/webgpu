@@ -226,8 +226,17 @@ pub(crate) trait Entry: Sized + Send + Sync + 'static {
     fn table() -> &'static Table<Self>;
 }
 
+pub(crate) struct ReadGuard<'a, T: Entry>(RwLockReadGuard<'a, Slab<T>>);
+
+impl<T: Entry> ReadGuard<'_, T> {
+    pub(crate) fn get(&self, id: Id) -> Option<&T> {
+        key_of::<T>(id).and_then(|key| self.0.get(key))
+    }
+}
+
 trait Erased: Sync {
     fn release(&self, key: Key);
+    fn release_many(&self, keys: &[Key]);
     fn contains(&self, key: Key) -> bool;
     fn len(&self) -> usize;
 }
@@ -236,6 +245,18 @@ impl<T: Send + Sync> Erased for Table<T> {
     fn release(&self, key: Key) {
         let value = self.write().remove(key);
         drop(value);
+    }
+
+    fn release_many(&self, keys: &[Key]) {
+        let mut removed = Vec::with_capacity(keys.len());
+        let mut table = self.write();
+        for &key in keys {
+            if let Some(value) = table.remove(key) {
+                removed.push(value);
+            }
+        }
+        drop(table);
+        drop(removed);
     }
 
     fn contains(&self, key: Key) -> bool {
@@ -299,7 +320,7 @@ fn kind<T>() -> &'static str {
     name.rsplit("::").next().unwrap_or(name)
 }
 
-fn missing<T>(id: Id) -> NativeError {
+pub(crate) fn missing<T: Entry>(id: Id) -> NativeError {
     if contains(id) {
         NativeError::type_error(format!("object {id} is not a {}", kind::<T>()))
     } else {
@@ -325,6 +346,10 @@ pub(crate) fn insert_with<T: Entry>(make: impl FnOnce(Id) -> T) -> Id {
     let old = table.fill(Key::of(id), make(id));
     debug_assert!(old.is_none());
     id
+}
+
+pub(crate) fn read_table<T: Entry>() -> ReadGuard<'static, T> {
+    ReadGuard(T::table().read())
 }
 
 pub(crate) fn get<T: Entry + Clone>(id: Id) -> Result<T, NativeError> {
@@ -361,6 +386,23 @@ pub(crate) fn release(id: Id) {
     let key = Key::of(id);
     if let Some(table) = erased(key.tag) {
         table.release(key);
+    }
+}
+
+pub(crate) fn release_many(ids: &[Id]) {
+    if ids.is_empty() {
+        return;
+    }
+    if ids.len() == 1 {
+        release(ids[0]);
+        return;
+    }
+    let mut keys: Vec<Key> = ids.iter().copied().map(Key::of).collect();
+    keys.sort_by_key(|key| key.tag);
+    for batch in keys.chunk_by(|a, b| a.tag == b.tag) {
+        if let Some(table) = erased(batch[0].tag) {
+            table.release_many(batch);
+        }
     }
 }
 
@@ -489,5 +531,127 @@ mod tests {
             slab.fill(Key::of(id), ());
             slab.remove(Key::of(id));
         }
+    }
+
+    #[test]
+    fn release_many_batches_mixed_tags_to_one_write_lock_per_tag() {
+        use std::sync::Arc;
+
+        let cb1 = insert(CommandBufferEntry {
+            buffer: None,
+            device: 1,
+        });
+        let rb1 = insert(RenderBundleEntry {
+            bundle: None,
+            device: 2,
+        });
+        let cb2 = insert(CommandBufferEntry {
+            buffer: None,
+            device: 3,
+        });
+        let bm1 = insert(ImageBitmapEntry {
+            width: 1,
+            height: 1,
+            pixels: Arc::new(vec![0; 4]),
+            premultiplied: false,
+        });
+        let rb2 = insert(RenderBundleEntry {
+            bundle: None,
+            device: 4,
+        });
+        let survivor = insert(CommandBufferEntry {
+            buffer: None,
+            device: 5,
+        });
+        let unknown = 99u32 << TAG_SHIFT;
+
+        let before = locks_taken();
+        release_many(&[cb1, rb1, cb2, unknown, cb1, bm1, rb2]);
+        let after = locks_taken();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 3));
+        for id in [cb1, rb1, cb2, bm1, rb2] {
+            assert!(!contains(id));
+        }
+        assert!(contains(survivor));
+        release(survivor);
+    }
+
+    #[test]
+    fn release_many_drops_removed_entries_outside_the_write_lock() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct DropProbe(Arc<AtomicUsize>);
+
+        static PROBE_TABLE: Table<DropProbe> = Table::new();
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                if PROBE_TABLE.0.try_write().is_some() {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let unlocked = Arc::new(AtomicUsize::new(0));
+        let mut table = PROBE_TABLE.write();
+        let a = table.reserve(0);
+        let b = table.reserve(0);
+        assert!(
+            table
+                .fill(Key::of(a), DropProbe(Arc::clone(&unlocked)))
+                .is_none()
+        );
+        assert!(
+            table
+                .fill(Key::of(b), DropProbe(Arc::clone(&unlocked)))
+                .is_none()
+        );
+        assert_eq!(table.live, 2);
+        drop(table);
+
+        PROBE_TABLE.release_many(&[Key::of(a), Key::of(b)]);
+        assert_eq!(PROBE_TABLE.len(), 0);
+        assert_eq!(unlocked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn read_table_reuses_one_read_lock_and_checks_tag_and_generation() {
+        let a = insert(CommandBufferEntry {
+            buffer: None,
+            device: 11,
+        });
+        let b = insert(CommandBufferEntry {
+            buffer: None,
+            device: 22,
+        });
+        let wrong_tag = insert(RenderBundleEntry {
+            bundle: None,
+            device: 33,
+        });
+        let stale = insert(CommandBufferEntry {
+            buffer: None,
+            device: 44,
+        });
+        release(stale);
+
+        let before = locks_taken();
+        let guard = read_table::<CommandBufferEntry>();
+        assert_eq!(guard.get(a).map(|e| e.device), Some(11));
+        assert_eq!(guard.get(b).map(|e| e.device), Some(22));
+        assert!(guard.get(wrong_tag).is_none());
+        assert!(guard.get(stale).is_none());
+        drop(guard);
+        let after = locks_taken();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
+        assert!(
+            missing::<CommandBufferEntry>(wrong_tag)
+                .to_string()
+                .starts_with("TypeError")
+        );
+
+        release_many(&[a, b, wrong_tag]);
     }
 }
