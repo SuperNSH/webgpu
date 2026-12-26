@@ -8,13 +8,14 @@ use crate::{
         compute_pipeline::ComputePipelineEntry,
         device::DeviceEntry,
         render_pass_encoder::{
-            Command, Late, Made, Offsets, Recording, bind_group, decode_batch, immediates, record,
-            record_batch, report_ended,
+            Command, DecodedBatch, DecodedCommand, EndOutcome, EndedCommands, Late, Made, Offsets,
+            Recording, decode_batch, finalize_decoded, immediates, record, record_batch,
+            report_ended,
         },
     },
     bytes::{Batch, Bytes, DynamicOffsets, op, unknown_op},
     error::{GpuErrorKind, NativeError, guard},
-    registry::{self, Id},
+    registry::{self, Id, ReadGuard},
 };
 
 pub(crate) enum ComputeCommand {
@@ -39,18 +40,7 @@ impl Command for ComputeCommand {
 
 fn replay(pass: &mut wgpu::ComputePass<'_>, commands: &[ComputeCommand], offsets: &[u32]) {
     for command in commands {
-        match command {
-            ComputeCommand::SetPipeline(p) => pass.set_pipeline(p),
-            ComputeCommand::SetBindGroup(i, g, o) => {
-                pass.set_bind_group(*i, g.as_ref(), o.of(offsets))
-            }
-            ComputeCommand::Dispatch(x, y, z) => pass.dispatch_workgroups(*x, *y, *z),
-            ComputeCommand::DispatchIndirect(b, o) => pass.dispatch_workgroups_indirect(b, *o),
-            ComputeCommand::SetImmediates(o, d) => pass.set_immediates(*o, d),
-            ComputeCommand::PushDebugGroup(l) => pass.push_debug_group(l),
-            ComputeCommand::PopDebugGroup => pass.pop_debug_group(),
-            ComputeCommand::InsertDebugMarker(l) => pass.insert_debug_marker(l),
-        }
+        replay_command(pass, command, offsets);
     }
 }
 
@@ -82,43 +72,83 @@ impl ComputePassEntry {
         }
     }
 
-    fn end(&mut self) -> Result<EndedPass, Id> {
-        if self.ended {
-            return Err(self.device);
-        }
+    fn end(&mut self) -> EndedPass {
         self.ended = true;
-        Ok(EndedPass {
+        EndedPass {
             encoder: self.encoder,
             error: self.error.take(),
-            commands: std::mem::take(&mut self.commands),
-            offsets: std::mem::take(&mut self.offsets),
+            commands: EndedCommands::Recorded(
+                std::mem::take(&mut self.commands),
+                std::mem::take(&mut self.offsets),
+            ),
             target: self.target.take(),
-        })
+        }
+    }
+
+    fn end_direct(&mut self, decoded: DecodedBatch<ComputeCommand>) -> EndedPass {
+        self.ended = true;
+        EndedPass {
+            encoder: self.encoder,
+            error: self.error.take(),
+            commands: EndedCommands::Direct(decoded),
+            target: self.target.take(),
+        }
     }
 }
 
 struct EndedPass {
     encoder: Id,
     error: Option<String>,
-    commands: Vec<ComputeCommand>,
-    offsets: Vec<u32>,
+    commands: EndedCommands<ComputeCommand>,
     target: Option<OwnedComputePass>,
+}
+
+fn replay_command(pass: &mut wgpu::ComputePass<'_>, command: &ComputeCommand, offsets: &[u32]) {
+    match command {
+        ComputeCommand::SetPipeline(p) => pass.set_pipeline(p),
+        ComputeCommand::SetBindGroup(i, g, o) => {
+            pass.set_bind_group(*i, g.as_ref(), o.of(offsets))
+        }
+        ComputeCommand::Dispatch(x, y, z) => pass.dispatch_workgroups(*x, *y, *z),
+        ComputeCommand::DispatchIndirect(b, o) => pass.dispatch_workgroups_indirect(b, *o),
+        ComputeCommand::SetImmediates(o, d) => pass.set_immediates(*o, d),
+        ComputeCommand::PushDebugGroup(l) => pass.push_debug_group(l),
+        ComputeCommand::PopDebugGroup => pass.pop_debug_group(),
+        ComputeCommand::InsertDebugMarker(l) => pass.insert_debug_marker(l),
+    }
 }
 
 impl EndedPass {
     fn replay(self) -> Result<(), NativeError> {
         let Self {
             encoder,
-            error,
+            mut error,
             commands,
-            offsets,
             target,
         } = self;
-        command_encoder::unlock(encoder, error, |e| {
-            if let Some(target) = &target {
-                target.run(e, |p| replay(p, &commands, &offsets));
+        match commands {
+            EndedCommands::Recorded(commands, offsets) => {
+                command_encoder::unlock(encoder, error, |e| {
+                    if let Some(target) = &target {
+                        target.run(e, |p| replay(p, &commands, &offsets));
+                    }
+                })
             }
-        })
+            EndedCommands::Direct(mut decoded) => {
+                finalize_decoded(&mut error, &mut decoded.commands);
+                command_encoder::unlock(encoder, error, |e| {
+                    if let Some(target) = &target {
+                        target.run(e, |p| {
+                            for (_, made, _) in &decoded.commands {
+                                if let Ok(command) = made {
+                                    replay_command(p, command, &decoded.offsets);
+                                }
+                            }
+                        });
+                    }
+                })
+            }
+        }
     }
 }
 
@@ -129,66 +159,155 @@ fn set_pipeline(pipeline: u32) -> Result<Made<ComputeCommand>, NativeError> {
 }
 
 fn set_bind_group(index: u32, group: Option<u32>) -> Result<Made<ComputeCommand>, NativeError> {
-    Ok(bind_group(group)?.map(|g| ComputeCommand::SetBindGroup(index, g, Offsets::default())))
+    Ok(crate::api::render_pass_encoder::bind_group(group)?
+        .map(|g| ComputeCommand::SetBindGroup(index, g, Offsets::default())))
+}
+
+fn dispatch_indirect_with(buffer: wgpu::Buffer, offset: u64) -> Made<ComputeCommand> {
+    if !offset.is_multiple_of(4) || offset.checked_add(12).is_none_or(|e| e > buffer.size()) {
+        return Err(format!(
+            "indirectOffset {offset} must be a multiple of 4 with 12 bytes of arguments inside the buffer's {} bytes",
+            buffer.size()
+        ));
+    }
+    Ok(ComputeCommand::DispatchIndirect(buffer, offset))
 }
 
 fn dispatch_indirect(buffer: u32, offset: f64) -> Result<Made<ComputeCommand>, NativeError> {
     let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
     let buffer = registry::with(buffer, |b: &BufferEntry| b.buffer.clone())?;
-    if !offset.is_multiple_of(4) || offset.checked_add(12).is_none_or(|e| e > buffer.size()) {
-        return Ok(Err(format!(
-            "indirectOffset {offset} must be a multiple of 4 with 12 bytes of arguments inside the buffer's {} bytes",
-            buffer.size()
-        )));
+    Ok(dispatch_indirect_with(buffer, offset))
+}
+
+#[derive(Default)]
+struct ComputeTables {
+    pipelines: Option<ReadGuard<'static, ComputePipelineEntry>>,
+    bind_groups: Option<ReadGuard<'static, crate::api::bind_group::BindGroupEntry>>,
+    buffers: Option<ReadGuard<'static, BufferEntry>>,
+}
+
+impl ComputeTables {
+    fn clear(&mut self) {
+        // why: parking_lot read locks deadlock on recursive read when a writer waits; missing() locks the id's table.
+        self.pipelines = None;
+        self.bind_groups = None;
+        self.buffers = None;
     }
-    Ok(Ok(ComputeCommand::DispatchIndirect(buffer, offset)))
+
+    fn pipeline(&mut self, id: Id) -> Result<wgpu::ComputePipeline, NativeError> {
+        let table = self
+            .pipelines
+            .get_or_insert_with(registry::read_table::<ComputePipelineEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(entry.pipeline.clone());
+        }
+        self.clear();
+        Err(registry::missing::<ComputePipelineEntry>(id))
+    }
+
+    fn bind_group(&mut self, id: Option<u32>) -> Result<Made<Option<wgpu::BindGroup>>, NativeError> {
+        let Some(id) = id else {
+            return Ok(Ok(None));
+        };
+        let table = self
+            .bind_groups
+            .get_or_insert_with(registry::read_table::<crate::api::bind_group::BindGroupEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(if entry.valid {
+                Ok(Some(entry.bind_group.clone()))
+            } else {
+                Err("the bind group is invalid".into())
+            });
+        }
+        self.clear();
+        Err(registry::missing::<crate::api::bind_group::BindGroupEntry>(
+            id,
+        ))
+    }
+
+    fn buffer(&mut self, id: Id) -> Result<wgpu::Buffer, NativeError> {
+        let table = self
+            .buffers
+            .get_or_insert_with(registry::read_table::<BufferEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(entry.buffer.clone());
+        }
+        self.clear();
+        Err(registry::missing::<BufferEntry>(id))
+    }
 }
 
 fn decode(
     batch: &mut Batch<'_>,
-    offsets: &mut SmallVec<[u32; 8]>,
-    _device: Id,
-) -> Result<(&'static str, Made<ComputeCommand>), NativeError> {
+    offsets: &mut SmallVec<[u32; 32]>,
+    tables: &mut ComputeTables,
+) -> Result<DecodedCommand<ComputeCommand>, NativeError> {
     Ok(match batch.u32()? {
-        op::SET_PIPELINE => ("setPipeline", set_pipeline(batch.u32()?)?),
+        op::SET_PIPELINE => (
+            "setPipeline",
+            Ok(ComputeCommand::SetPipeline(tables.pipeline(batch.u32()?)?)),
+            0..0,
+        ),
         op::SET_BIND_GROUP => {
             let (index, group) = (batch.u32()?, batch.opt_u32()?);
-            batch.offsets(offsets)?;
-            ("setBindGroup", set_bind_group(index, group)?)
+            let range = batch.offsets(offsets)?;
+            let made = tables
+                .bind_group(group)?
+                .map(|g| ComputeCommand::SetBindGroup(index, g, Offsets::default()));
+            ("setBindGroup", made, range)
         }
         op::DISPATCH => {
             let x = batch.u32()?;
             let (y, z) = (batch.opt_u32()?, batch.opt_u32()?);
             let dispatch = ComputeCommand::Dispatch(x, y.unwrap_or(1), z.unwrap_or(1));
-            ("dispatchWorkgroups", Ok(dispatch))
+            ("dispatchWorkgroups", Ok(dispatch), 0..0)
         }
         op::DISPATCH_INDIRECT => {
             let (buffer, offset) = (batch.u32()?, batch.f64()?);
+            let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+            let buffer = tables.buffer(buffer)?;
             (
                 "dispatchWorkgroupsIndirect",
-                dispatch_indirect(buffer, offset)?,
+                dispatch_indirect_with(buffer, offset),
+                0..0,
             )
         }
+        op::POP_DEBUG_GROUP => ("popDebugGroup", Ok(ComputeCommand::PopDebugGroup), 0..0),
         other => return Err(unknown_op(other)),
     })
 }
 
 fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
     let device = registry::with(pass, |p: &ComputePassEntry| p.device)?;
-    let (decoded, failed) = decode_batch(commands, device, decode);
+    let (decoded, failed) = {
+        let mut tables = ComputeTables::default();
+        decode_batch(commands, |batch, offsets| decode(batch, offsets, &mut tables))
+    };
     let mut late = Late::new();
-    let ended = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
-        record_batch(p, decoded, &mut late);
-        (end && failed.is_none()).then(|| p.end())
+    let outcome = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
+        if end && failed.is_none() {
+            if p.ended {
+                record_batch(p, decoded, &mut late);
+                EndOutcome::AlreadyEnded
+            } else if p.commands.is_empty() {
+                EndOutcome::Ended(p.end_direct(decoded))
+            } else {
+                record_batch(p, decoded, &mut late);
+                EndOutcome::Ended(p.end())
+            }
+        } else {
+            record_batch(p, decoded, &mut late);
+            EndOutcome::Open
+        }
     })?;
     report_ended::<ComputePassEntry>(device, &late)?;
     if let Some(e) = failed {
         return Err(e);
     }
-    match ended {
-        None => Ok(()),
-        Some(Ok(ended)) => ended.replay(),
-        Some(Err(device)) => {
+    match outcome {
+        EndOutcome::Open => Ok(()),
+        EndOutcome::Ended(ended) => ended.replay(),
+        EndOutcome::AlreadyEnded => {
             DeviceEntry::get(device)?.report(
                 GpuErrorKind::Validation,
                 "end: the compute pass has already ended",
@@ -601,6 +720,131 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
             assert_eq!(result, Err(crate::error::ErrorName::TypeError), "{ops:?}");
         }
         for id in [pass, encoder, device_id] {
+            registry::release(id);
+        }
+    }
+
+    #[test]
+    fn pop_debug_group_direct_replay_and_read_lock_coalescing() {
+        let (device_id, wgpu_device) = device();
+        let (indirect_id, _) = buffer(device_id, 0x100, &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+        let module = wgpu_device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn main() {}".into()),
+        });
+        let layout = wgpu_device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        });
+        let pipeline_layout = wgpu_device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = registry::insert(ComputePipelineEntry {
+            pipeline: wgpu_device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            }),
+            device: device_id,
+        });
+        let group = registry::insert(BindGroupEntry {
+            bind_group: wgpu_device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[],
+            }),
+            device: device_id,
+            valid: true,
+        });
+        let encoder = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
+        let mut ops = Vec::new();
+        for _ in 0..8 {
+            ops.extend([f64::from(op::SET_PIPELINE), f64::from(pipeline)]);
+            ops.extend([f64::from(op::SET_BIND_GROUP), 0.0, f64::from(group), 0.0]);
+            ops.extend([f64::from(op::DISPATCH_INDIRECT), f64::from(indirect_id), 0.0]);
+            ops.extend([f64::from(op::DISPATCH), 1.0, f64::NAN, f64::NAN]);
+        }
+        ops.push(f64::from(op::POP_DEBUG_GROUP));
+        let bytes: Vec<u8> = ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let read_before = registry::locks_taken().0;
+        encode(pass, &bytes, false).unwrap();
+        assert_eq!(registry::locks_taken().0 - read_before, 4);
+        registry::with_mut::<ComputePassEntry, _>(pass, |p| {
+            assert_eq!(p.commands.len(), 33);
+            assert!(matches!(p.commands[32], ComputeCommand::PopDebugGroup));
+        })
+        .unwrap();
+
+        let enc_direct = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass_direct = WgpuCommandEncoder::begin_compute_pass(enc_direct, json!(null)).unwrap();
+        WgpuComputePassEncoder::push_debug_group(pass_direct, "g".into()).unwrap();
+        let pop_bytes: Vec<u8> = [f64::from(op::POP_DEBUG_GROUP)]
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        encode(pass_direct, &pop_bytes, true).unwrap();
+        registry::with_mut::<command_encoder::CommandEncoderEntry, _>(enc_direct, |e| {
+            assert_eq!(e.invalid, None);
+        })
+        .unwrap();
+        let enc_empty = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass_empty = WgpuCommandEncoder::begin_compute_pass(enc_empty, json!(null)).unwrap();
+        let direct_ops = [
+            f64::from(op::SET_PIPELINE),
+            f64::from(pipeline),
+            f64::from(op::DISPATCH),
+            1.0,
+            f64::NAN,
+            f64::NAN,
+        ];
+        let direct_bytes: Vec<u8> = direct_ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        encode(pass_empty, &direct_bytes, true).unwrap();
+        registry::with_mut::<ComputePassEntry, _>(pass_empty, |p| {
+            assert!(p.ended);
+            assert_eq!(p.commands.capacity(), 0);
+            assert_eq!(p.offsets.capacity(), 0);
+        })
+        .unwrap();
+        registry::with_mut::<command_encoder::CommandEncoderEntry, _>(enc_empty, |e| {
+            assert_eq!(e.invalid, None);
+        })
+        .unwrap();
+
+        let enc_err = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass_err = WgpuCommandEncoder::begin_compute_pass(enc_err, json!(null)).unwrap();
+        let err_ops = [f64::from(op::DISPATCH_INDIRECT), f64::from(indirect_id), 2.0];
+        let err_bytes: Vec<u8> = err_ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        encode(pass_err, &err_bytes, true).unwrap();
+        registry::with_mut::<command_encoder::CommandEncoderEntry, _>(enc_err, |e| {
+            assert!(
+                e.invalid
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("dispatchWorkgroupsIndirect")
+            );
+        })
+        .unwrap();
+
+        for id in [
+            pass_err,
+            enc_err,
+            pass_empty,
+            enc_empty,
+            pass_direct,
+            enc_direct,
+            pass,
+            encoder,
+            group,
+            pipeline,
+            indirect_id,
+            device_id,
+        ] {
             registry::release(id);
         }
     }

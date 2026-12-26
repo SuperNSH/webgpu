@@ -261,14 +261,17 @@ describe("batched pass encoders and GPUQueue.submit", () => {
         pass.setBindGroup(0, group, [i === 59 ? 256 : 0]);
         pass.dispatchWorkgroups(1);
       }
-      expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(542);
+      expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(252);
       pass.end();
       expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
       d.queue.submit([encoder.finish()]);
     } finally {
       table.encodeAndEnd = origEncodeAndEnd;
     }
-    expect(captured).toEqual([{ len: 542, cap: 1024 }]);
+    expect(captured.length).toBe(1);
+    expect(captured[0].len).toBe(252);
+    expect(captured[0].cap).toBeGreaterThanOrEqual(256);
+    expect(captured[0].cap).toBeLessThanOrEqual(1024);
     expect(new Uint32Array((await readBack(d, out, 4)).buffer)[0]).toBe(99);
   });
 
@@ -376,5 +379,272 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     d.pushErrorScope("validation");
     computePass.dispatchWorkgroups(1);
     expect((await d.popErrorScope())?.message ?? "").toMatch(/the compute pass has ended/);
+  });
+
+  test("backing pool caps at 4 entries and drops buffers larger than 16384 floats", () => {
+    const drain: CommandBatch[] = [];
+    for (let i = 0; i < 4; i++) drain.push(new CommandBatch());
+    drain.length = 0;
+
+    const firstWave: CommandBatch[] = [];
+    const firstBuffers = new Set<ArrayBufferLike>();
+    for (let i = 0; i < 6; i++) {
+      const b = new CommandBatch();
+      b.push1(i);
+      firstBuffers.add(b.take().buffer);
+      firstWave.push(b);
+    }
+    for (const b of firstWave) {
+      b.recycle();
+      b.recycle();
+    }
+
+    let reused = 0;
+    const secondWave: CommandBatch[] = [];
+    for (let i = 0; i < 6; i++) {
+      const b = new CommandBatch();
+      b.push1(i);
+      if (firstBuffers.has(b.take().buffer)) reused++;
+      secondWave.push(b);
+    }
+    expect(reused).toBe(4);
+    for (const b of secondWave) b.recycle();
+
+    const oversized = new CommandBatch();
+    for (let i = 0; i < 16_385; i++) oversized.push1(1);
+    const bigBuffer = oversized.take().buffer;
+    expect(bigBuffer.byteLength).toBe(32_768 * 8);
+    oversized.recycle();
+
+    const after = new CommandBatch();
+    after.push1(1);
+    const afterBuffer = after.take().buffer;
+    expect(afterBuffer).not.toBe(bigBuffer);
+    expect(afterBuffer.byteLength).toBeLessThanOrEqual(16_384 * 8);
+    after.recycle();
+  });
+
+  test("offsetsNone, offsetsSlice, offsetsIterable preserve exact words and roll back on error", () => {
+    const batch = new CommandBatch();
+    batch.offsetsNone();
+    batch.offsetsSlice(new Uint32Array([10, 256, 512, 20]), 1, 2);
+    expect(batch.offsetsIterable([0, 128, 256])).toBe(3);
+    expect(
+      batch.offsetsIterable(
+        (function* () {
+          yield 4;
+          yield 8;
+        })(),
+      ),
+    ).toBe(2);
+    expect(errorOf(() => batch.offsetsIterable([4, -1]))).toBe(
+      "TypeError: dynamicOffsets[1]: -1 is outside [0, 4294967295]",
+    );
+    expect(
+      errorOf(() =>
+        batch.offsetsIterable(
+          (function* () {
+            yield 16;
+            yield Number.NaN;
+          })(),
+        ),
+      ),
+    ).toBe("TypeError: dynamicOffsets[1]: NaN is not a finite integer");
+    expectWords(batch.take(), [0, 2, 256, 512, 3, 0, 128, 256, 2, 4, 8]);
+    batch.recycle();
+  });
+
+  test("state elision, offset changes, executeBundles reset, new opcodes and empty end()", async () => {
+    const d = await device();
+    const module = d.createShaderModule({ code: FULLSCREEN_WGSL });
+    const layout = d.createBindGroupLayout({ entries: [] });
+    const pipeline = d.createRenderPipeline({
+      layout: d.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      vertex: { module },
+      fragment: { module, targets: [{ format: "rgba8unorm" }] },
+    });
+    const group = d.createBindGroup({ layout, entries: [] });
+    const dynLayout = d.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform", hasDynamicOffset: true } },
+      ],
+    });
+    const uniforms = d.createBuffer({ size: 512, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const dynGroup = d.createBindGroup({
+      layout: dynLayout,
+      entries: [{ binding: 0, resource: { buffer: uniforms, size: 4 } }],
+    });
+    const vbuf = d.createBuffer({ size: 64, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.INDEX });
+    const target = d.createTexture({
+      size: [8, 8],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const querySet = d.createQuerySet({ type: "occlusion", count: 2 });
+    const bundle = d.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] }).finish();
+
+    const rTable = WgpuRenderPassEncoder as unknown as Record<string, unknown>;
+    const origREncode = rTable.encode as (pass: number, commands: ArrayBuffer | ArrayBufferView) => unknown;
+    const origREncodeAndEnd = rTable.encodeAndEnd as (pass: number, commands: ArrayBuffer | ArrayBufferView) => unknown;
+    const origREnd = rTable.end as (pass: number) => unknown;
+    let rEncodeCalls = 0;
+    let rDirectEndCalls = 0;
+    const rBatches: Float64Array[] = [];
+    rTable.encode = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
+      rEncodeCalls++;
+      return origREncode(pass, commands);
+    };
+    rTable.encodeAndEnd = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
+      rBatches.push(new Float64Array((commands as Float64Array).slice()));
+      return origREncodeAndEnd(pass, commands);
+    };
+    rTable.end = (pass: number) => {
+      rDirectEndCalls++;
+      return origREnd(pass);
+    };
+
+    const cTable = WgpuComputePassEncoder as unknown as Record<string, unknown>;
+    const origCEncode = cTable.encode as (pass: number, commands: ArrayBuffer | ArrayBufferView) => unknown;
+    const origCEncodeAndEnd = cTable.encodeAndEnd as (pass: number, commands: ArrayBuffer | ArrayBufferView) => unknown;
+    const origCEnd = cTable.end as (pass: number) => unknown;
+    let cEncodeCalls = 0;
+    let cDirectEndCalls = 0;
+    const cBatches: Float64Array[] = [];
+    cTable.encode = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
+      cEncodeCalls++;
+      return origCEncode(pass, commands);
+    };
+    cTable.encodeAndEnd = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
+      cBatches.push(new Float64Array((commands as Float64Array).slice()));
+      return origCEncodeAndEnd(pass, commands);
+    };
+    cTable.end = (pass: number) => {
+      cDirectEndCalls++;
+      return origCEnd(pass);
+    };
+
+    try {
+      const enc = d.createCommandEncoder();
+      const emptyRender = enc.beginRenderPass({
+        colorAttachments: [{ view: target.createView(), clearValue: [0, 0, 0, 1], loadOp: "clear", storeOp: "store" }],
+      });
+      expect((emptyRender as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
+      emptyRender.end();
+      expect((emptyRender as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
+      expect(rDirectEndCalls).toBe(1);
+
+      const elidePass = enc.beginRenderPass({
+        colorAttachments: [{ view: target.createView(), loadOp: "load", storeOp: "store" }],
+      });
+      elidePass.setPipeline(pipeline);
+      elidePass.setPipeline(pipeline);
+      elidePass.setBindGroup(0, group);
+      elidePass.setBindGroup(0, group);
+      elidePass.setBindGroup(0, group, undefined);
+      elidePass.setBindGroup(0, group, null as unknown as Iterable<number>);
+      elidePass.setBindGroup(0, group, []);
+      expect(
+        errorOf(() =>
+          (elidePass.setBindGroup as unknown as (...args: unknown[]) => unknown)(
+            0,
+            group,
+            undefined,
+            undefined,
+            undefined,
+          ),
+        ),
+      ).toBe("TypeError: setBindGroup: the dynamic offsets data must be a Uint32Array");
+      expect(
+        errorOf(() => (elidePass.setBindGroup as unknown as (...args: unknown[]) => unknown)(0, group, undefined, 0)),
+      ).toBe("TypeError: setBindGroup: the dynamic offsets data must be a Uint32Array");
+      elidePass.setBindGroup(1, dynGroup, [0]);
+      elidePass.setBindGroup(1, dynGroup, [0]);
+      elidePass.setBindGroup(1, dynGroup, new Uint32Array([0]));
+      elidePass.setBindGroup(1, dynGroup, [256]);
+      elidePass.setBindGroup(1, dynGroup, new Uint32Array([99, 256]), 1, 1);
+      elidePass.setBindGroup(1, dynGroup, new Uint32Array([99, 0]), 1, 1);
+      elidePass.setVertexBuffer(0, vbuf);
+      elidePass.setVertexBuffer(0, vbuf, 0);
+      elidePass.setVertexBuffer(0, vbuf, 0, 16);
+      elidePass.setIndexBuffer(vbuf, "uint16");
+      elidePass.setIndexBuffer(vbuf, "uint16", 0);
+      elidePass.setIndexBuffer(vbuf, "uint16", 0, 16);
+      elidePass.setViewport(0, 0, 8, 8, 0, 1);
+      elidePass.setViewport(0, 0, 8, 8, 0, 1);
+      elidePass.setScissorRect(0, 0, 8, 8);
+      elidePass.setScissorRect(0, 0, 8, 8);
+      elidePass.setStencilReference(1);
+      elidePass.setStencilReference(1);
+      elidePass.setBlendConstant([0.25, 0.5, 0.75, 1]);
+      elidePass.setBlendConstant({ r: 0.25, g: 0.5, b: 0.75, a: 1 });
+      elidePass.setBlendConstant([0.5, 0.5, 0.75, 1]);
+      expect(errorOf(() => elidePass.setBindGroup(0, {} as unknown as GPUBindGroup))).toMatch(/^TypeError:/);
+      expect(errorOf(() => elidePass.setBindGroup(1, dynGroup, [-1]))).toMatch(/^TypeError:/);
+      expect(errorOf(() => elidePass.setIndexBuffer(vbuf, "uint8" as GPUIndexFormat))).toMatch(/^TypeError:/);
+      expect(errorOf(() => elidePass.setViewport(0, 0, Number.NaN, 8, 0, 1))).toMatch(/^TypeError:/);
+      expect((elidePass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(
+        2 + 4 + 5 + 5 + 5 + 5 + 5 + 5 + 5 + 7 + 5 + 2 + 5 + 5,
+      );
+      expect(rEncodeCalls).toBe(0);
+      elidePass.end();
+
+      const opcodePass = enc.beginRenderPass({
+        colorAttachments: [{ view: target.createView(), loadOp: "load", storeOp: "store" }],
+        occlusionQuerySet: querySet,
+      });
+      opcodePass.setPipeline(pipeline);
+      opcodePass.setBindGroup(0, group);
+      opcodePass.pushDebugGroup("g");
+      rEncodeCalls = 0;
+      rBatches.length = 0;
+      opcodePass.setBlendConstant([0.25, 0.5, 0.75, 1]);
+      opcodePass.beginOcclusionQuery(0);
+      opcodePass.draw(3);
+      opcodePass.endOcclusionQuery();
+      opcodePass.executeBundles([bundle]);
+      opcodePass.setBlendConstant([0.25, 0.5, 0.75, 1]);
+      opcodePass.setPipeline(pipeline);
+      opcodePass.setBindGroup(0, group);
+      opcodePass.popDebugGroup();
+      expect(rEncodeCalls).toBe(0);
+      opcodePass.end();
+      expect(rEncodeCalls).toBe(0);
+      expect((opcodePass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
+      expect(rBatches.length).toBe(1);
+      expect(rBatches[0].length).toBe(5 + 2 + 5 + 1 + 3 + 5 + 2 + 4 + 1);
+      expect(rBatches[0][0]).toBe(OP.setBlendConstant);
+      expect(rBatches[0][5]).toBe(OP.beginOcclusionQuery);
+      expect(rBatches[0][12]).toBe(OP.endOcclusionQuery);
+      expect(rBatches[0][13]).toBe(OP.executeBundles);
+      expect(rBatches[0][14]).toBe(1);
+      expect(rBatches[0][16]).toBe(OP.setBlendConstant);
+      expect(rBatches[0][21]).toBe(OP.setPipeline);
+      expect(rBatches[0][23]).toBe(OP.setBindGroup);
+      expect(rBatches[0][27]).toBe(OP.popDebugGroup);
+
+      const emptyCompute = enc.beginComputePass();
+      emptyCompute.end();
+      expect((emptyCompute as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
+      expect(cDirectEndCalls).toBe(1);
+
+      const computeDebug = enc.beginComputePass();
+      computeDebug.pushDebugGroup("cg");
+      cEncodeCalls = 0;
+      cBatches.length = 0;
+      computeDebug.popDebugGroup();
+      expect(cEncodeCalls).toBe(0);
+      computeDebug.end();
+      expect(cEncodeCalls).toBe(0);
+      expect((computeDebug as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
+      expect(cBatches.length).toBe(1);
+      expect(Array.from(cBatches[0])).toEqual([OP.popDebugGroup]);
+    } finally {
+      rTable.encode = origREncode;
+      rTable.encodeAndEnd = origREncodeAndEnd;
+      rTable.end = origREnd;
+      cTable.encode = origCEncode;
+      cTable.encodeAndEnd = origCEncodeAndEnd;
+      cTable.end = origCEnd;
+    }
   });
 });

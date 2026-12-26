@@ -1,4 +1,15 @@
-import { BATCH, CommandBatch, indexFormatCode, OP, opt } from "../internal/batch";
+import {
+  BATCH,
+  batchBindGroupIterable,
+  batchBindGroupNone,
+  batchBindGroupSlice,
+  type BindGroupState,
+  CommandBatch,
+  indexFormatCode,
+  OP,
+  opt,
+  resetBindGroups,
+} from "../internal/batch";
 import { call, WgpuRenderPassEncoder } from "../internal/native";
 import { HANDLE, handleOf, handleOfKind, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -10,14 +21,10 @@ import { bytesOf } from "./GPUQueue";
 import type { GPURenderBundle } from "./GPURenderBundle";
 import type { GPURenderPipeline } from "./GPURenderPipeline";
 
-function finiteColor(color: unknown): [number, number, number, number] | undefined {
-  const rgba: unknown[] = Array.isArray(color)
-    ? color
-    : typeof color === "object" && color !== null && !(Symbol.iterator in color)
-      ? [(color as GPUColorDict).r, (color as GPUColorDict).g, (color as GPUColorDict).b, (color as GPUColorDict).a]
-      : [];
-  if (rgba.length !== 4 || !rgba.every((v) => typeof v === "number" && Number.isFinite(v))) return undefined;
-  return rgba as [number, number, number, number];
+interface VertexBufferState {
+  id: number | null | undefined;
+  offset: number;
+  size: number | undefined;
 }
 
 function flush(pass: GPURenderPassEncoder): void {
@@ -30,6 +37,45 @@ function flush(pass: GPURenderPassEncoder): void {
 export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPassEncoder {
   declare readonly __brand: "GPURenderPassEncoder";
   readonly [BATCH] = new CommandBatch();
+  private lastPipeline: number | undefined;
+  private readonly bindGroups: BindGroupState[] = [];
+  private readonly vertexBuffers: VertexBufferState[] = [];
+  private lastIndexBuffer: number | undefined;
+  private lastIndexFormat = 0;
+  private lastIndexOffset = 0;
+  private lastIndexSize: number | undefined;
+  private hasViewport = false;
+  private vpX = 0;
+  private vpY = 0;
+  private vpW = 0;
+  private vpH = 0;
+  private vpMin = 0;
+  private vpMax = 0;
+  private hasScissor = false;
+  private scX = 0;
+  private scY = 0;
+  private scW = 0;
+  private scH = 0;
+  private lastStencilRef: number | undefined;
+  private hasBlendConstant = false;
+  private bcR = 0;
+  private bcG = 0;
+  private bcB = 0;
+  private bcA = 0;
+
+  private resetState(): void {
+    this.lastPipeline = undefined;
+    resetBindGroups(this.bindGroups);
+    for (let i = 0; i < this.vertexBuffers.length; i++) {
+      const slot = this.vertexBuffers[i];
+      if (slot !== undefined) slot.id = undefined;
+    }
+    this.lastIndexBuffer = undefined;
+    this.hasViewport = false;
+    this.hasScissor = false;
+    this.lastStencilRef = undefined;
+    this.hasBlendConstant = false;
+  }
 
   setPipeline(pipeline: GPURenderPipeline): undefined {
     const p = handleOfKind(pipeline, "GPURenderPipeline", "RenderPipelineEntry");
@@ -38,6 +84,8 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setPipeline(this[HANDLE], p));
       return undefined;
     }
+    if (this.lastPipeline === p) return undefined;
+    this.lastPipeline = p;
     batch.push2(OP.setPipeline, p);
     batch.hold(pipeline);
     return undefined;
@@ -114,17 +162,54 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     const i = u32(index, "index");
     const group =
       bindGroup === null || bindGroup === undefined ? null : handleOfKind(bindGroup, "GPUBindGroup", "BindGroupEntry");
-    const offsets = dynamicOffsets(dynamicOffsetsData, dynamicOffsetsDataStart, dynamicOffsetsDataLength, arguments.length);
     const batch = this[BATCH];
     if (batch.ended) {
+      const offsets = dynamicOffsets(
+        dynamicOffsetsData,
+        dynamicOffsetsDataStart,
+        dynamicOffsetsDataLength,
+        arguments.length,
+      );
       call(() => WgpuRenderPassEncoder.setBindGroup(this[HANDLE], i, group, offsets));
       return undefined;
     }
-    if (group !== null) {
-      batch.hold(bindGroup);
+    if (
+      arguments.length < 5 &&
+      (dynamicOffsetsData === undefined || dynamicOffsetsData === null) &&
+      dynamicOffsetsDataStart === undefined &&
+      dynamicOffsetsDataLength === undefined
+    ) {
+      batchBindGroupNone(batch, this.bindGroups, i, bindGroup, group);
+      return undefined;
     }
-    batch.push3(OP.setBindGroup, i, opt(group));
-    batch.offsets(offsets);
+    if (arguments.length >= 5 || dynamicOffsetsDataStart !== undefined || dynamicOffsetsDataLength !== undefined) {
+      if (!(dynamicOffsetsData instanceof Uint32Array)) {
+        throw new TypeError("setBindGroup: the dynamic offsets data must be a Uint32Array");
+      }
+      const start = u64(dynamicOffsetsDataStart ?? 0, "dynamicOffsetsDataStart");
+      const length = u32(dynamicOffsetsDataLength ?? 0, "dynamicOffsetsDataLength");
+      if (start + length > dynamicOffsetsData.length) {
+        throw new RangeError(
+          `setBindGroup: dynamicOffsetsDataStart ${start} + dynamicOffsetsDataLength ${length} > ${dynamicOffsetsData.length}`,
+        );
+      }
+      batchBindGroupSlice(batch, this.bindGroups, i, bindGroup, group, dynamicOffsetsData, start, length);
+      return undefined;
+    }
+    if (dynamicOffsetsData instanceof Uint32Array) {
+      batchBindGroupSlice(
+        batch,
+        this.bindGroups,
+        i,
+        bindGroup,
+        group,
+        dynamicOffsetsData,
+        0,
+        dynamicOffsetsData.length,
+      );
+      return undefined;
+    }
+    batchBindGroupIterable(batch, this.bindGroups, i, bindGroup, group, dynamicOffsetsData as Iterable<number>);
     return undefined;
   }
 
@@ -138,7 +223,20 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       return undefined;
     }
     const format = indexFormatCode(indexFormat);
-    batch.push5(OP.setIndexBuffer, b, format, o ?? 0, opt(s));
+    const effOffset = o ?? 0;
+    if (
+      this.lastIndexBuffer === b &&
+      this.lastIndexFormat === format &&
+      this.lastIndexOffset === effOffset &&
+      this.lastIndexSize === s
+    ) {
+      return undefined;
+    }
+    this.lastIndexBuffer = b;
+    this.lastIndexFormat = format;
+    this.lastIndexOffset = effOffset;
+    this.lastIndexSize = s;
+    batch.push5(OP.setIndexBuffer, b, format, effOffset, opt(s));
     batch.hold(buffer);
     return undefined;
   }
@@ -153,10 +251,24 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setVertexBuffer(this[HANDLE], sl, b, o, s));
       return undefined;
     }
+    const effOffset = o ?? 0;
+    if (sl < 32) {
+      const prev = this.vertexBuffers[sl];
+      if (prev !== undefined && prev.id === b && prev.offset === effOffset && prev.size === s) {
+        return undefined;
+      }
+      if (prev === undefined) {
+        this.vertexBuffers[sl] = { id: b, offset: effOffset, size: s };
+      } else {
+        prev.id = b;
+        prev.offset = effOffset;
+        prev.size = s;
+      }
+    }
     if (b !== null) {
       batch.hold(buffer);
     }
-    batch.push5(OP.setVertexBuffer, sl, opt(b), o ?? 0, opt(s));
+    batch.push5(OP.setVertexBuffer, sl, opt(b), effOffset, opt(s));
     return undefined;
   }
 
@@ -180,6 +292,24 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setViewport(this[HANDLE], vx, vy, vw, vh, vMin, vMax));
       return undefined;
     }
+    if (
+      this.hasViewport &&
+      this.vpX === vx &&
+      this.vpY === vy &&
+      this.vpW === vw &&
+      this.vpH === vh &&
+      this.vpMin === vMin &&
+      this.vpMax === vMax
+    ) {
+      return undefined;
+    }
+    this.hasViewport = true;
+    this.vpX = vx;
+    this.vpY = vy;
+    this.vpW = vw;
+    this.vpH = vh;
+    this.vpMin = vMin;
+    this.vpMax = vMax;
     batch.push7(OP.setViewport, vx, vy, vw, vh, vMin, vMax);
     return undefined;
   }
@@ -194,19 +324,88 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setScissorRect(this[HANDLE], sx, sy, sw, sh));
       return undefined;
     }
+    if (this.hasScissor && this.scX === sx && this.scY === sy && this.scW === sw && this.scH === sh) {
+      return undefined;
+    }
+    this.hasScissor = true;
+    this.scX = sx;
+    this.scY = sy;
+    this.scW = sw;
+    this.scH = sh;
     batch.push5(OP.setScissorRect, sx, sy, sw, sh);
     return undefined;
   }
 
   setBlendConstant(color: GPUColor): undefined {
-    const rgba = finiteColor(color);
-    const c = rgba === undefined ? wire(color) : undefined;
-    flush(this);
-    if (rgba === undefined) {
-      call(() => WgpuRenderPassEncoder.setBlendConstant(this[HANDLE], c));
-    } else {
-      call(() => WgpuRenderPassEncoder.setBlendConstantRgba(this[HANDLE], ...rgba));
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let a = 0;
+    let finite = false;
+    if (Array.isArray(color)) {
+      if (
+        color.length === 4 &&
+        typeof color[0] === "number" &&
+        Number.isFinite(color[0]) &&
+        typeof color[1] === "number" &&
+        Number.isFinite(color[1]) &&
+        typeof color[2] === "number" &&
+        Number.isFinite(color[2]) &&
+        typeof color[3] === "number" &&
+        Number.isFinite(color[3])
+      ) {
+        r = color[0];
+        g = color[1];
+        b = color[2];
+        a = color[3];
+        finite = true;
+      }
+    } else if (typeof color === "object" && color !== null && !(Symbol.iterator in color)) {
+      const dict = color as GPUColorDict;
+      if (
+        typeof dict.r === "number" &&
+        Number.isFinite(dict.r) &&
+        typeof dict.g === "number" &&
+        Number.isFinite(dict.g) &&
+        typeof dict.b === "number" &&
+        Number.isFinite(dict.b) &&
+        typeof dict.a === "number" &&
+        Number.isFinite(dict.a)
+      ) {
+        r = dict.r;
+        g = dict.g;
+        b = dict.b;
+        a = dict.a;
+        finite = true;
+      }
     }
+    const batch = this[BATCH];
+    if (!finite) {
+      const c = wire(color);
+      this.hasBlendConstant = false;
+      flush(this);
+      call(() => WgpuRenderPassEncoder.setBlendConstant(this[HANDLE], c));
+      return undefined;
+    }
+    if (batch.ended) {
+      call(() => WgpuRenderPassEncoder.setBlendConstantRgba(this[HANDLE], r, g, b, a));
+      return undefined;
+    }
+    if (
+      this.hasBlendConstant &&
+      this.bcR === r &&
+      this.bcG === g &&
+      this.bcB === b &&
+      this.bcA === a
+    ) {
+      return undefined;
+    }
+    this.hasBlendConstant = true;
+    this.bcR = r;
+    this.bcG = g;
+    this.bcB = b;
+    this.bcA = a;
+    batch.push5(OP.setBlendConstant, r, g, b, a);
     return undefined;
   }
 
@@ -217,27 +416,52 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.setStencilReference(this[HANDLE], r));
       return undefined;
     }
+    if (this.lastStencilRef === r) return undefined;
+    this.lastStencilRef = r;
     batch.push2(OP.setStencilReference, r);
     return undefined;
   }
 
   beginOcclusionQuery(queryIndex: number): undefined {
     const q = u32(queryIndex, "queryIndex");
-    flush(this);
-    call(() => WgpuRenderPassEncoder.beginOcclusionQuery(this[HANDLE], q));
+    const batch = this[BATCH];
+    if (batch.ended) {
+      call(() => WgpuRenderPassEncoder.beginOcclusionQuery(this[HANDLE], q));
+      return undefined;
+    }
+    batch.push2(OP.beginOcclusionQuery, q);
     return undefined;
   }
 
   endOcclusionQuery(): undefined {
-    flush(this);
-    call(() => WgpuRenderPassEncoder.endOcclusionQuery(this[HANDLE]));
+    const batch = this[BATCH];
+    if (batch.ended) {
+      call(() => WgpuRenderPassEncoder.endOcclusionQuery(this[HANDLE]));
+      return undefined;
+    }
+    batch.push1(OP.endOcclusionQuery);
     return undefined;
   }
 
   executeBundles(bundles: Iterable<GPURenderBundle>): undefined {
-    const ids = Array.from(bundles, (b) => handleOf(b, "GPURenderBundle"));
-    flush(this);
-    call(() => WgpuRenderPassEncoder.executeBundles(this[HANDLE], ids));
+    const list = Array.isArray(bundles) ? bundles : Array.from(bundles);
+    const count = list.length;
+    const ids = new Array<number>(count);
+    for (let i = 0; i < count; i++) {
+      ids[i] = handleOf(list[i], "GPURenderBundle");
+    }
+    const batch = this[BATCH];
+    if (batch.ended) {
+      call(() => WgpuRenderPassEncoder.executeBundles(this[HANDLE], ids));
+      return undefined;
+    }
+    batch.push2(OP.executeBundles, count);
+    for (let i = 0; i < count; i++) {
+      batch.push1(ids[i]);
+      batch.hold(list[i]);
+    }
+    // why: WebGPU clears bound pipeline, bind groups, vertex, and index state after executeBundles.
+    this.resetState();
     return undefined;
   }
 
@@ -249,8 +473,12 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
   }
 
   popDebugGroup(): undefined {
-    flush(this);
-    call(() => WgpuRenderPassEncoder.popDebugGroup(this[HANDLE]));
+    const batch = this[BATCH];
+    if (batch.ended) {
+      call(() => WgpuRenderPassEncoder.popDebugGroup(this[HANDLE]));
+      return undefined;
+    }
+    batch.push1(OP.popDebugGroup);
     return undefined;
   }
 
@@ -267,9 +495,15 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.end(this[HANDLE]));
       return undefined;
     }
-    const commands = batch.take();
-    call(() => WgpuRenderPassEncoder.encodeAndEnd(this[HANDLE], commands));
+    if (batch.len === 0) {
+      call(() => WgpuRenderPassEncoder.end(this[HANDLE]));
+    } else {
+      const commands = batch.take();
+      call(() => WgpuRenderPassEncoder.encodeAndEnd(this[HANDLE], commands));
+    }
     batch.ended = true;
+    batch.recycle();
+    this.resetState();
     return undefined;
   }
 

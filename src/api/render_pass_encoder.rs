@@ -9,13 +9,14 @@ use crate::{
         buffer::BufferEntry,
         command_encoder::{self, OwnedRenderPass},
         device::DeviceEntry,
+        query_set::QuerySetEntry,
         render_bundle::RenderBundleEntry,
         render_pipeline::RenderPipelineEntry,
     },
     bytes::{Batch, Bytes, DynamicOffsets, op, unknown_op},
     convert::read,
     error::{GpuErrorKind, NativeError, guard},
-    registry::{self, Id},
+    registry::{self, Id, ReadGuard},
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +26,13 @@ pub(crate) struct Offsets {
 }
 
 impl Offsets {
+    fn from_range(range: Range<usize>) -> Self {
+        Self {
+            start: range.start as u32,
+            len: range.len() as u32,
+        }
+    }
+
     fn push(arena: &mut Vec<u32>, offsets: &[u32]) -> Self {
         let start = arena.len() as u32;
         arena.extend_from_slice(offsets);
@@ -123,23 +131,27 @@ macro_rules! draw_target {
 draw_target!(wgpu::RenderPass<'_>);
 draw_target!(wgpu::RenderBundleEncoder<'a>);
 
+fn replay_command(pass: &mut wgpu::RenderPass<'_>, command: &RenderCommand, offsets: &[u32]) {
+    match command {
+        RenderCommand::Draw(c) => pass.replay(c, offsets),
+        RenderCommand::SetViewport([x, y, w, h, min, max]) => {
+            pass.set_viewport(*x, *y, *w, *h, *min, *max)
+        }
+        RenderCommand::SetScissorRect([x, y, w, h]) => pass.set_scissor_rect(*x, *y, *w, *h),
+        RenderCommand::SetBlendConstant(c) => pass.set_blend_constant(**c),
+        RenderCommand::SetStencilReference(r) => pass.set_stencil_reference(*r),
+        RenderCommand::BeginOcclusionQuery(i) => pass.begin_occlusion_query(*i),
+        RenderCommand::EndOcclusionQuery => pass.end_occlusion_query(),
+        RenderCommand::ExecuteBundles(b) => pass.execute_bundles(b.iter()),
+        RenderCommand::PushDebugGroup(l) => pass.push_debug_group(l),
+        RenderCommand::PopDebugGroup => pass.pop_debug_group(),
+        RenderCommand::InsertDebugMarker(l) => pass.insert_debug_marker(l),
+    }
+}
+
 fn replay(pass: &mut wgpu::RenderPass<'_>, commands: &[RenderCommand], offsets: &[u32]) {
     for command in commands {
-        match command {
-            RenderCommand::Draw(c) => pass.replay(c, offsets),
-            RenderCommand::SetViewport([x, y, w, h, min, max]) => {
-                pass.set_viewport(*x, *y, *w, *h, *min, *max)
-            }
-            RenderCommand::SetScissorRect([x, y, w, h]) => pass.set_scissor_rect(*x, *y, *w, *h),
-            RenderCommand::SetBlendConstant(c) => pass.set_blend_constant(**c),
-            RenderCommand::SetStencilReference(r) => pass.set_stencil_reference(*r),
-            RenderCommand::BeginOcclusionQuery(i) => pass.begin_occlusion_query(*i),
-            RenderCommand::EndOcclusionQuery => pass.end_occlusion_query(),
-            RenderCommand::ExecuteBundles(b) => pass.execute_bundles(b.iter()),
-            RenderCommand::PushDebugGroup(l) => pass.push_debug_group(l),
-            RenderCommand::PopDebugGroup => pass.pop_debug_group(),
-            RenderCommand::InsertDebugMarker(l) => pass.insert_debug_marker(l),
-        }
+        replay_command(pass, command, offsets);
     }
 }
 
@@ -171,26 +183,45 @@ impl RenderPassEntry {
         }
     }
 
-    fn end(&mut self) -> Result<EndedPass, Id> {
-        if self.ended {
-            return Err(self.device);
-        }
+    fn end(&mut self) -> EndedPass {
         self.ended = true;
-        Ok(EndedPass {
+        EndedPass {
             encoder: self.encoder,
             error: self.error.take(),
-            commands: std::mem::take(&mut self.commands),
-            offsets: std::mem::take(&mut self.offsets),
+            commands: EndedCommands::Recorded(
+                std::mem::take(&mut self.commands),
+                std::mem::take(&mut self.offsets),
+            ),
             target: std::mem::replace(&mut self.target, OwnedRenderPass::empty()),
-        })
+        }
     }
+
+    fn end_direct(&mut self, decoded: DecodedBatch<RenderCommand>) -> EndedPass {
+        self.ended = true;
+        EndedPass {
+            encoder: self.encoder,
+            error: self.error.take(),
+            commands: EndedCommands::Direct(decoded),
+            target: std::mem::replace(&mut self.target, OwnedRenderPass::empty()),
+        }
+    }
+}
+
+pub(crate) enum EndOutcome<E> {
+    Open,
+    Ended(E),
+    AlreadyEnded,
+}
+
+pub(crate) enum EndedCommands<C> {
+    Recorded(Vec<C>, Vec<u32>),
+    Direct(DecodedBatch<C>),
 }
 
 struct EndedPass {
     encoder: Id,
     error: Option<String>,
-    commands: Vec<RenderCommand>,
-    offsets: Vec<u32>,
+    commands: EndedCommands<RenderCommand>,
     target: OwnedRenderPass,
 }
 
@@ -198,14 +229,29 @@ impl EndedPass {
     fn replay(self) -> Result<(), NativeError> {
         let Self {
             encoder,
-            error,
+            mut error,
             commands,
-            offsets,
             target,
         } = self;
-        command_encoder::unlock(encoder, error, |e| {
-            target.run(e, |p| replay(p, &commands, &offsets));
-        })
+        match commands {
+            EndedCommands::Recorded(commands, offsets) => {
+                command_encoder::unlock(encoder, error, |e| {
+                    target.run(e, |p| replay(p, &commands, &offsets));
+                })
+            }
+            EndedCommands::Direct(mut decoded) => {
+                finalize_decoded(&mut error, &mut decoded.commands);
+                command_encoder::unlock(encoder, error, |e| {
+                    target.run(e, |p| {
+                        for (_, made, _) in &decoded.commands {
+                            if let Ok(command) = made {
+                                replay_command(p, command, &decoded.offsets);
+                            }
+                        }
+                    });
+                })
+            }
+        }
     }
 }
 
@@ -290,41 +336,50 @@ pub(crate) fn report_ended<T: Recording>(device: Id, whats: &[&str]) -> Result<(
 
 pub(crate) type Late = SmallVec<[&'static str; 4]>;
 
-type DecodedCommand<C> = (&'static str, Made<C>, Range<usize>);
+pub(crate) type DecodedCommand<C> = (&'static str, Made<C>, Range<usize>);
 
 pub(crate) struct DecodedBatch<C> {
-    commands: SmallVec<[DecodedCommand<C>; 32]>,
-    offsets: SmallVec<[u32; 32]>,
+    pub(crate) commands: SmallVec<[DecodedCommand<C>; 32]>,
+    pub(crate) offsets: SmallVec<[u32; 32]>,
 }
 
 pub(crate) fn decode_batch<C>(
     commands: &[u8],
-    device: Id,
     mut decode: impl FnMut(
         &mut Batch<'_>,
-        &mut SmallVec<[u32; 8]>,
-        Id,
-    ) -> Result<(&'static str, Made<C>), NativeError>,
+        &mut SmallVec<[u32; 32]>,
+    ) -> Result<DecodedCommand<C>, NativeError>,
 ) -> (DecodedBatch<C>, Option<NativeError>) {
     let mut batch = Batch::new(commands);
     let mut decoded = DecodedBatch {
         commands: SmallVec::new(),
         offsets: SmallVec::new(),
     };
-    let mut offsets = SmallVec::new();
     while !batch.is_empty() {
-        offsets.clear();
-        match decode(&mut batch, &mut offsets, device) {
-            Ok((what, made)) => {
-                let start = decoded.offsets.len();
-                decoded.offsets.extend_from_slice(&offsets);
-                let range = start..decoded.offsets.len();
-                decoded.commands.push((what, made, range));
-            }
+        match decode(&mut batch, &mut decoded.offsets) {
+            Ok(entry) => decoded.commands.push(entry),
             Err(e) => return (decoded, Some(e)),
         }
     }
     (decoded, None)
+}
+
+pub(crate) fn finalize_decoded<C: Command>(
+    error: &mut Option<String>,
+    commands: &mut [DecodedCommand<C>],
+) {
+    for (what, made, range) in commands {
+        match made {
+            Ok(command) => {
+                if let Some(at) = command.bind_offsets() {
+                    *at = Offsets::from_range(range.clone());
+                }
+            }
+            Err(e) => {
+                error.get_or_insert_with(|| format!("{what}: {e}"));
+            }
+        }
+    }
 }
 
 pub(crate) fn record_batch<T: Recording>(
@@ -332,12 +387,16 @@ pub(crate) fn record_batch<T: Recording>(
     decoded: DecodedBatch<T::Command>,
     late: &mut Late,
 ) {
-    for (what, made, range) in decoded.commands {
-        if r.ended() {
+    if r.ended() {
+        for (what, _, _) in decoded.commands {
             late.push(what);
-        } else {
-            r.push(what, made, &decoded.offsets[range]);
         }
+        return;
+    }
+    r.commands().reserve(decoded.commands.len());
+    r.offsets().reserve(decoded.offsets.len());
+    for (what, made, range) in decoded.commands {
+        r.push(what, made, &decoded.offsets[range]);
     }
 }
 
@@ -392,21 +451,16 @@ pub(crate) fn set_pipeline(pipeline: u32) -> Result<Made<DrawCommand>, NativeErr
     })
 }
 
-pub(crate) fn set_vertex_buffer(
+fn set_vertex_buffer_with(
     device: impl FnOnce() -> Result<Id, NativeError>,
     slot: u32,
-    buffer: Option<u32>,
-    offset: f64,
-    size: Option<f64>,
+    buffer: Option<wgpu::Buffer>,
+    offset: u64,
+    size: Option<u64>,
 ) -> Result<Made<DrawCommand>, NativeError> {
-    let offset = command_encoder::enforce_u64("offset", offset)?;
-    let size = size
-        .map(|s| command_encoder::enforce_u64("size", s))
-        .transpose()?;
-    let Some(id) = buffer else {
+    let Some(buffer) = buffer else {
         return Ok(Ok(DrawCommand::SetVertexBuffer(slot, None)));
     };
-    let buffer = registry::with(id, |b: &BufferEntry| b.buffer.clone())?;
     if !offset.is_multiple_of(4) {
         return Ok(Err(format!("offset {offset} is not a multiple of 4")));
     }
@@ -421,6 +475,23 @@ pub(crate) fn set_vertex_buffer(
         }
         Err(e) => Ok(Err(e)),
     }
+}
+
+pub(crate) fn set_vertex_buffer(
+    device: impl FnOnce() -> Result<Id, NativeError>,
+    slot: u32,
+    buffer: Option<u32>,
+    offset: f64,
+    size: Option<f64>,
+) -> Result<Made<DrawCommand>, NativeError> {
+    let offset = command_encoder::enforce_u64("offset", offset)?;
+    let size = size
+        .map(|s| command_encoder::enforce_u64("size", s))
+        .transpose()?;
+    let buffer = buffer
+        .map(|id| registry::with(id, |b: &BufferEntry| b.buffer.clone()))
+        .transpose()?;
+    set_vertex_buffer_with(device, slot, buffer, offset, size)
 }
 
 pub(crate) fn parse_index_format(format: &str) -> Result<wgpu::IndexFormat, NativeError> {
@@ -444,6 +515,27 @@ fn index_format_code(code: u32) -> Result<wgpu::IndexFormat, NativeError> {
     }
 }
 
+fn set_index_buffer_with(
+    buffer: wgpu::Buffer,
+    format: wgpu::IndexFormat,
+    offset: u64,
+    size: Option<u64>,
+) -> Made<DrawCommand> {
+    let element = match format {
+        wgpu::IndexFormat::Uint16 => 2,
+        wgpu::IndexFormat::Uint32 => 4,
+    };
+    if !offset.is_multiple_of(element) {
+        return Err(format!(
+            "offset {offset} is not a multiple of the index size {element}"
+        ));
+    }
+    buffer_range(&buffer, offset, size).and_then(|range| match range {
+        Some(range) => Ok(DrawCommand::SetIndexBuffer(buffer, format, range)),
+        None => Err("an empty index buffer range cannot be bound in wgpu".into()),
+    })
+}
+
 pub(crate) fn set_index_buffer(
     buffer: u32,
     format: wgpu::IndexFormat,
@@ -455,21 +547,22 @@ pub(crate) fn set_index_buffer(
         .map(|s| command_encoder::enforce_u64("size", s))
         .transpose()?;
     let buffer = registry::with(buffer, |b: &BufferEntry| b.buffer.clone())?;
-    let element = match format {
-        wgpu::IndexFormat::Uint16 => 2,
-        wgpu::IndexFormat::Uint32 => 4,
-    };
-    if !offset.is_multiple_of(element) {
-        return Ok(Err(format!(
-            "offset {offset} is not a multiple of the index size {element}"
-        )));
+    Ok(set_index_buffer_with(buffer, format, offset, size))
+}
+
+fn draw_indirect_with(indexed: bool, buffer: wgpu::Buffer, offset: u64) -> Made<DrawCommand> {
+    let args = if indexed { 20 } else { 16 };
+    if !offset.is_multiple_of(4) || offset.checked_add(args).is_none_or(|e| e > buffer.size()) {
+        return Err(format!(
+            "indirectOffset {offset} must be a multiple of 4 with {args} bytes of arguments inside the buffer's {} bytes",
+            buffer.size()
+        ));
     }
-    Ok(
-        buffer_range(&buffer, offset, size).and_then(|range| match range {
-            Some(range) => Ok(DrawCommand::SetIndexBuffer(buffer, format, range)),
-            None => Err("an empty index buffer range cannot be bound in wgpu".into()),
-        }),
-    )
+    Ok(if indexed {
+        DrawCommand::DrawIndexedIndirect(buffer, offset)
+    } else {
+        DrawCommand::DrawIndirect(buffer, offset)
+    })
 }
 
 pub(crate) fn draw_indirect(
@@ -479,18 +572,7 @@ pub(crate) fn draw_indirect(
 ) -> Result<Made<DrawCommand>, NativeError> {
     let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
     let buffer = registry::with(buffer, |b: &BufferEntry| b.buffer.clone())?;
-    let args = if indexed { 20 } else { 16 };
-    if !offset.is_multiple_of(4) || offset.checked_add(args).is_none_or(|e| e > buffer.size()) {
-        return Ok(Err(format!(
-            "indirectOffset {offset} must be a multiple of 4 with {args} bytes of arguments inside the buffer's {} bytes",
-            buffer.size()
-        )));
-    }
-    Ok(Ok(if indexed {
-        DrawCommand::DrawIndexedIndirect(buffer, offset)
-    } else {
-        DrawCommand::DrawIndirect(buffer, offset)
-    }))
+    Ok(draw_indirect_with(indexed, buffer, offset))
 }
 
 pub(crate) fn span(first: Option<u32>, count: u32) -> Range<u32> {
@@ -549,34 +631,143 @@ fn viewport(viewport: [f32; 6]) -> Made<RenderCommand> {
     Ok(RenderCommand::SetViewport(viewport))
 }
 
-type Decoded = (&'static str, Made<RenderCommand>);
+fn begin_occlusion_query(set: Option<&QuerySetEntry>, query_index: u32) -> Made<RenderCommand> {
+    match set {
+        None => Err("the pass has no occlusionQuerySet".into()),
+        Some(set) => {
+            match command_encoder::query_set_problem(set, "occlusion", "beginOcclusionQuery") {
+                Some(problem) => Err(problem),
+                None if query_index >= set.count => Err(format!(
+                    "queryIndex {query_index} is not below the set's {} queries",
+                    set.count
+                )),
+                None => Ok(RenderCommand::BeginOcclusionQuery(query_index)),
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct RenderTables {
+    pipelines: Option<ReadGuard<'static, RenderPipelineEntry>>,
+    bind_groups: Option<ReadGuard<'static, BindGroupEntry>>,
+    buffers: Option<ReadGuard<'static, BufferEntry>>,
+    bundles: Option<ReadGuard<'static, RenderBundleEntry>>,
+}
+
+impl RenderTables {
+    fn clear(&mut self) {
+        // why: parking_lot read locks deadlock on recursive read when a writer waits; missing() locks the id's table.
+        self.pipelines = None;
+        self.bind_groups = None;
+        self.buffers = None;
+        self.bundles = None;
+    }
+
+    fn pipeline(&mut self, id: Id) -> Result<wgpu::RenderPipeline, NativeError> {
+        let table = self
+            .pipelines
+            .get_or_insert_with(registry::read_table::<RenderPipelineEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(entry.pipeline.clone());
+        }
+        self.clear();
+        Err(registry::missing::<RenderPipelineEntry>(id))
+    }
+
+    fn bind_group(&mut self, id: Option<u32>) -> Result<Made<Option<wgpu::BindGroup>>, NativeError> {
+        let Some(id) = id else {
+            return Ok(Ok(None));
+        };
+        let table = self
+            .bind_groups
+            .get_or_insert_with(registry::read_table::<BindGroupEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(if entry.valid {
+                Ok(Some(entry.bind_group.clone()))
+            } else {
+                Err("the bind group is invalid".into())
+            });
+        }
+        self.clear();
+        Err(registry::missing::<BindGroupEntry>(id))
+    }
+
+    fn buffer(&mut self, id: Id) -> Result<wgpu::Buffer, NativeError> {
+        let table = self
+            .buffers
+            .get_or_insert_with(registry::read_table::<BufferEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(entry.buffer.clone());
+        }
+        self.clear();
+        Err(registry::missing::<BufferEntry>(id))
+    }
+
+    fn bundle(&mut self, id: Id) -> Result<Option<wgpu::RenderBundle>, NativeError> {
+        let table = self
+            .bundles
+            .get_or_insert_with(registry::read_table::<RenderBundleEntry>);
+        if let Some(entry) = table.get(id) {
+            return Ok(entry.bundle.clone());
+        }
+        self.clear();
+        Err(registry::missing::<RenderBundleEntry>(id))
+    }
+}
 
 fn decode(
     batch: &mut Batch<'_>,
-    offsets: &mut SmallVec<[u32; 8]>,
+    offsets: &mut SmallVec<[u32; 32]>,
     device: Id,
-) -> Result<Decoded, NativeError> {
-    let draw = |what, made: Made<DrawCommand>| (what, made.map(RenderCommand::Draw));
+    occlusion: Option<&QuerySetEntry>,
+    tables: &mut RenderTables,
+) -> Result<DecodedCommand<RenderCommand>, NativeError> {
+    let draw = |what, made: Made<DrawCommand>| (what, made.map(RenderCommand::Draw), 0..0);
     Ok(match batch.u32()? {
-        op::SET_PIPELINE => draw("setPipeline", set_pipeline(batch.u32()?)?),
+        op::SET_PIPELINE => {
+            let pipeline = tables.pipeline(batch.u32()?)?;
+            draw("setPipeline", Ok(DrawCommand::SetPipeline(pipeline)))
+        }
         op::SET_BIND_GROUP => {
-            let index = batch.u32()?;
-            let group = batch.opt_u32()?;
-            batch.offsets(offsets)?;
-            draw("setBindGroup", set_bind_group(index, group)?)
+            let (index, group) = (batch.u32()?, batch.opt_u32()?);
+            let range = batch.offsets(offsets)?;
+            let made = tables
+                .bind_group(group)?
+                .map(|g| DrawCommand::SetBindGroup(index, g, Offsets::default()));
+            ("setBindGroup", made.map(RenderCommand::Draw), range)
         }
         op::SET_VERTEX_BUFFER => {
             let (slot, buffer) = (batch.u32()?, batch.opt_u32()?);
             let (offset, size) = (batch.f64()?, batch.opt_f64()?);
-            let made = set_vertex_buffer(|| Ok(device), slot, buffer, offset, size)?;
+            let offset = command_encoder::enforce_u64("offset", offset)?;
+            let size = size
+                .map(|s| command_encoder::enforce_u64("size", s))
+                .transpose()?;
+            let buffer = buffer.map(|id| tables.buffer(id)).transpose()?;
+            let made = set_vertex_buffer_with(
+                || {
+                    tables.clear();
+                    Ok(device)
+                },
+                slot,
+                buffer,
+                offset,
+                size,
+            )?;
             draw("setVertexBuffer", made)
         }
         op::SET_INDEX_BUFFER => {
             let (buffer, format) = (batch.u32()?, index_format_code(batch.u32()?)?);
             let (offset, size) = (batch.f64()?, batch.opt_f64()?);
+            let offset = command_encoder::enforce_u64("offset", offset)?;
+            let size = size
+                .map(|s| command_encoder::enforce_u64("size", s))
+                .transpose()?;
+            let buffer = tables.buffer(buffer)?;
             draw(
                 "setIndexBuffer",
-                set_index_buffer(buffer, format, offset, size)?,
+                set_index_buffer_with(buffer, format, offset, size),
             )
         }
         op::DRAW => {
@@ -597,50 +788,125 @@ fn decode(
         }
         op::DRAW_INDIRECT => {
             let (buffer, offset) = (batch.u32()?, batch.f64()?);
-            draw("drawIndirect", draw_indirect(false, buffer, offset)?)
+            let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+            let buffer = tables.buffer(buffer)?;
+            draw("drawIndirect", draw_indirect_with(false, buffer, offset))
         }
         op::DRAW_INDEXED_INDIRECT => {
             let (buffer, offset) = (batch.u32()?, batch.f64()?);
-            draw("drawIndexedIndirect", draw_indirect(true, buffer, offset)?)
+            let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+            let buffer = tables.buffer(buffer)?;
+            draw(
+                "drawIndexedIndirect",
+                draw_indirect_with(true, buffer, offset),
+            )
         }
         op::SET_VIEWPORT => {
             let mut values = [0.0; 6];
             for value in &mut values {
                 *value = batch.f64()? as f32;
             }
-            ("setViewport", viewport(values))
+            ("setViewport", viewport(values), 0..0)
         }
         op::SET_SCISSOR_RECT => {
             let rect = [batch.u32()?, batch.u32()?, batch.u32()?, batch.u32()?];
-            ("setScissorRect", Ok(RenderCommand::SetScissorRect(rect)))
+            ("setScissorRect", Ok(RenderCommand::SetScissorRect(rect)), 0..0)
         }
         op::SET_STENCIL_REFERENCE => {
             let reference = batch.u32()?;
             (
                 "setStencilReference",
                 Ok(RenderCommand::SetStencilReference(reference)),
+                0..0,
             )
+        }
+        op::SET_BLEND_CONSTANT => {
+            let color = wgpu::Color {
+                r: batch.f64()?,
+                g: batch.f64()?,
+                b: batch.f64()?,
+                a: batch.f64()?,
+            };
+            (
+                "setBlendConstant",
+                Ok(RenderCommand::SetBlendConstant(Box::new(color))),
+                0..0,
+            )
+        }
+        op::BEGIN_OCCLUSION_QUERY => {
+            let query_index = batch.u32()?;
+            (
+                "beginOcclusionQuery",
+                begin_occlusion_query(occlusion, query_index),
+                0..0,
+            )
+        }
+        op::END_OCCLUSION_QUERY => ("endOcclusionQuery", Ok(RenderCommand::EndOcclusionQuery), 0..0),
+        op::POP_DEBUG_GROUP => ("popDebugGroup", Ok(RenderCommand::PopDebugGroup), 0..0),
+        op::EXECUTE_BUNDLES => {
+            let count = batch.u32()? as usize;
+            if count > batch.remaining() {
+                return Err(NativeError::type_error("a pass command batch ended early"));
+            }
+            let mut out = Vec::with_capacity(count);
+            let mut invalid = None;
+            for _ in 0..count {
+                let id = batch.u32()?;
+                match tables.bundle(id)? {
+                    Some(b) => {
+                        if invalid.is_none() {
+                            out.push(b);
+                        }
+                    }
+                    None => {
+                        invalid.get_or_insert(id);
+                    }
+                }
+            }
+            let made = match invalid {
+                Some(id) => Err(format!("render bundle {id} is invalid")),
+                None => Ok(RenderCommand::ExecuteBundles(out.into_boxed_slice())),
+            };
+            ("executeBundles", made, 0..0)
         }
         other => return Err(unknown_op(other)),
     })
 }
 
 fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
-    let device = registry::with(pass, |p: &RenderPassEntry| p.device)?;
-    let (decoded, failed) = decode_batch(commands, device, decode);
+    let (device, occlusion) =
+        registry::with(pass, |p: &RenderPassEntry| (p.device, p.target.occlusion.clone()))?;
+    let (decoded, failed) = {
+        let mut tables = RenderTables::default();
+        decode_batch(commands, |batch, offsets| {
+            decode(batch, offsets, device, occlusion.as_ref(), &mut tables)
+        })
+    };
     let mut late = Late::new();
-    let ended = registry::with_mut::<RenderPassEntry, _>(pass, |p| {
-        record_batch(p, decoded, &mut late);
-        (end && failed.is_none()).then(|| p.end())
+    let outcome = registry::with_mut::<RenderPassEntry, _>(pass, |p| {
+        if end && failed.is_none() {
+            if p.ended {
+                record_batch(p, decoded, &mut late);
+                EndOutcome::AlreadyEnded
+            } else if p.commands.is_empty() {
+                EndOutcome::Ended(p.end_direct(decoded))
+            } else {
+                record_batch(p, decoded, &mut late);
+                EndOutcome::Ended(p.end())
+            }
+        } else {
+            record_batch(p, decoded, &mut late);
+            EndOutcome::Open
+        }
     })?;
     report_ended::<RenderPassEntry>(device, &late)?;
     if let Some(e) = failed {
         return Err(e);
     }
-    match ended {
-        None => Ok(()),
-        Some(Ok(ended)) => ended.replay(),
-        Some(Err(device)) => {
+    match outcome {
+        EndOutcome::Open => Ok(()),
+        EndOutcome::Ended(ended) => ended.replay(),
+        EndOutcome::AlreadyEnded => {
             DeviceEntry::get(device)?.report(
                 GpuErrorKind::Validation,
                 "end: the render pass has already ended",
@@ -841,21 +1107,7 @@ impl WgpuRenderPassEncoder {
             registry::with_mut::<RenderPassEntry, _>(pass, |p| p.target.occlusion.clone())
         })?;
         rec(pass, "beginOcclusionQuery", || {
-            Ok(match set {
-                None => Err("the pass has no occlusionQuerySet".into()),
-                Some(set) => match command_encoder::query_set_problem(
-                    &set,
-                    "occlusion",
-                    "beginOcclusionQuery",
-                ) {
-                    Some(problem) => Err(problem),
-                    None if query_index >= set.count => Err(format!(
-                        "queryIndex {query_index} is not below the set's {} queries",
-                        set.count
-                    )),
-                    None => Ok(RenderCommand::BeginOcclusionQuery(query_index)),
-                },
-            })
+            Ok(begin_occlusion_query(set.as_ref(), query_index))
         })
     }
 
@@ -931,6 +1183,7 @@ mod tests {
             vec![f64::from(op::SET_VERTEX_BUFFER), 0.0, id, 0.0, unset],
             vec![f64::from(op::SET_INDEX_BUFFER), id, 0.0, 0.0, unset],
             vec![f64::from(op::DRAW_INDIRECT), id, 0.0],
+            vec![f64::from(op::EXECUTE_BUNDLES), 1.0, id],
         ];
         for ops in batches {
             let bytes = words(&ops);
@@ -999,6 +1252,274 @@ mod tests {
         assert_eq!(count, 24);
         assert_eq!(offsets[..4], [0, 512, 256, 512]);
         for id in [pass, group, device_id] {
+            registry::release(id);
+        }
+    }
+
+    #[test]
+    fn new_opcodes_decode_record_and_coalesce_read_locks() {
+        use crate::api::command_encoder::WgpuCommandEncoder;
+        use serde_json::json;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
+        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Occlusion,
+            count: 2,
+        });
+        let query_set_id = registry::insert(QuerySetEntry {
+            query_set,
+            device: device_id,
+            ty: wgpu::QueryType::Occlusion,
+            count: 2,
+            valid: true,
+            destroyed: std::sync::Arc::default(),
+        });
+        let bundle = device
+            .create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                label: None,
+                color_formats: &[Some(wgpu::TextureFormat::Rgba8Unorm)],
+                depth_stencil: None,
+                sample_count: 1,
+                multiview: None,
+            })
+            .finish(&wgpu::RenderBundleDescriptor { label: None });
+        let bundle_id = registry::insert(RenderBundleEntry {
+            bundle: Some(bundle),
+            device: device_id,
+        });
+        let invalid_bundle = registry::insert(RenderBundleEntry {
+            bundle: None,
+            device: device_id,
+        });
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view_id = registry::insert(crate::api::texture_view::TextureViewEntry {
+            view: tex.create_view(&Default::default()),
+            device: device_id,
+            frame_of: None,
+        });
+        let encoder = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass = WgpuCommandEncoder::begin_render_pass(
+            encoder,
+            json!({
+                "colorAttachments": [{ "view": view_id, "loadOp": "clear", "storeOp": "store" }],
+                "occlusionQuerySet": query_set_id
+            }),
+        )
+        .unwrap();
+        let ops = [
+            f64::from(op::SET_BLEND_CONSTANT),
+            0.25,
+            0.5,
+            0.75,
+            1.0,
+            f64::from(op::BEGIN_OCCLUSION_QUERY),
+            0.0,
+            f64::from(op::END_OCCLUSION_QUERY),
+            f64::from(op::EXECUTE_BUNDLES),
+            1.0,
+            f64::from(bundle_id),
+            f64::from(op::POP_DEBUG_GROUP),
+        ];
+        encode(pass, &words(&ops), false).unwrap();
+        registry::with_mut::<RenderPassEntry, _>(pass, |p| {
+            assert_eq!(p.error, None);
+            assert_eq!(p.commands.len(), 5);
+            assert!(matches!(
+                &p.commands[0],
+                RenderCommand::SetBlendConstant(c) if (c.r, c.g, c.b, c.a) == (0.25, 0.5, 0.75, 1.0)
+            ));
+            assert!(matches!(p.commands[1], RenderCommand::BeginOcclusionQuery(0)));
+            assert!(matches!(p.commands[2], RenderCommand::EndOcclusionQuery));
+            assert!(matches!(&p.commands[3], RenderCommand::ExecuteBundles(b) if b.len() == 1));
+            assert!(matches!(p.commands[4], RenderCommand::PopDebugGroup));
+        })
+        .unwrap();
+
+        let bad_bundle_ops = [
+            f64::from(op::EXECUTE_BUNDLES),
+            2.0,
+            f64::from(invalid_bundle),
+            f64::from(bundle_id),
+            f64::from(op::SET_STENCIL_REFERENCE),
+            3.0,
+        ];
+        encode(pass, &words(&bad_bundle_ops), false).unwrap();
+        registry::with_mut::<RenderPassEntry, _>(pass, |p| {
+            assert!(p.error.as_deref().unwrap_or("").contains("is invalid"));
+            assert_eq!(p.commands.len(), 6);
+            assert!(matches!(p.commands[5], RenderCommand::SetStencilReference(3)));
+        })
+        .unwrap();
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }".into(),
+            ),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline_id = registry::insert(RenderPipelineEntry {
+            pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            }),
+            device: device_id,
+        });
+        let group_id = registry::insert(BindGroupEntry {
+            bind_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[],
+            }),
+            device: device_id,
+            valid: true,
+        });
+        let buffer_id = crate::api::buffer::WgpuBuffer::create(
+            device_id,
+            json!({ "size": 64, "usage": 0x10 | 0x20 | 0x100 }),
+        )
+        .unwrap();
+        let pass2 = registry::insert(RenderPassEntry::new(
+            device_id,
+            0,
+            OwnedRenderPass::empty(),
+            None,
+        ));
+        let mut many = Vec::new();
+        for _ in 0..8 {
+            many.extend([f64::from(op::SET_PIPELINE), f64::from(pipeline_id)]);
+            many.extend([f64::from(op::SET_BIND_GROUP), 0.0, f64::from(group_id), 0.0]);
+            many.extend([
+                f64::from(op::SET_VERTEX_BUFFER),
+                0.0,
+                f64::from(buffer_id),
+                0.0,
+                16.0,
+            ]);
+            many.extend([
+                f64::from(op::SET_INDEX_BUFFER),
+                f64::from(buffer_id),
+                0.0,
+                0.0,
+                16.0,
+            ]);
+            many.extend([f64::from(op::DRAW_INDIRECT), f64::from(buffer_id), 0.0]);
+            many.extend([f64::from(op::EXECUTE_BUNDLES), 1.0, f64::from(bundle_id)]);
+        }
+        let many_bytes = words(&many);
+        let read_before = registry::locks_taken().0;
+        encode(pass2, &many_bytes, false).unwrap();
+        assert_eq!(registry::locks_taken().0 - read_before, 5);
+
+        let encoder_direct = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass_direct = WgpuCommandEncoder::begin_render_pass(
+            encoder_direct,
+            json!({
+                "colorAttachments": [{ "view": view_id, "loadOp": "clear", "storeOp": "store" }]
+            }),
+        )
+        .unwrap();
+        let direct_ops = [
+            f64::from(op::SET_BLEND_CONSTANT),
+            0.0,
+            1.0,
+            0.0,
+            1.0,
+            f64::from(op::SET_STENCIL_REFERENCE),
+            2.0,
+            f64::from(op::SET_SCISSOR_RECT),
+            0.0,
+            0.0,
+            4.0,
+            4.0,
+        ];
+        encode(pass_direct, &words(&direct_ops), true).unwrap();
+        registry::with_mut::<RenderPassEntry, _>(pass_direct, |p| {
+            assert!(p.ended);
+            assert_eq!(p.commands.capacity(), 0);
+            assert_eq!(p.offsets.capacity(), 0);
+        })
+        .unwrap();
+        registry::with_mut::<command_encoder::CommandEncoderEntry, _>(encoder_direct, |e| {
+            assert_eq!(e.invalid, None);
+        })
+        .unwrap();
+
+        let encoder_err = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass_err = WgpuCommandEncoder::begin_render_pass(
+            encoder_err,
+            json!({
+                "colorAttachments": [{ "view": view_id, "loadOp": "clear", "storeOp": "store" }]
+            }),
+        )
+        .unwrap();
+        let err_ops = [f64::from(op::BEGIN_OCCLUSION_QUERY), 0.0];
+        encode(pass_err, &words(&err_ops), true).unwrap();
+        registry::with_mut::<command_encoder::CommandEncoderEntry, _>(encoder_err, |e| {
+            assert!(
+                e.invalid
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("occlusionQuerySet")
+            );
+        })
+        .unwrap();
+
+        for id in [
+            pass_err,
+            encoder_err,
+            pass_direct,
+            encoder_direct,
+            pass2,
+            buffer_id,
+            group_id,
+            pipeline_id,
+            pass,
+            encoder,
+            view_id,
+            invalid_bundle,
+            bundle_id,
+            query_set_id,
+            device_id,
+        ] {
             registry::release(id);
         }
     }

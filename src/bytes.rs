@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use nsh_core::{
     element::{JsClass, JsHost, JsIn, JsOwned, PropError, TsTypes},
     prelude::*,
@@ -82,6 +84,11 @@ pub(crate) mod op {
     pub(crate) const SET_STENCIL_REFERENCE: u32 = 10;
     pub(crate) const DISPATCH: u32 = 11;
     pub(crate) const DISPATCH_INDIRECT: u32 = 12;
+    pub(crate) const SET_BLEND_CONSTANT: u32 = 13;
+    pub(crate) const BEGIN_OCCLUSION_QUERY: u32 = 14;
+    pub(crate) const END_OCCLUSION_QUERY: u32 = 15;
+    pub(crate) const POP_DEBUG_GROUP: u32 = 16;
+    pub(crate) const EXECUTE_BUNDLES: u32 = 17;
 }
 
 pub(crate) struct Batch<'a> {
@@ -97,6 +104,10 @@ impl<'a> Batch<'a> {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.words.len() == 0
+    }
+
+    pub(crate) fn remaining(&self) -> usize {
+        self.words.len()
     }
 
     pub(crate) fn f64(&mut self) -> Result<f64, NativeError> {
@@ -123,12 +134,16 @@ impl<'a> Batch<'a> {
         self.opt_f64().map(|w| w.map(|w| w as i32))
     }
 
-    pub(crate) fn offsets(&mut self, into: &mut SmallVec<[u32; 8]>) -> Result<(), NativeError> {
-        into.clear();
-        for _ in 0..self.u32()? {
+    pub(crate) fn offsets(
+        &mut self,
+        into: &mut SmallVec<[u32; 32]>,
+    ) -> Result<Range<usize>, NativeError> {
+        let start = into.len();
+        let count = self.u32()?;
+        for _ in 0..count {
             into.push(self.u32()?);
         }
-        Ok(())
+        Ok(start..into.len())
     }
 }
 

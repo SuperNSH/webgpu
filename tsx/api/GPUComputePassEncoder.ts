@@ -1,4 +1,14 @@
-import { BATCH, CommandBatch, OP, opt } from "../internal/batch";
+import {
+  BATCH,
+  batchBindGroupIterable,
+  batchBindGroupNone,
+  batchBindGroupSlice,
+  type BindGroupState,
+  CommandBatch,
+  OP,
+  opt,
+  resetBindGroups,
+} from "../internal/batch";
 import { call, WgpuComputePassEncoder } from "../internal/native";
 import { HANDLE, handleOfKind, ObjectBase } from "../internal/object";
 import type { SpecGPUComputePassEncoder } from "../types/spec";
@@ -18,6 +28,13 @@ function flush(pass: GPUComputePassEncoder): void {
 export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputePassEncoder {
   declare readonly __brand: "GPUComputePassEncoder";
   readonly [BATCH] = new CommandBatch();
+  private lastPipeline: number | undefined;
+  private readonly bindGroups: BindGroupState[] = [];
+
+  private resetState(): void {
+    this.lastPipeline = undefined;
+    resetBindGroups(this.bindGroups);
+  }
 
   setPipeline(pipeline: GPUComputePipeline): undefined {
     const p = handleOfKind(pipeline, "GPUComputePipeline", "ComputePipelineEntry");
@@ -26,6 +43,8 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       call(() => WgpuComputePassEncoder.setPipeline(this[HANDLE], p));
       return undefined;
     }
+    if (this.lastPipeline === p) return undefined;
+    this.lastPipeline = p;
     batch.push2(OP.setPipeline, p);
     batch.hold(pipeline);
     return undefined;
@@ -67,17 +86,54 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
     const i = u32(index, "index");
     const group =
       bindGroup === null || bindGroup === undefined ? null : handleOfKind(bindGroup, "GPUBindGroup", "BindGroupEntry");
-    const offsets = dynamicOffsets(dynamicOffsetsData, dynamicOffsetsDataStart, dynamicOffsetsDataLength, arguments.length);
     const batch = this[BATCH];
     if (batch.ended) {
+      const offsets = dynamicOffsets(
+        dynamicOffsetsData,
+        dynamicOffsetsDataStart,
+        dynamicOffsetsDataLength,
+        arguments.length,
+      );
       call(() => WgpuComputePassEncoder.setBindGroup(this[HANDLE], i, group, offsets));
       return undefined;
     }
-    if (group !== null) {
-      batch.hold(bindGroup);
+    if (
+      arguments.length < 5 &&
+      (dynamicOffsetsData === undefined || dynamicOffsetsData === null) &&
+      dynamicOffsetsDataStart === undefined &&
+      dynamicOffsetsDataLength === undefined
+    ) {
+      batchBindGroupNone(batch, this.bindGroups, i, bindGroup, group);
+      return undefined;
     }
-    batch.push3(OP.setBindGroup, i, opt(group));
-    batch.offsets(offsets);
+    if (arguments.length >= 5 || dynamicOffsetsDataStart !== undefined || dynamicOffsetsDataLength !== undefined) {
+      if (!(dynamicOffsetsData instanceof Uint32Array)) {
+        throw new TypeError("setBindGroup: the dynamic offsets data must be a Uint32Array");
+      }
+      const start = u64(dynamicOffsetsDataStart ?? 0, "dynamicOffsetsDataStart");
+      const length = u32(dynamicOffsetsDataLength ?? 0, "dynamicOffsetsDataLength");
+      if (start + length > dynamicOffsetsData.length) {
+        throw new RangeError(
+          `setBindGroup: dynamicOffsetsDataStart ${start} + dynamicOffsetsDataLength ${length} > ${dynamicOffsetsData.length}`,
+        );
+      }
+      batchBindGroupSlice(batch, this.bindGroups, i, bindGroup, group, dynamicOffsetsData, start, length);
+      return undefined;
+    }
+    if (dynamicOffsetsData instanceof Uint32Array) {
+      batchBindGroupSlice(
+        batch,
+        this.bindGroups,
+        i,
+        bindGroup,
+        group,
+        dynamicOffsetsData,
+        0,
+        dynamicOffsetsData.length,
+      );
+      return undefined;
+    }
+    batchBindGroupIterable(batch, this.bindGroups, i, bindGroup, group, dynamicOffsetsData as Iterable<number>);
     return undefined;
   }
 
@@ -97,8 +153,12 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
   }
 
   popDebugGroup(): undefined {
-    flush(this);
-    call(() => WgpuComputePassEncoder.popDebugGroup(this[HANDLE]));
+    const batch = this[BATCH];
+    if (batch.ended) {
+      call(() => WgpuComputePassEncoder.popDebugGroup(this[HANDLE]));
+      return undefined;
+    }
+    batch.push1(OP.popDebugGroup);
     return undefined;
   }
 
@@ -115,9 +175,15 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       call(() => WgpuComputePassEncoder.end(this[HANDLE]));
       return undefined;
     }
-    const commands = batch.take();
-    call(() => WgpuComputePassEncoder.encodeAndEnd(this[HANDLE], commands));
+    if (batch.len === 0) {
+      call(() => WgpuComputePassEncoder.end(this[HANDLE]));
+    } else {
+      const commands = batch.take();
+      call(() => WgpuComputePassEncoder.encodeAndEnd(this[HANDLE], commands));
+    }
     batch.ended = true;
+    batch.recycle();
+    this.resetState();
     return undefined;
   }
 
