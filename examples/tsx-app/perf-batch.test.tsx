@@ -1,7 +1,17 @@
 import { describe, expect, test } from "nsh/test";
 import { WgpuComputePassEncoder, WgpuQueue, WgpuRenderPassEncoder } from "nsh-webgpu/native";
 import { GPUBufferUsage, GPUMapMode, GPUShaderStage, GPUTextureUsage } from "nsh-webgpu";
-import { BATCH, CommandBatch, indexFormatCode, OP, opt } from "../../tsx/internal/batch";
+import {
+  BATCH,
+  batchBindGroupIterable,
+  type BindGroupState,
+  CommandBatch,
+  FLAG,
+  indexFormatCode,
+  OP,
+  u64Hi,
+  u64Lo,
+} from "../../tsx/internal/batch";
 
 async function device(): Promise<GPUDevice> {
   const adapter = await navigator.gpu.requestAdapter();
@@ -43,15 +53,17 @@ function errorOf(fn: () => unknown): string {
   }
 }
 
-function expectWords(actual: Float64Array, expected: number[]): void {
-  expect(actual.length).toBe(expected.length);
-  for (let i = 0; i < expected.length; i++) {
-    if (Number.isNaN(expected[i])) {
-      expect(Number.isNaN(actual[i])).toBe(true);
-    } else {
-      expect(actual[i]).toBe(expected[i]);
-    }
-  }
+function expectWords(actual: Uint32Array, expected: number[]): void {
+  expect(Array.from(actual)).toEqual(expected);
+}
+
+function f32Word(value: number): number {
+  return new Uint32Array(new Float32Array([value]).buffer)[0];
+}
+
+function f64Words(value: number): [number, number] {
+  const words = new Uint32Array(new Float64Array([value]).buffer);
+  return [words[0], words[1]];
 }
 
 const FULLSCREEN_WGSL = `
@@ -70,52 +82,87 @@ const BUMP_WGSL = `
   out = value;
 }`;
 
-describe("CommandBatch flat Float64Array storage", () => {
-  test("push1 through push7, opt, offsets and indexFormatCode preserve exact words", () => {
+describe("CommandBatch flat Uint32Array storage", () => {
+  test("push1 through push7, draw/dispatch flags, viewport, blend constant, offsets and indexFormatCode preserve exact words", () => {
     const batch = new CommandBatch();
+    const bigOffset = 4_294_967_296 + 4;
     batch.push1(1);
     batch.push2(OP.setPipeline, 2);
-    batch.push3(OP.drawIndirect, 3, 4);
-    batch.push4(OP.dispatchWorkgroups, 5, opt(undefined), opt(null));
-    batch.push5(OP.draw, 6, opt(2), opt(0), opt(undefined));
-    batch.push6(OP.drawIndexed, 7, opt(1), opt(0), opt(-3), opt(4));
-    batch.push7(OP.setViewport, 0, 1, 2, 3, 0.25, 0.75);
+    batch.push3(OP.setBindGroup, 0, 0);
+    batch.push4(OP.drawIndirect, 3, u64Lo(4), u64Hi(4));
+    batch.push5(OP.setScissorRect, 0, 1, 2, 3);
+    batch.push6(OP.setIndexBuffer | FLAG.isUint32 | FLAG.hasSize, 7, u64Lo(bigOffset), u64Hi(bigOffset), 16, 0);
+    batch.push7(OP.setVertexBuffer | FLAG.hasBuffer | FLAG.hasSize, 0, 8, 0, 0, 32, 0);
+    batch.pushDraw(6, 2, 0, undefined);
+    batch.pushDrawIndexed(7, 1, 0, -3, 4);
+    batch.pushDispatch(5, undefined, 9);
+    batch.pushViewport(OP.setViewport, 0, 1, 2, 3, 0.25, 0.75);
+    batch.pushBlendConstant(OP.setBlendConstant, 0.25, 0.5, 0.75, 1);
     batch.offsets(new Uint32Array([99, 256, 512, 88]).subarray(1, 3));
     batch.offsets([]);
-    expect(batch.len).toBe(32);
+    expect(batch.len).toBe(61);
     const taken = batch.take();
     expect(batch.len).toBe(0);
-    expect(taken instanceof Float64Array).toBe(true);
-    expect(taken.byteLength).toBe(32 * 8);
+    expect(taken instanceof Uint32Array).toBe(true);
+    expect(taken.byteLength).toBe(61 * 4);
     expectWords(taken, [
       1,
       OP.setPipeline,
       2,
+      OP.setBindGroup,
+      0,
+      0,
       OP.drawIndirect,
       3,
       4,
-      OP.dispatchWorkgroups,
-      5,
-      Number.NaN,
-      Number.NaN,
-      OP.draw,
-      6,
-      2,
       0,
-      Number.NaN,
-      OP.drawIndexed,
-      7,
-      1,
-      0,
-      -3,
-      4,
-      OP.setViewport,
+      OP.setScissorRect,
       0,
       1,
       2,
       3,
-      0.25,
-      0.75,
+      OP.setIndexBuffer | FLAG.isUint32 | FLAG.hasSize,
+      7,
+      4,
+      1,
+      16,
+      0,
+      OP.setVertexBuffer | FLAG.hasBuffer | FLAG.hasSize,
+      0,
+      8,
+      0,
+      0,
+      32,
+      0,
+      OP.draw | FLAG.hasInstanceCount | FLAG.hasFirstVertex,
+      6,
+      2,
+      0,
+      OP.drawIndexed |
+        FLAG.hasInstanceCount |
+        FLAG.hasFirstIndex |
+        FLAG.hasBaseVertex |
+        FLAG.hasIndexedFirstInstance,
+      7,
+      1,
+      0,
+      (-3) >>> 0,
+      4,
+      OP.dispatchWorkgroups | FLAG.hasZ,
+      5,
+      9,
+      OP.setViewport,
+      f32Word(0),
+      f32Word(1),
+      f32Word(2),
+      f32Word(3),
+      f32Word(0.25),
+      f32Word(0.75),
+      OP.setBlendConstant,
+      ...f64Words(0.25),
+      ...f64Words(0.5),
+      ...f64Words(0.75),
+      ...f64Words(1),
       2,
       256,
       512,
@@ -128,18 +175,82 @@ describe("CommandBatch flat Float64Array storage", () => {
     );
   });
 
+  test("preserves u32::MAX, i32::MIN, -1, u64 > 2^32, f32 and f64 at odd and even word offsets", () => {
+    const batch = new CommandBatch();
+    batch.pushBlendConstant(OP.setBlendConstant, 0.125, 0.25, 0.5, 0.75);
+    batch.pushBlendConstant(OP.setBlendConstant, -1.5, 0.375, 0.625, 1);
+    batch.pushDraw(0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff);
+    batch.pushDrawIndexed(3, 0xffffffff, 0, -2147483648, 0xffffffff);
+    batch.pushDrawIndexed(3, undefined, undefined, -1, undefined);
+    batch.pushIndirect(OP.drawIndirect, 9, 4_294_967_296 + 8);
+    batch.pushIndirect(OP.drawIndirect, 9, Number.MAX_SAFE_INTEGER);
+    batch.pushViewport(OP.setViewport, 0.25, 0.5, 8.5, 4.25, 0.1, 0.9);
+    const taken = batch.take();
+    expect(taken instanceof Uint32Array).toBe(true);
+    expect(taken.byteLength).toBe(taken.length * 4);
+    expectWords(taken, [
+      OP.setBlendConstant,
+      ...f64Words(0.125),
+      ...f64Words(0.25),
+      ...f64Words(0.5),
+      ...f64Words(0.75),
+      OP.setBlendConstant,
+      ...f64Words(-1.5),
+      ...f64Words(0.375),
+      ...f64Words(0.625),
+      ...f64Words(1),
+      OP.draw | FLAG.hasInstanceCount | FLAG.hasFirstVertex | FLAG.hasFirstInstance,
+      0xffffffff,
+      0xffffffff,
+      0xffffffff,
+      0xffffffff,
+      OP.drawIndexed |
+        FLAG.hasInstanceCount |
+        FLAG.hasFirstIndex |
+        FLAG.hasBaseVertex |
+        FLAG.hasIndexedFirstInstance,
+      3,
+      0xffffffff,
+      0,
+      0x80000000,
+      0xffffffff,
+      OP.drawIndexed | FLAG.hasBaseVertex,
+      3,
+      0xffffffff,
+      OP.drawIndirect,
+      9,
+      8,
+      1,
+      OP.drawIndirect,
+      9,
+      0xffffffff,
+      0x001fffff,
+      OP.setViewport,
+      f32Word(0.25),
+      f32Word(0.5),
+      f32Word(8.5),
+      f32Word(4.25),
+      f32Word(0.1),
+      f32Word(0.9),
+    ]);
+    batch.recycle();
+  });
+
   test("grows across multiple doublings beyond 64 words and resets cleanly across passes", () => {
     const batch = new CommandBatch();
     const expected: number[] = [];
+    const drawHeader = OP.draw | FLAG.hasInstanceCount | FLAG.hasFirstVertex | FLAG.hasFirstInstance;
     for (let i = 0; i < 120; i++) {
-      batch.push5(OP.draw, 3, i + 1, 0, i);
-      expected.push(OP.draw, 3, i + 1, 0, i);
+      batch.push5(drawHeader, 3, i + 1, 0, i);
+      expected.push(drawHeader, 3, i + 1, 0, i);
     }
     expect(batch.len).toBe(600);
     const first = batch.take();
     expect(batch.len).toBe(0);
+    expect(first instanceof Uint32Array).toBe(true);
     expect(first.length).toBe(600);
-    expect(first.buffer.byteLength).toBe(1024 * 8);
+    expect(first.byteLength).toBe(600 * 4);
+    expect(first.buffer.byteLength).toBe(1024 * 4);
     expectWords(first, expected);
 
     batch.push2(OP.setStencilReference, 7);
@@ -159,7 +270,7 @@ describe("CommandBatch flat Float64Array storage", () => {
     const third = fresh.take();
     expect(fresh.len).toBe(0);
     expect(third.length).toBe(201);
-    expect(third.buffer.byteLength).toBe(256 * 8);
+    expect(third.buffer.byteLength).toBe(256 * 4);
     expectWords(third, [200, ...Array.from(bigOffsets)]);
   });
 });
@@ -184,10 +295,13 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     const table = WgpuRenderPassEncoder as unknown as Record<string, unknown>;
     const origEncodeAndEnd = table.encodeAndEnd as (pass: number, commands: ArrayBuffer | ArrayBufferView) => unknown;
     table.encodeAndEnd = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
-      const view = commands as Float64Array;
-      captured.push({ name: "encodeAndEnd", len: view.length, cap: view.buffer.byteLength / 8 });
+      const view = commands as Uint32Array;
+      expect(view instanceof Uint32Array).toBe(true);
+      expect(view.byteLength).toBe(view.length * 4);
+      captured.push({ name: "encodeAndEnd", len: view.length, cap: view.buffer.byteLength / 4 });
       return origEncodeAndEnd(pass, commands);
     };
+    for (let i = 0; i < 4; i++) new CommandBatch();
     try {
       const encoder = d.createCommandEncoder();
       for (let p = 0; p < 2; p++) {
@@ -205,7 +319,7 @@ describe("batched pass encoders and GPUQueue.submit", () => {
           if (i % 2 === 0) pass.draw(3);
           else pass.drawIndexed(3, 1, 0, 0, 0);
         }
-        const expectedWords = 2 + 5 + 5 + 7 + 5 + 2 + Math.ceil(count / 2) * 5 + Math.floor(count / 2) * 6;
+        const expectedWords = 2 + 4 + 4 + 7 + 5 + 2 + Math.ceil(count / 2) * 2 + Math.floor(count / 2) * 6;
         expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(expectedWords);
         pass.end();
         expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
@@ -215,9 +329,9 @@ describe("batched pass encoders and GPUQueue.submit", () => {
       table.encodeAndEnd = origEncodeAndEnd;
     }
     expect(captured.length).toBe(2);
-    expect(captured[0].len).toBe(631);
-    expect(captured[0].cap).toBe(1024);
-    expect(captured[1].len).toBe(42);
+    expect(captured[0].len).toBe(464);
+    expect(captured[0].cap).toBe(512);
+    expect(captured[1].len).toBe(34);
     const pixels = await readTexture(d, target, 8, 8);
     expect(pixels.slice(0, 4)).toEqual([0, 255, 0, 255]);
   });
@@ -249,10 +363,13 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     const table = WgpuComputePassEncoder as unknown as Record<string, unknown>;
     const origEncodeAndEnd = table.encodeAndEnd as (pass: number, commands: ArrayBuffer | ArrayBufferView) => unknown;
     table.encodeAndEnd = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
-      const view = commands as Float64Array;
-      captured.push({ len: view.length, cap: view.buffer.byteLength / 8 });
+      const view = commands as Uint32Array;
+      expect(view instanceof Uint32Array).toBe(true);
+      expect(view.byteLength).toBe(view.length * 4);
+      captured.push({ len: view.length, cap: view.buffer.byteLength / 4 });
       return origEncodeAndEnd(pass, commands);
     };
+    for (let i = 0; i < 4; i++) new CommandBatch();
     try {
       const encoder = d.createCommandEncoder();
       const pass = encoder.beginComputePass();
@@ -261,7 +378,7 @@ describe("batched pass encoders and GPUQueue.submit", () => {
         pass.setBindGroup(0, group, [i === 59 ? 256 : 0]);
         pass.dispatchWorkgroups(1);
       }
-      expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(252);
+      expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(132);
       pass.end();
       expect((pass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
       d.queue.submit([encoder.finish()]);
@@ -269,9 +386,8 @@ describe("batched pass encoders and GPUQueue.submit", () => {
       table.encodeAndEnd = origEncodeAndEnd;
     }
     expect(captured.length).toBe(1);
-    expect(captured[0].len).toBe(252);
-    expect(captured[0].cap).toBeGreaterThanOrEqual(256);
-    expect(captured[0].cap).toBeLessThanOrEqual(1024);
+    expect(captured[0].len).toBe(132);
+    expect(captured[0].cap).toBe(256);
     expect(new Uint32Array((await readBack(d, out, 4)).buffer)[0]).toBe(99);
   });
 
@@ -381,7 +497,7 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     expect((await d.popErrorScope())?.message ?? "").toMatch(/the compute pass has ended/);
   });
 
-  test("backing pool caps at 4 entries and drops buffers larger than 16384 floats", () => {
+  test("backing pool caps at 4 entries and drops buffers larger than 32768 words", () => {
     const drain: CommandBatch[] = [];
     for (let i = 0; i < 4; i++) drain.push(new CommandBatch());
     drain.length = 0;
@@ -411,20 +527,20 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     for (const b of secondWave) b.recycle();
 
     const oversized = new CommandBatch();
-    for (let i = 0; i < 16_385; i++) oversized.push1(1);
+    for (let i = 0; i < 32_769; i++) oversized.push1(1);
     const bigBuffer = oversized.take().buffer;
-    expect(bigBuffer.byteLength).toBe(32_768 * 8);
+    expect(bigBuffer.byteLength).toBe(65_536 * 4);
     oversized.recycle();
 
     const after = new CommandBatch();
     after.push1(1);
     const afterBuffer = after.take().buffer;
     expect(afterBuffer).not.toBe(bigBuffer);
-    expect(afterBuffer.byteLength).toBeLessThanOrEqual(16_384 * 8);
+    expect(afterBuffer.byteLength).toBeLessThanOrEqual(32_768 * 4);
     after.recycle();
   });
 
-  test("offsetsNone, offsetsSlice, offsetsIterable preserve exact words and roll back on error", () => {
+  test("offsetsNone, offsetsSlice, offsetsIterable and batchBindGroupIterable preserve exact words and roll back on error", () => {
     const batch = new CommandBatch();
     batch.offsetsNone();
     batch.offsetsSlice(new Uint32Array([10, 256, 512, 20]), 1, 2);
@@ -450,7 +566,43 @@ describe("batched pass encoders and GPUQueue.submit", () => {
         ),
       ),
     ).toBe("TypeError: dynamicOffsets[1]: NaN is not a finite integer");
-    expectWords(batch.take(), [0, 2, 256, 512, 3, 0, 128, 256, 2, 4, 8]);
+    const slots: BindGroupState[] = [];
+    const marker = batch.len;
+    expect(errorOf(() => batchBindGroupIterable(batch, slots, 0, {}, 7, [16, -1]))).toBe(
+      "TypeError: dynamicOffsets[1]: -1 is outside [0, 4294967295]",
+    );
+    expect(batch.len).toBe(marker);
+    expect(errorOf(() => batchBindGroupIterable(batch, slots, 0, null, null, [16, -1]))).toBe(
+      "TypeError: dynamicOffsets[1]: -1 is outside [0, 4294967295]",
+    );
+    expect(batch.len).toBe(marker);
+    batchBindGroupIterable(batch, slots, 0, {}, 7, [256, 512]);
+    batchBindGroupIterable(batch, slots, 0, {}, 7, [256, 512]);
+    batchBindGroupIterable(batch, slots, 1, null, null, [128]);
+    batchBindGroupIterable(batch, slots, 1, null, null, [128]);
+    expectWords(batch.take(), [
+      0,
+      2,
+      256,
+      512,
+      3,
+      0,
+      128,
+      256,
+      2,
+      4,
+      8,
+      OP.setBindGroup | FLAG.hasGroup,
+      0,
+      7,
+      2,
+      256,
+      512,
+      OP.setBindGroup,
+      1,
+      1,
+      128,
+    ]);
     batch.recycle();
   });
 
@@ -489,13 +641,13 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     const origREnd = rTable.end as (pass: number) => unknown;
     let rEncodeCalls = 0;
     let rDirectEndCalls = 0;
-    const rBatches: Float64Array[] = [];
+    const rBatches: Uint32Array[] = [];
     rTable.encode = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
       rEncodeCalls++;
       return origREncode(pass, commands);
     };
     rTable.encodeAndEnd = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
-      rBatches.push(new Float64Array((commands as Float64Array).slice()));
+      rBatches.push(new Uint32Array((commands as Uint32Array).slice()));
       return origREncodeAndEnd(pass, commands);
     };
     rTable.end = (pass: number) => {
@@ -509,13 +661,13 @@ describe("batched pass encoders and GPUQueue.submit", () => {
     const origCEnd = cTable.end as (pass: number) => unknown;
     let cEncodeCalls = 0;
     let cDirectEndCalls = 0;
-    const cBatches: Float64Array[] = [];
+    const cBatches: Uint32Array[] = [];
     cTable.encode = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
       cEncodeCalls++;
       return origCEncode(pass, commands);
     };
     cTable.encodeAndEnd = (pass: number, commands: ArrayBuffer | ArrayBufferView) => {
-      cBatches.push(new Float64Array((commands as Float64Array).slice()));
+      cBatches.push(new Uint32Array((commands as Uint32Array).slice()));
       return origCEncodeAndEnd(pass, commands);
     };
     cTable.end = (pass: number) => {
@@ -583,7 +735,7 @@ describe("batched pass encoders and GPUQueue.submit", () => {
       expect(errorOf(() => elidePass.setIndexBuffer(vbuf, "uint8" as GPUIndexFormat))).toMatch(/^TypeError:/);
       expect(errorOf(() => elidePass.setViewport(0, 0, Number.NaN, 8, 0, 1))).toMatch(/^TypeError:/);
       expect((elidePass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(
-        2 + 4 + 5 + 5 + 5 + 5 + 5 + 5 + 5 + 7 + 5 + 2 + 5 + 5,
+        2 + 4 + 5 + 5 + 5 + 5 + 7 + 4 + 6 + 7 + 5 + 2 + 9 + 9,
       );
       expect(rEncodeCalls).toBe(0);
       elidePass.end();
@@ -611,16 +763,30 @@ describe("batched pass encoders and GPUQueue.submit", () => {
       expect(rEncodeCalls).toBe(0);
       expect((opcodePass as unknown as { [BATCH]: CommandBatch })[BATCH].len).toBe(0);
       expect(rBatches.length).toBe(1);
-      expect(rBatches[0].length).toBe(5 + 2 + 5 + 1 + 3 + 5 + 2 + 4 + 1);
+      expect(rBatches[0].length).toBe(9 + 2 + 2 + 1 + 3 + 9 + 2 + 4 + 1);
       expect(rBatches[0][0]).toBe(OP.setBlendConstant);
-      expect(rBatches[0][5]).toBe(OP.beginOcclusionQuery);
-      expect(rBatches[0][12]).toBe(OP.endOcclusionQuery);
-      expect(rBatches[0][13]).toBe(OP.executeBundles);
-      expect(rBatches[0][14]).toBe(1);
-      expect(rBatches[0][16]).toBe(OP.setBlendConstant);
-      expect(rBatches[0][21]).toBe(OP.setPipeline);
-      expect(rBatches[0][23]).toBe(OP.setBindGroup);
-      expect(rBatches[0][27]).toBe(OP.popDebugGroup);
+      expect(Array.from(rBatches[0].subarray(1, 9))).toEqual([
+        ...f64Words(0.25),
+        ...f64Words(0.5),
+        ...f64Words(0.75),
+        ...f64Words(1),
+      ]);
+      expect(rBatches[0][9]).toBe(OP.beginOcclusionQuery);
+      expect(rBatches[0][11]).toBe(OP.draw);
+      expect(rBatches[0][12]).toBe(3);
+      expect(rBatches[0][13]).toBe(OP.endOcclusionQuery);
+      expect(rBatches[0][14]).toBe(OP.executeBundles);
+      expect(rBatches[0][15]).toBe(1);
+      expect(rBatches[0][17]).toBe(OP.setBlendConstant);
+      expect(Array.from(rBatches[0].subarray(18, 26))).toEqual([
+        ...f64Words(0.25),
+        ...f64Words(0.5),
+        ...f64Words(0.75),
+        ...f64Words(1),
+      ]);
+      expect(rBatches[0][26]).toBe(OP.setPipeline);
+      expect(rBatches[0][28]).toBe(OP.setBindGroup | FLAG.hasGroup);
+      expect(rBatches[0][32]).toBe(OP.popDebugGroup);
 
       const emptyCompute = enc.beginComputePass();
       emptyCompute.end();

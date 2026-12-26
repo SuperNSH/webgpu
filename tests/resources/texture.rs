@@ -1,14 +1,17 @@
-use nsh_webgpu::api::{
-    adapter::WgpuAdapter,
-    buffer::{BufferEntry, WgpuBuffer},
-    command_encoder::WgpuCommandEncoder,
-    gpu::Wgpu,
-    queue::WgpuQueue,
-    render_pass_encoder::WgpuRenderPassEncoder,
-    render_pipeline::WgpuRenderPipeline,
-    shader_module::WgpuShaderModule,
-    texture::{TextureEntry, WgpuTexture},
-    texture_view::WgpuTextureView,
+use nsh_webgpu::{
+    api::{
+        adapter::WgpuAdapter,
+        buffer::{BufferEntry, WgpuBuffer},
+        command_encoder::WgpuCommandEncoder,
+        gpu::Wgpu,
+        queue::WgpuQueue,
+        render_pass_encoder::WgpuRenderPassEncoder,
+        render_pipeline::WgpuRenderPipeline,
+        shader_module::WgpuShaderModule,
+        texture::{TextureEntry, WgpuTexture},
+        texture_view::WgpuTextureView,
+    },
+    convert::{parse_texture_format, texture_format_name},
 };
 use serde_json::{Value, json};
 
@@ -139,7 +142,7 @@ fn every_spec_format_makes_a_texture_where_its_feature_is_there() {
     let (device, features) = device_with_every_feature();
     let mut made = 0;
     for name in SPEC_FORMATS {
-        let format: wgpu::TextureFormat = serde_json::from_value(json!(name)).unwrap();
+        let format = parse_texture_format(name).unwrap();
         let needs = format.required_features();
         let has = needs.is_empty()
             || needs.iter().all(|f| {
@@ -436,9 +439,8 @@ fn tier1_texture_formats_and_the_newer_vertex_formats() {
             });
             assert_eq!(error, None, "{format}");
             assert_eq!(
-                serde_json::to_value(TextureEntry::lookup(texture).unwrap().texture.format())
-                    .unwrap(),
-                json!(format)
+                texture_format_name(TextureEntry::lookup(texture).unwrap().texture.format()),
+                format
             );
         }
     } else {

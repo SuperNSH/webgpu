@@ -16,7 +16,7 @@ use crate::{
         },
     },
     bytes::{Bytes, DynamicOffsets},
-    convert::parse,
+    convert::{de, parse},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -26,7 +26,9 @@ use crate::{
 struct RenderBundleEncoderDescriptor {
     #[serde(default)]
     label: String,
+    #[serde(deserialize_with = "de::vec_opt")]
     color_formats: Vec<Option<wgpu::TextureFormat>>,
+    #[serde(default, deserialize_with = "de::opt")]
     depth_stencil_format: Option<wgpu::TextureFormat>,
     #[serde(default = "one")]
     sample_count: u32,

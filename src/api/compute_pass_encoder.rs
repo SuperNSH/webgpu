@@ -13,7 +13,7 @@ use crate::{
             report_ended,
         },
     },
-    bytes::{Batch, Bytes, DynamicOffsets, op, unknown_op},
+    bytes::{Batch, Bytes, DynamicOffsets, flag, op, unknown_op},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id, ReadGuard},
 };
@@ -243,14 +243,20 @@ fn decode(
     offsets: &mut SmallVec<[u32; 32]>,
     tables: &mut ComputeTables,
 ) -> Result<DecodedCommand<ComputeCommand>, NativeError> {
-    Ok(match batch.u32()? {
+    let header = batch.u32()?;
+    Ok(match header & op::MASK {
         op::SET_PIPELINE => (
             "setPipeline",
             Ok(ComputeCommand::SetPipeline(tables.pipeline(batch.u32()?)?)),
             0..0,
         ),
         op::SET_BIND_GROUP => {
-            let (index, group) = (batch.u32()?, batch.opt_u32()?);
+            let index = batch.u32()?;
+            let group = if header & flag::HAS_GROUP != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
             let range = batch.offsets(offsets)?;
             let made = tables
                 .bind_group(group)?
@@ -259,13 +265,21 @@ fn decode(
         }
         op::DISPATCH => {
             let x = batch.u32()?;
-            let (y, z) = (batch.opt_u32()?, batch.opt_u32()?);
-            let dispatch = ComputeCommand::Dispatch(x, y.unwrap_or(1), z.unwrap_or(1));
+            let y = if header & flag::HAS_Y != 0 {
+                batch.u32()?
+            } else {
+                1
+            };
+            let z = if header & flag::HAS_Z != 0 {
+                batch.u32()?
+            } else {
+                1
+            };
+            let dispatch = ComputeCommand::Dispatch(x, y, z);
             ("dispatchWorkgroups", Ok(dispatch), 0..0)
         }
         op::DISPATCH_INDIRECT => {
-            let (buffer, offset) = (batch.u32()?, batch.f64()?);
-            let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+            let (buffer, offset) = (batch.u32()?, batch.u64()?);
             let buffer = tables.buffer(buffer)?;
             (
                 "dispatchWorkgroupsIndirect",
@@ -274,7 +288,7 @@ fn decode(
             )
         }
         op::POP_DEBUG_GROUP => ("popDebugGroup", Ok(ComputeCommand::PopDebugGroup), 0..0),
-        other => return Err(unknown_op(other)),
+        _ => return Err(unknown_op(header)),
     })
 }
 
@@ -700,19 +714,22 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
             );
         }
     }
+    fn words(ops: &[u32]) -> Vec<u8> {
+        ops.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
     #[test]
     fn a_batch_naming_its_own_pass_as_a_resource_is_a_type_error() {
         let (device_id, _device) = device();
         let encoder = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
         let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
-        let id = f64::from(pass);
         let batches = [
-            vec![f64::from(op::SET_PIPELINE), id],
-            vec![f64::from(op::SET_BIND_GROUP), 0.0, id, 0.0],
-            vec![f64::from(op::DISPATCH_INDIRECT), id, 0.0],
+            vec![op::SET_PIPELINE, pass],
+            vec![op::SET_BIND_GROUP | flag::HAS_GROUP, 0, pass, 0],
+            vec![op::DISPATCH_INDIRECT, pass, 0, 0],
         ];
         for ops in batches {
-            let bytes: Vec<u8> = ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let bytes = words(&ops);
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = tx.send(encode(pass, &bytes, false).map_err(|e| e.name));
@@ -768,17 +785,13 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
         let pass = WgpuCommandEncoder::begin_compute_pass(encoder, json!(null)).unwrap();
         let mut ops = Vec::new();
         for _ in 0..8 {
-            ops.extend([f64::from(op::SET_PIPELINE), f64::from(pipeline)]);
-            ops.extend([f64::from(op::SET_BIND_GROUP), 0.0, f64::from(group), 0.0]);
-            ops.extend([
-                f64::from(op::DISPATCH_INDIRECT),
-                f64::from(indirect_id),
-                0.0,
-            ]);
-            ops.extend([f64::from(op::DISPATCH), 1.0, f64::NAN, f64::NAN]);
+            ops.extend([op::SET_PIPELINE, pipeline]);
+            ops.extend([op::SET_BIND_GROUP | flag::HAS_GROUP, 0, group, 0]);
+            ops.extend([op::DISPATCH_INDIRECT, indirect_id, 0, 0]);
+            ops.extend([op::DISPATCH, 1]);
         }
-        ops.push(f64::from(op::POP_DEBUG_GROUP));
-        let bytes: Vec<u8> = ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        ops.push(op::POP_DEBUG_GROUP);
+        let bytes = words(&ops);
         let read_before = registry::locks_taken().0;
         encode(pass, &bytes, false).unwrap();
         assert_eq!(registry::locks_taken().0 - read_before, 4);
@@ -791,27 +804,15 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
         let enc_direct = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
         let pass_direct = WgpuCommandEncoder::begin_compute_pass(enc_direct, json!(null)).unwrap();
         WgpuComputePassEncoder::push_debug_group(pass_direct, "g".into()).unwrap();
-        let pop_bytes: Vec<u8> = [f64::from(op::POP_DEBUG_GROUP)]
-            .iter()
-            .flat_map(|v| v.to_ne_bytes())
-            .collect();
-        encode(pass_direct, &pop_bytes, true).unwrap();
+        encode(pass_direct, &words(&[op::POP_DEBUG_GROUP]), true).unwrap();
         registry::with_mut::<command_encoder::CommandEncoderEntry, _>(enc_direct, |e| {
             assert_eq!(e.invalid, None);
         })
         .unwrap();
         let enc_empty = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
         let pass_empty = WgpuCommandEncoder::begin_compute_pass(enc_empty, json!(null)).unwrap();
-        let direct_ops = [
-            f64::from(op::SET_PIPELINE),
-            f64::from(pipeline),
-            f64::from(op::DISPATCH),
-            1.0,
-            f64::NAN,
-            f64::NAN,
-        ];
-        let direct_bytes: Vec<u8> = direct_ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        encode(pass_empty, &direct_bytes, true).unwrap();
+        let direct_ops = [op::SET_PIPELINE, pipeline, op::DISPATCH, 1];
+        encode(pass_empty, &words(&direct_ops), true).unwrap();
         registry::with_mut::<ComputePassEntry, _>(pass_empty, |p| {
             assert!(p.ended);
             assert_eq!(p.commands.capacity(), 0);
@@ -825,13 +826,8 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
 
         let enc_err = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
         let pass_err = WgpuCommandEncoder::begin_compute_pass(enc_err, json!(null)).unwrap();
-        let err_ops = [
-            f64::from(op::DISPATCH_INDIRECT),
-            f64::from(indirect_id),
-            2.0,
-        ];
-        let err_bytes: Vec<u8> = err_ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        encode(pass_err, &err_bytes, true).unwrap();
+        let err_ops = [op::DISPATCH_INDIRECT, indirect_id, 2, 0];
+        encode(pass_err, &words(&err_ops), true).unwrap();
         registry::with_mut::<command_encoder::CommandEncoderEntry, _>(enc_err, |e| {
             assert!(
                 e.invalid
@@ -842,7 +838,56 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
         })
         .unwrap();
 
+        let enc_bounds = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
+        let pass_bounds = WgpuCommandEncoder::begin_compute_pass(enc_bounds, json!(null)).unwrap();
+        assert_eq!(
+            encode(pass_bounds, &[1, 2, 3], false).unwrap_err().name,
+            crate::error::ErrorName::TypeError
+        );
+        let big_offset = (1u64 << 32) + 4;
+        let bound_ops = [
+            op::SET_BIND_GROUP,
+            0,
+            0,
+            op::DISPATCH | flag::HAS_Y | flag::HAS_Z,
+            u32::MAX,
+            u32::MAX,
+            u32::MAX,
+            op::DISPATCH | flag::HAS_Z,
+            2,
+            u32::MAX,
+            op::DISPATCH_INDIRECT,
+            indirect_id,
+            big_offset as u32,
+            (big_offset >> 32) as u32,
+        ];
+        encode(pass_bounds, &words(&bound_ops), false).unwrap();
+        registry::with_mut::<ComputePassEntry, _>(pass_bounds, |p| {
+            assert_eq!(p.commands.len(), 3);
+            assert!(matches!(
+                p.commands[0],
+                ComputeCommand::SetBindGroup(0, None, _)
+            ));
+            assert!(matches!(
+                p.commands[1],
+                ComputeCommand::Dispatch(u32::MAX, u32::MAX, u32::MAX)
+            ));
+            assert!(matches!(
+                p.commands[2],
+                ComputeCommand::Dispatch(2, 1, u32::MAX)
+            ));
+            assert!(
+                p.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(&big_offset.to_string())
+            );
+        })
+        .unwrap();
+
         for id in [
+            pass_bounds,
+            enc_bounds,
             pass_err,
             enc_err,
             pass_empty,

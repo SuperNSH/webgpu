@@ -6,7 +6,6 @@ import {
   type BindGroupState,
   CommandBatch,
   OP,
-  opt,
   resetBindGroups,
 } from "../internal/batch";
 import { call, WgpuComputePassEncoder } from "../internal/native";
@@ -59,7 +58,11 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       call(() => WgpuComputePassEncoder.dispatchWorkgroups(this[HANDLE], x, y, z));
       return undefined;
     }
-    batch.push4(OP.dispatchWorkgroups, x, opt(y), opt(z));
+    if (y === undefined && z === undefined) {
+      batch.push2(OP.dispatchWorkgroups, x);
+      return undefined;
+    }
+    batch.pushDispatch(x, y, z);
     return undefined;
   }
 
@@ -71,7 +74,7 @@ export class GPUComputePassEncoder extends ObjectBase implements SpecGPUComputeP
       call(() => WgpuComputePassEncoder.dispatchWorkgroupsIndirect(this[HANDLE], b, o));
       return undefined;
     }
-    batch.push3(OP.dispatchWorkgroupsIndirect, b, o);
+    batch.pushIndirect(OP.dispatchWorkgroupsIndirect, b, o);
     batch.hold(indirectBuffer);
     return undefined;
   }

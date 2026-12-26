@@ -12,7 +12,7 @@ use crate::{
         bind_group_layout::BindGroupLayoutEntry, device::DeviceEntry,
         pipeline_layout::PipelineLayoutEntry, shader_module::ShaderModuleEntry,
     },
-    convert::parse,
+    convert::{de, parse},
     error::{NativeError, guard, in_pipeline_scopes},
     registry::{self, Id},
 };
@@ -76,6 +76,7 @@ impl Stage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VertexAttribute {
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::VertexFormat,
     offset: u64,
     shader_location: u32,
@@ -85,7 +86,7 @@ struct VertexAttribute {
 #[serde(rename_all = "camelCase")]
 struct VertexBufferLayout {
     array_stride: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     step_mode: wgpu::VertexStepMode,
     attributes: Vec<VertexAttribute>,
 }
@@ -111,10 +112,11 @@ enum CullMode {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PrimitiveState {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     topology: wgpu::PrimitiveTopology,
+    #[serde(default, deserialize_with = "de::opt")]
     strip_index_format: Option<wgpu::IndexFormat>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     front_face: wgpu::FrontFace,
     #[serde(default)]
     cull_mode: CullMode,
@@ -125,13 +127,13 @@ struct PrimitiveState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StencilFaceState {
-    #[serde(default = "always")]
+    #[serde(default = "always", deserialize_with = "de::value")]
     compare: wgpu::CompareFunction,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     fail_op: wgpu::StencilOperation,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     depth_fail_op: wgpu::StencilOperation,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     pass_op: wgpu::StencilOperation,
 }
 
@@ -168,8 +170,10 @@ impl StencilFaceState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DepthStencilState {
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     depth_write_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "de::opt")]
     depth_compare: Option<wgpu::CompareFunction>,
     #[serde(default)]
     stencil_front: StencilFaceState,
@@ -215,11 +219,11 @@ fn one() -> u32 {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlendComponent {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     operation: wgpu::BlendOperation,
-    #[serde(default = "blend_one")]
+    #[serde(default = "blend_one", deserialize_with = "de::value")]
     src_factor: wgpu::BlendFactor,
-    #[serde(default = "blend_zero")]
+    #[serde(default = "blend_zero", deserialize_with = "de::value")]
     dst_factor: wgpu::BlendFactor,
 }
 
@@ -251,6 +255,7 @@ struct BlendState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ColorTargetState {
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     blend: Option<BlendState>,
     #[serde(default = "all_colors")]

@@ -13,7 +13,7 @@ use crate::{
         render_bundle::RenderBundleEntry,
         render_pipeline::RenderPipelineEntry,
     },
-    bytes::{Batch, Bytes, DynamicOffsets, op, unknown_op},
+    bytes::{Batch, Bytes, DynamicOffsets, flag, op, unknown_op},
     convert::read,
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id, ReadGuard},
@@ -350,10 +350,13 @@ pub(crate) fn decode_batch<C>(
         &mut SmallVec<[u32; 32]>,
     ) -> Result<DecodedCommand<C>, NativeError>,
 ) -> (DecodedBatch<C>, Option<NativeError>) {
-    let mut batch = Batch::new(commands);
     let mut decoded = DecodedBatch {
         commands: SmallVec::new(),
         offsets: SmallVec::new(),
+    };
+    let mut batch = match Batch::new(commands) {
+        Ok(batch) => batch,
+        Err(e) => return (decoded, Some(e)),
     };
     while !batch.is_empty() {
         match decode(&mut batch, &mut decoded.offsets) {
@@ -501,16 +504,6 @@ pub(crate) fn parse_index_format(format: &str) -> Result<wgpu::IndexFormat, Nati
         other => Err(NativeError::type_error(format!(
             "GPUIndexFormat: {}",
             crate::convert::unknown_variant(other, &["uint16", "uint32"])
-        ))),
-    }
-}
-
-fn index_format_code(code: u32) -> Result<wgpu::IndexFormat, NativeError> {
-    match code {
-        0 => Ok(wgpu::IndexFormat::Uint16),
-        1 => Ok(wgpu::IndexFormat::Uint32),
-        other => Err(NativeError::type_error(format!(
-            "{other} is not a GPUIndexFormat code"
         ))),
     }
 }
@@ -726,14 +719,20 @@ fn decode(
     occlusion: Option<&QuerySetEntry>,
     tables: &mut RenderTables,
 ) -> Result<DecodedCommand<RenderCommand>, NativeError> {
+    let header = batch.u32()?;
     let draw = |what, made: Made<DrawCommand>| (what, made.map(RenderCommand::Draw), 0..0);
-    Ok(match batch.u32()? {
+    Ok(match header & op::MASK {
         op::SET_PIPELINE => {
             let pipeline = tables.pipeline(batch.u32()?)?;
             draw("setPipeline", Ok(DrawCommand::SetPipeline(pipeline)))
         }
         op::SET_BIND_GROUP => {
-            let (index, group) = (batch.u32()?, batch.opt_u32()?);
+            let index = batch.u32()?;
+            let group = if header & flag::HAS_GROUP != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
             let range = batch.offsets(offsets)?;
             let made = tables
                 .bind_group(group)?
@@ -741,12 +740,18 @@ fn decode(
             ("setBindGroup", made.map(RenderCommand::Draw), range)
         }
         op::SET_VERTEX_BUFFER => {
-            let (slot, buffer) = (batch.u32()?, batch.opt_u32()?);
-            let (offset, size) = (batch.f64()?, batch.opt_f64()?);
-            let offset = command_encoder::enforce_u64("offset", offset)?;
-            let size = size
-                .map(|s| command_encoder::enforce_u64("size", s))
-                .transpose()?;
+            let slot = batch.u32()?;
+            let buffer = if header & flag::HAS_BUFFER != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
+            let offset = batch.u64()?;
+            let size = if header & flag::HAS_SIZE != 0 {
+                Some(batch.u64()?)
+            } else {
+                None
+            };
             let buffer = buffer.map(|id| tables.buffer(id)).transpose()?;
             let made = set_vertex_buffer_with(
                 || {
@@ -761,12 +766,18 @@ fn decode(
             draw("setVertexBuffer", made)
         }
         op::SET_INDEX_BUFFER => {
-            let (buffer, format) = (batch.u32()?, index_format_code(batch.u32()?)?);
-            let (offset, size) = (batch.f64()?, batch.opt_f64()?);
-            let offset = command_encoder::enforce_u64("offset", offset)?;
-            let size = size
-                .map(|s| command_encoder::enforce_u64("size", s))
-                .transpose()?;
+            let buffer = batch.u32()?;
+            let format = if header & flag::IS_UINT32 != 0 {
+                wgpu::IndexFormat::Uint32
+            } else {
+                wgpu::IndexFormat::Uint16
+            };
+            let offset = batch.u64()?;
+            let size = if header & flag::HAS_SIZE != 0 {
+                Some(batch.u64()?)
+            } else {
+                None
+            };
             let buffer = tables.buffer(buffer)?;
             draw(
                 "setIndexBuffer",
@@ -775,8 +786,21 @@ fn decode(
         }
         op::DRAW => {
             let count = batch.u32()?;
-            let (instances, first) = (batch.opt_u32()?, batch.opt_u32()?);
-            let first_instance = batch.opt_u32()?;
+            let instances = if header & flag::HAS_INSTANCE_COUNT != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
+            let first = if header & flag::HAS_FIRST_VERTEX != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
+            let first_instance = if header & flag::HAS_FIRST_INSTANCE != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
             draw(
                 "draw",
                 Ok(draw_span(count, instances, first, first_instance)),
@@ -784,20 +808,36 @@ fn decode(
         }
         op::DRAW_INDEXED => {
             let count = batch.u32()?;
-            let (instances, first) = (batch.opt_u32()?, batch.opt_u32()?);
-            let (base_vertex, first_instance) = (batch.opt_i32()?, batch.opt_u32()?);
+            let instances = if header & flag::HAS_INSTANCE_COUNT != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
+            let first = if header & flag::HAS_FIRST_INDEX != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
+            let base_vertex = if header & flag::HAS_BASE_VERTEX != 0 {
+                Some(batch.i32()?)
+            } else {
+                None
+            };
+            let first_instance = if header & flag::HAS_INDEXED_FIRST_INSTANCE != 0 {
+                Some(batch.u32()?)
+            } else {
+                None
+            };
             let made = draw_indexed_span(count, instances, first, base_vertex, first_instance);
             draw("drawIndexed", Ok(made))
         }
         op::DRAW_INDIRECT => {
-            let (buffer, offset) = (batch.u32()?, batch.f64()?);
-            let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+            let (buffer, offset) = (batch.u32()?, batch.u64()?);
             let buffer = tables.buffer(buffer)?;
             draw("drawIndirect", draw_indirect_with(false, buffer, offset))
         }
         op::DRAW_INDEXED_INDIRECT => {
-            let (buffer, offset) = (batch.u32()?, batch.f64()?);
-            let offset = command_encoder::enforce_u64("indirectOffset", offset)?;
+            let (buffer, offset) = (batch.u32()?, batch.u64()?);
             let buffer = tables.buffer(buffer)?;
             draw(
                 "drawIndexedIndirect",
@@ -807,7 +847,7 @@ fn decode(
         op::SET_VIEWPORT => {
             let mut values = [0.0; 6];
             for value in &mut values {
-                *value = batch.f64()? as f32;
+                *value = batch.f32()?;
             }
             ("setViewport", viewport(values), 0..0)
         }
@@ -880,7 +920,7 @@ fn decode(
             };
             ("executeBundles", made, 0..0)
         }
-        other => return Err(unknown_op(other)),
+        _ => return Err(unknown_op(header)),
     })
 }
 
@@ -1170,8 +1210,19 @@ mod tests {
     use super::*;
     use crate::alloc_count::allocations;
 
-    fn words(values: &[f64]) -> Vec<u8> {
+    fn words(values: &[u32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    fn push_u64(ops: &mut Vec<u32>, value: u64) {
+        ops.push(value as u32);
+        ops.push((value >> 32) as u32);
+    }
+
+    fn push_f64(ops: &mut Vec<u32>, value: f64) {
+        let bytes = value.to_ne_bytes();
+        ops.push(u32::from_ne_bytes(bytes[..4].try_into().unwrap()));
+        ops.push(u32::from_ne_bytes(bytes[4..].try_into().unwrap()));
     }
 
     #[test]
@@ -1187,15 +1238,13 @@ mod tests {
             OwnedRenderPass::empty(),
             None,
         ));
-        let id = f64::from(pass);
-        let unset = f64::NAN;
         let batches = [
-            vec![f64::from(op::SET_PIPELINE), id],
-            vec![f64::from(op::SET_BIND_GROUP), 0.0, id, 0.0],
-            vec![f64::from(op::SET_VERTEX_BUFFER), 0.0, id, 0.0, unset],
-            vec![f64::from(op::SET_INDEX_BUFFER), id, 0.0, 0.0, unset],
-            vec![f64::from(op::DRAW_INDIRECT), id, 0.0],
-            vec![f64::from(op::EXECUTE_BUNDLES), 1.0, id],
+            vec![op::SET_PIPELINE, pass],
+            vec![op::SET_BIND_GROUP | flag::HAS_GROUP, 0, pass, 0],
+            vec![op::SET_VERTEX_BUFFER | flag::HAS_BUFFER, 0, pass, 0, 0],
+            vec![op::SET_INDEX_BUFFER, pass, 0, 0],
+            vec![op::DRAW_INDIRECT, pass, 0, 0],
+            vec![op::EXECUTE_BUNDLES, 1, pass],
         ];
         for ops in batches {
             let bytes = words(&ops);
@@ -1244,13 +1293,18 @@ mod tests {
             p.offsets.reserve(64);
         })
         .unwrap();
-        let unset = f64::NAN;
         let mut ops = Vec::new();
-        for i in 0..8 {
-            let bind = [op::SET_BIND_GROUP, 0, group, 2].map(f64::from);
-            ops.extend(bind.into_iter().chain([256.0 * f64::from(i), 512.0]));
-            ops.extend([f64::from(op::DRAW), 3.0, unset, unset, unset]);
-            ops.extend([op::SET_SCISSOR_RECT, 0, 0, 4, 4].map(f64::from));
+        for i in 0..8u32 {
+            ops.extend([
+                op::SET_BIND_GROUP | flag::HAS_GROUP,
+                0,
+                group,
+                2,
+                256 * i,
+                512,
+            ]);
+            ops.extend([op::DRAW, 3]);
+            ops.extend([op::SET_SCISSOR_RECT, 0, 0, 4, 4]);
         }
         let bytes = words(&ops);
         let (locks, allocated) = (registry::locks_taken().1, allocations());
@@ -1264,6 +1318,173 @@ mod tests {
         assert_eq!(count, 24);
         assert_eq!(offsets[..4], [0, 512, 256, 512]);
         for id in [pass, group, device_id] {
+            registry::release(id);
+        }
+    }
+
+    #[test]
+    fn packed_u32_batch_preserves_boundaries_and_rejects_malformed_input() {
+        use serde_json::json;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let device_id = DeviceEntry::register(device, queue, Some(adapter));
+        let buffer_id = crate::api::buffer::WgpuBuffer::create(
+            device_id,
+            json!({ "size": 64, "usage": 0x10 | 0x20 | 0x100 }),
+        )
+        .unwrap();
+        let pass = registry::insert(RenderPassEntry::new(
+            device_id,
+            0,
+            OwnedRenderPass::empty(),
+            None,
+        ));
+        assert_eq!(
+            encode(pass, &[1, 2, 3], false).unwrap_err().name,
+            crate::error::ErrorName::TypeError
+        );
+        assert_eq!(
+            encode(pass, &words(&[op::EXECUTE_BUNDLES, 5, 1]), false)
+                .unwrap_err()
+                .name,
+            crate::error::ErrorName::TypeError
+        );
+
+        let mut ops = vec![
+            op::DRAW | flag::HAS_INSTANCE_COUNT | flag::HAS_FIRST_VERTEX | flag::HAS_FIRST_INSTANCE,
+            0,
+            u32::MAX,
+            u32::MAX,
+            0,
+            op::DRAW | flag::HAS_FIRST_INSTANCE,
+            3,
+            u32::MAX,
+            op::DRAW_INDEXED
+                | flag::HAS_INSTANCE_COUNT
+                | flag::HAS_FIRST_INDEX
+                | flag::HAS_BASE_VERTEX
+                | flag::HAS_INDEXED_FIRST_INSTANCE,
+            0,
+            u32::MAX,
+            u32::MAX,
+            i32::MIN as u32,
+            0,
+            op::DRAW_INDEXED | flag::HAS_BASE_VERTEX,
+            3,
+            (-1i32) as u32,
+            op::SET_INDEX_BUFFER | flag::IS_UINT32 | flag::HAS_SIZE,
+            buffer_id,
+        ];
+        push_u64(&mut ops, 4);
+        push_u64(&mut ops, 16);
+        ops.extend([
+            op::SET_VIEWPORT,
+            0.25f32.to_bits(),
+            0.5f32.to_bits(),
+            8.5f32.to_bits(),
+            4.25f32.to_bits(),
+            0.1f32.to_bits(),
+            0.9f32.to_bits(),
+            op::SET_BLEND_CONSTANT,
+        ]);
+        for c in [0.125f64, 0.25, 0.5, 0.75] {
+            push_f64(&mut ops, c);
+        }
+        ops.push(op::SET_BLEND_CONSTANT);
+        for c in [0.25f64, 0.375, 0.625, 1.0] {
+            push_f64(&mut ops, c);
+        }
+        encode(pass, &words(&ops), false).unwrap();
+        registry::with_mut::<RenderPassEntry, _>(pass, |p| {
+            assert_eq!(p.error, None);
+            assert_eq!(p.commands.len(), 8);
+            assert!(matches!(
+                &p.commands[0],
+                RenderCommand::Draw(DrawCommand::Draw(v, i))
+                    if *v == (u32::MAX..u32::MAX) && *i == (0..u32::MAX)
+            ));
+            assert!(matches!(
+                &p.commands[1],
+                RenderCommand::Draw(DrawCommand::Draw(v, i))
+                    if *v == (0..3) && *i == (u32::MAX..u32::MAX)
+            ));
+            assert!(matches!(
+                &p.commands[2],
+                RenderCommand::Draw(DrawCommand::DrawIndexed(idx, base, i))
+                    if *idx == (u32::MAX..u32::MAX) && *base == i32::MIN && *i == (0..u32::MAX)
+            ));
+            assert!(matches!(
+                &p.commands[3],
+                RenderCommand::Draw(DrawCommand::DrawIndexed(idx, base, i))
+                    if *idx == (0..3) && *base == -1 && *i == (0..1)
+            ));
+            assert!(matches!(
+                &p.commands[4],
+                RenderCommand::Draw(DrawCommand::SetIndexBuffer(_, wgpu::IndexFormat::Uint32, range))
+                    if *range == (4..20)
+            ));
+            assert!(matches!(
+                &p.commands[5],
+                RenderCommand::SetViewport(v)
+                    if v.map(f32::to_bits)
+                        == [0.25f32, 0.5, 8.5, 4.25, 0.1, 0.9].map(f32::to_bits)
+            ));
+            assert!(matches!(
+                &p.commands[6],
+                RenderCommand::SetBlendConstant(c)
+                    if (c.r, c.g, c.b, c.a) == (0.125, 0.25, 0.5, 0.75)
+            ));
+            assert!(matches!(
+                &p.commands[7],
+                RenderCommand::SetBlendConstant(c)
+                    if (c.r, c.g, c.b, c.a) == (0.25, 0.375, 0.625, 1.0)
+            ));
+        })
+        .unwrap();
+
+        let big_offset = (1u64 << 32) + 4;
+        let pass_off = registry::insert(RenderPassEntry::new(
+            device_id,
+            0,
+            OwnedRenderPass::empty(),
+            None,
+        ));
+        let mut indirect_ops = vec![op::DRAW_INDIRECT, buffer_id];
+        push_u64(&mut indirect_ops, big_offset);
+        encode(pass_off, &words(&indirect_ops), false).unwrap();
+        registry::with_mut::<RenderPassEntry, _>(pass_off, |p| {
+            assert!(
+                p.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(&big_offset.to_string())
+            );
+        })
+        .unwrap();
+
+        let pass_vb = registry::insert(RenderPassEntry::new(
+            device_id,
+            0,
+            OwnedRenderPass::empty(),
+            None,
+        ));
+        let mut vb_ops = vec![op::SET_VERTEX_BUFFER | flag::HAS_BUFFER, 0, buffer_id];
+        push_u64(&mut vb_ops, big_offset);
+        encode(pass_vb, &words(&vb_ops), false).unwrap();
+        registry::with_mut::<RenderPassEntry, _>(pass_vb, |p| {
+            assert!(
+                p.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains(&big_offset.to_string())
+            );
+        })
+        .unwrap();
+
+        for id in [pass_vb, pass_off, pass, buffer_id, device_id] {
             registry::release(id);
         }
     }
@@ -1336,20 +1557,19 @@ mod tests {
             }),
         )
         .unwrap();
-        let ops = [
-            f64::from(op::SET_BLEND_CONSTANT),
-            0.25,
-            0.5,
-            0.75,
-            1.0,
-            f64::from(op::BEGIN_OCCLUSION_QUERY),
-            0.0,
-            f64::from(op::END_OCCLUSION_QUERY),
-            f64::from(op::EXECUTE_BUNDLES),
-            1.0,
-            f64::from(bundle_id),
-            f64::from(op::POP_DEBUG_GROUP),
-        ];
+        let mut ops = vec![op::SET_BLEND_CONSTANT];
+        for c in [0.25f64, 0.5, 0.75, 1.0] {
+            push_f64(&mut ops, c);
+        }
+        ops.extend([
+            op::BEGIN_OCCLUSION_QUERY,
+            0,
+            op::END_OCCLUSION_QUERY,
+            op::EXECUTE_BUNDLES,
+            1,
+            bundle_id,
+            op::POP_DEBUG_GROUP,
+        ]);
         encode(pass, &words(&ops), false).unwrap();
         registry::with_mut::<RenderPassEntry, _>(pass, |p| {
             assert_eq!(p.error, None);
@@ -1369,12 +1589,12 @@ mod tests {
         .unwrap();
 
         let bad_bundle_ops = [
-            f64::from(op::EXECUTE_BUNDLES),
-            2.0,
-            f64::from(invalid_bundle),
-            f64::from(bundle_id),
-            f64::from(op::SET_STENCIL_REFERENCE),
-            3.0,
+            op::EXECUTE_BUNDLES,
+            2,
+            invalid_bundle,
+            bundle_id,
+            op::SET_STENCIL_REFERENCE,
+            3,
         ];
         encode(pass, &words(&bad_bundle_ops), false).unwrap();
         registry::with_mut::<RenderPassEntry, _>(pass, |p| {
@@ -1443,24 +1663,27 @@ mod tests {
         ));
         let mut many = Vec::new();
         for _ in 0..8 {
-            many.extend([f64::from(op::SET_PIPELINE), f64::from(pipeline_id)]);
-            many.extend([f64::from(op::SET_BIND_GROUP), 0.0, f64::from(group_id), 0.0]);
+            many.extend([op::SET_PIPELINE, pipeline_id]);
+            many.extend([op::SET_BIND_GROUP | flag::HAS_GROUP, 0, group_id, 0]);
             many.extend([
-                f64::from(op::SET_VERTEX_BUFFER),
-                0.0,
-                f64::from(buffer_id),
-                0.0,
-                16.0,
+                op::SET_VERTEX_BUFFER | flag::HAS_BUFFER | flag::HAS_SIZE,
+                0,
+                buffer_id,
+                0,
+                0,
+                16,
+                0,
             ]);
             many.extend([
-                f64::from(op::SET_INDEX_BUFFER),
-                f64::from(buffer_id),
-                0.0,
-                0.0,
-                16.0,
+                op::SET_INDEX_BUFFER | flag::HAS_SIZE,
+                buffer_id,
+                0,
+                0,
+                16,
+                0,
             ]);
-            many.extend([f64::from(op::DRAW_INDIRECT), f64::from(buffer_id), 0.0]);
-            many.extend([f64::from(op::EXECUTE_BUNDLES), 1.0, f64::from(bundle_id)]);
+            many.extend([op::DRAW_INDIRECT, buffer_id, 0, 0]);
+            many.extend([op::EXECUTE_BUNDLES, 1, bundle_id]);
         }
         let many_bytes = words(&many);
         let read_before = registry::locks_taken().0;
@@ -1475,20 +1698,19 @@ mod tests {
             }),
         )
         .unwrap();
-        let direct_ops = [
-            f64::from(op::SET_BLEND_CONSTANT),
-            0.0,
-            1.0,
-            0.0,
-            1.0,
-            f64::from(op::SET_STENCIL_REFERENCE),
-            2.0,
-            f64::from(op::SET_SCISSOR_RECT),
-            0.0,
-            0.0,
-            4.0,
-            4.0,
-        ];
+        let mut direct_ops = vec![op::SET_BLEND_CONSTANT];
+        for c in [0.0f64, 1.0, 0.0, 1.0] {
+            push_f64(&mut direct_ops, c);
+        }
+        direct_ops.extend([
+            op::SET_STENCIL_REFERENCE,
+            2,
+            op::SET_SCISSOR_RECT,
+            0,
+            0,
+            4,
+            4,
+        ]);
         encode(pass_direct, &words(&direct_ops), true).unwrap();
         registry::with_mut::<RenderPassEntry, _>(pass_direct, |p| {
             assert!(p.ended);
@@ -1509,7 +1731,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let err_ops = [f64::from(op::BEGIN_OCCLUSION_QUERY), 0.0];
+        let err_ops = [op::BEGIN_OCCLUSION_QUERY, 0];
         encode(pass_err, &words(&err_ops), true).unwrap();
         registry::with_mut::<command_encoder::CommandEncoderEntry, _>(encoder_err, |e| {
             assert!(
