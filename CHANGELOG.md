@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] - 2026-12-27
 
 ### Added
 
@@ -11,6 +11,7 @@
 
 ### Changed
 
+- Require NSH 0.11.1.
 - `requestAdapter({ featureLevel })` now resolves unknown values to `null` and maps `"compatibility"` to the core adapter (wgpu 30.0.2 has no compatibility-level adapters).
 - `tsx/internal/batch.ts` reuses a backing `Float64Array` buffer when encoding pass command batches.
 - `offscreen::current_texture` avoids cloning the target entry on cache hits and `offscreen::present` avoids cloning the full target state.
