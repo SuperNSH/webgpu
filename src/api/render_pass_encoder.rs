@@ -201,7 +201,7 @@ impl RenderPassEntry {
         EndedPass {
             encoder: self.encoder,
             error: self.error.take(),
-            commands: EndedCommands::Direct(decoded),
+            commands: EndedCommands::Direct(Box::new(decoded)),
             target: std::mem::replace(&mut self.target, OwnedRenderPass::empty()),
         }
     }
@@ -215,7 +215,7 @@ pub(crate) enum EndOutcome<E> {
 
 pub(crate) enum EndedCommands<C> {
     Recorded(Vec<C>, Vec<u32>),
-    Direct(DecodedBatch<C>),
+    Direct(Box<DecodedBatch<C>>),
 }
 
 struct EndedPass {
@@ -675,7 +675,10 @@ impl RenderTables {
         Err(registry::missing::<RenderPipelineEntry>(id))
     }
 
-    fn bind_group(&mut self, id: Option<u32>) -> Result<Made<Option<wgpu::BindGroup>>, NativeError> {
+    fn bind_group(
+        &mut self,
+        id: Option<u32>,
+    ) -> Result<Made<Option<wgpu::BindGroup>>, NativeError> {
         let Some(id) = id else {
             return Ok(Ok(None));
         };
@@ -810,7 +813,11 @@ fn decode(
         }
         op::SET_SCISSOR_RECT => {
             let rect = [batch.u32()?, batch.u32()?, batch.u32()?, batch.u32()?];
-            ("setScissorRect", Ok(RenderCommand::SetScissorRect(rect)), 0..0)
+            (
+                "setScissorRect",
+                Ok(RenderCommand::SetScissorRect(rect)),
+                0..0,
+            )
         }
         op::SET_STENCIL_REFERENCE => {
             let reference = batch.u32()?;
@@ -841,7 +848,11 @@ fn decode(
                 0..0,
             )
         }
-        op::END_OCCLUSION_QUERY => ("endOcclusionQuery", Ok(RenderCommand::EndOcclusionQuery), 0..0),
+        op::END_OCCLUSION_QUERY => (
+            "endOcclusionQuery",
+            Ok(RenderCommand::EndOcclusionQuery),
+            0..0,
+        ),
         op::POP_DEBUG_GROUP => ("popDebugGroup", Ok(RenderCommand::PopDebugGroup), 0..0),
         op::EXECUTE_BUNDLES => {
             let count = batch.u32()? as usize;
@@ -874,8 +885,9 @@ fn decode(
 }
 
 fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
-    let (device, occlusion) =
-        registry::with(pass, |p: &RenderPassEntry| (p.device, p.target.occlusion.clone()))?;
+    let (device, occlusion) = registry::with(pass, |p: &RenderPassEntry| {
+        (p.device, p.target.occlusion.clone())
+    })?;
     let (decoded, failed) = {
         let mut tables = RenderTables::default();
         decode_batch(commands, |batch, offsets| {
@@ -1346,7 +1358,10 @@ mod tests {
                 &p.commands[0],
                 RenderCommand::SetBlendConstant(c) if (c.r, c.g, c.b, c.a) == (0.25, 0.5, 0.75, 1.0)
             ));
-            assert!(matches!(p.commands[1], RenderCommand::BeginOcclusionQuery(0)));
+            assert!(matches!(
+                p.commands[1],
+                RenderCommand::BeginOcclusionQuery(0)
+            ));
             assert!(matches!(p.commands[2], RenderCommand::EndOcclusionQuery));
             assert!(matches!(&p.commands[3], RenderCommand::ExecuteBundles(b) if b.len() == 1));
             assert!(matches!(p.commands[4], RenderCommand::PopDebugGroup));
@@ -1365,7 +1380,10 @@ mod tests {
         registry::with_mut::<RenderPassEntry, _>(pass, |p| {
             assert!(p.error.as_deref().unwrap_or("").contains("is invalid"));
             assert_eq!(p.commands.len(), 6);
-            assert!(matches!(p.commands[5], RenderCommand::SetStencilReference(3)));
+            assert!(matches!(
+                p.commands[5],
+                RenderCommand::SetStencilReference(3)
+            ));
         })
         .unwrap();
 

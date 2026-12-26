@@ -44,16 +44,6 @@ impl TextureViewEntry {
     pub fn lookup(id: u32) -> Option<Self> {
         registry::get::<TextureViewEntry>(id).ok()
     }
-
-    pub(crate) fn default_of(texture: &TextureEntry) -> Self {
-        TextureViewEntry {
-            view: texture
-                .texture
-                .create_view(&wgpu::TextureViewDescriptor::default()),
-            device: texture.device,
-            frame_of: texture.frame_of,
-        }
-    }
 }
 
 #[module]

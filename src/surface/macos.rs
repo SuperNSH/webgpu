@@ -187,7 +187,11 @@ impl CanvasView {
         self.ivars().last.set((size.width, size.height, scale));
         apple::attach(id, layer, size.width, size.height, scale);
         if let Some(window) = self.window() {
-            self.set_occluded(!window.occlusionState().contains(NSWindowOcclusionState::Visible));
+            self.set_occluded(
+                !window
+                    .occlusionState()
+                    .contains(NSWindowOcclusionState::Visible),
+            );
         }
     }
 }
@@ -204,9 +208,10 @@ impl NativeComponent for Canvas {
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
         match self.props.set(name, value) {
-            PropChange::Attach(id) => self
-                .view
-                .attach(id, self.props.display_p3, self.props.extended),
+            PropChange::Attach(id) => {
+                self.view
+                    .attach(id, self.props.display_p3, self.props.extended)
+            }
             PropChange::Retag if self.props.context_id.is_some() => {
                 self.view.retag(self.props.display_p3, self.props.extended)
             }

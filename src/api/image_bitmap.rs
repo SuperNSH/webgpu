@@ -621,7 +621,10 @@ mod tests {
         let mut rgb_png = Vec::new();
         image::RgbImage::from_raw(2, 1, vec![10, 20, 30, 40, 50, 60])
             .unwrap()
-            .write_to(&mut std::io::Cursor::new(&mut rgb_png), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut rgb_png),
+                image::ImageFormat::Png,
+            )
             .unwrap();
         let decoded = decode_bitmap(&rgb_png, serde_json::json!(null)).expect("opaque rgb png");
         assert!(decoded.premultiplied);
@@ -674,7 +677,10 @@ mod tests {
             );
             assert_eq!(got_linear.data.len(), want_linear.data.len());
             for (got, want) in got_linear.data.iter().zip(&want_linear.data) {
-                assert!(got.abs_diff(*want) <= 1, "bilinear {dw}x{dh}: {got} vs {want}");
+                assert!(
+                    got.abs_diff(*want) <= 1,
+                    "bilinear {dw}x{dh}: {got} vs {want}"
+                );
             }
         }
         let got_empty = resize(&empty, 2, 2, false);

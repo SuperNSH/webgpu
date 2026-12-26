@@ -907,13 +907,7 @@ fn show_waiting(context: u32) -> bool {
             caps.as_ref(),
         );
     }
-    let outcome = blit_and_present(
-        context,
-        &view.surface,
-        &config,
-        &offscreen,
-        &offscreen_view,
-    );
+    let outcome = blit_and_present(context, &view.surface, &config, &offscreen, &offscreen_view);
     if outcome.done {
         shown_frame(context, &offscreen, outcome.presented);
     }
@@ -1201,8 +1195,8 @@ impl WgpuCanvasContext {
                 let caps = config.fit(&view.surface);
                 {
                     let mut all = contexts();
-                    let still_attached = views::get(context)
-                        .is_some_and(|v| Arc::ptr_eq(&v.surface, &view.surface));
+                    let still_attached =
+                        views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, &view.surface));
                     let Some(ctx) = all.get_mut(&context) else {
                         busy.finish(&mut all);
                         return Ok(());
@@ -1459,20 +1453,23 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
     let start = now_ms();
     let mut occluded = false;
     let mut acquire_failed = false;
-    let mut acquired = surface.as_ref().filter(|_| config.shown.is_none()).and_then(
-        |s| match acquire(context, s, &config, wgpu::TextureUsages::empty()) {
-            Ok(texture) => Some(SurfaceFrame {
-                texture,
-                surface: Arc::clone(s),
-                queue: config.queue.clone(),
-            }),
-            Err(missed) => {
-                occluded = missed == Missed::Occluded;
-                acquire_failed = true;
-                None
-            }
-        },
-    );
+    let mut acquired = surface
+        .as_ref()
+        .filter(|_| config.shown.is_none())
+        .and_then(
+            |s| match acquire(context, s, &config, wgpu::TextureUsages::empty()) {
+                Ok(texture) => Some(SurfaceFrame {
+                    texture,
+                    surface: Arc::clone(s),
+                    queue: config.queue.clone(),
+                }),
+                Err(missed) => {
+                    occluded = missed == Missed::Occluded;
+                    acquire_failed = true;
+                    None
+                }
+            },
+        );
     let mut built_offscreen: Option<(wgpu::Texture, wgpu::TextureView)> = None;
     let mut needs_offscreen = acquired.is_none() && !has_offscreen;
     let id = loop {
@@ -1480,11 +1477,9 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
             built_offscreen = Some(config.offscreen());
         }
         let mut all = contexts();
-        let matches_attached = acquired
-            .as_ref()
-            .is_some_and(|frame| {
-                views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, &frame.surface))
-            });
+        let matches_attached = acquired.as_ref().is_some_and(|frame| {
+            views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, &frame.surface))
+        });
         let stale = if matches_attached {
             None
         } else {
@@ -1494,7 +1489,6 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
             busy.finish(&mut all);
             drop(all);
             drop(stale);
-            drop(built_offscreen);
             return Err(unconfigured());
         }
         if acquired.is_none()
@@ -1551,7 +1545,6 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
         drop(stale);
         break id;
     };
-    drop(built_offscreen);
     Ok(id)
 }
 
@@ -2248,9 +2241,9 @@ mod tests {
         assert_eq!(et1.texture, et2.texture);
         assert_ne!(et1.texture, et3.texture);
         assert_eq!(ev1.view, ev2.view);
-        assert_eq!(ev1.view.texture(), et1.texture);
+        assert_eq!(ev1.view.texture(), &et1.texture);
         assert_ne!(ev1.view, ev3.view);
-        assert_eq!(ev3.view.texture(), et3.texture);
+        assert_eq!(ev3.view.texture(), &et3.texture);
         assert_eq!(et1.frame_of, None);
         assert_eq!(ev1.frame_of, None);
 

@@ -90,7 +90,7 @@ impl ComputePassEntry {
         EndedPass {
             encoder: self.encoder,
             error: self.error.take(),
-            commands: EndedCommands::Direct(decoded),
+            commands: EndedCommands::Direct(Box::new(decoded)),
             target: self.target.take(),
         }
     }
@@ -106,9 +106,7 @@ struct EndedPass {
 fn replay_command(pass: &mut wgpu::ComputePass<'_>, command: &ComputeCommand, offsets: &[u32]) {
     match command {
         ComputeCommand::SetPipeline(p) => pass.set_pipeline(p),
-        ComputeCommand::SetBindGroup(i, g, o) => {
-            pass.set_bind_group(*i, g.as_ref(), o.of(offsets))
-        }
+        ComputeCommand::SetBindGroup(i, g, o) => pass.set_bind_group(*i, g.as_ref(), o.of(offsets)),
         ComputeCommand::Dispatch(x, y, z) => pass.dispatch_workgroups(*x, *y, *z),
         ComputeCommand::DispatchIndirect(b, o) => pass.dispatch_workgroups_indirect(b, *o),
         ComputeCommand::SetImmediates(o, d) => pass.set_immediates(*o, d),
@@ -205,7 +203,10 @@ impl ComputeTables {
         Err(registry::missing::<ComputePipelineEntry>(id))
     }
 
-    fn bind_group(&mut self, id: Option<u32>) -> Result<Made<Option<wgpu::BindGroup>>, NativeError> {
+    fn bind_group(
+        &mut self,
+        id: Option<u32>,
+    ) -> Result<Made<Option<wgpu::BindGroup>>, NativeError> {
         let Some(id) = id else {
             return Ok(Ok(None));
         };
@@ -281,7 +282,9 @@ fn encode(pass: Id, commands: &[u8], end: bool) -> Result<(), NativeError> {
     let device = registry::with(pass, |p: &ComputePassEntry| p.device)?;
     let (decoded, failed) = {
         let mut tables = ComputeTables::default();
-        decode_batch(commands, |batch, offsets| decode(batch, offsets, &mut tables))
+        decode_batch(commands, |batch, offsets| {
+            decode(batch, offsets, &mut tables)
+        })
     };
     let mut late = Late::new();
     let outcome = registry::with_mut::<ComputePassEntry, _>(pass, |p| {
@@ -767,7 +770,11 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
         for _ in 0..8 {
             ops.extend([f64::from(op::SET_PIPELINE), f64::from(pipeline)]);
             ops.extend([f64::from(op::SET_BIND_GROUP), 0.0, f64::from(group), 0.0]);
-            ops.extend([f64::from(op::DISPATCH_INDIRECT), f64::from(indirect_id), 0.0]);
+            ops.extend([
+                f64::from(op::DISPATCH_INDIRECT),
+                f64::from(indirect_id),
+                0.0,
+            ]);
             ops.extend([f64::from(op::DISPATCH), 1.0, f64::NAN, f64::NAN]);
         }
         ops.push(f64::from(op::POP_DEBUG_GROUP));
@@ -818,7 +825,11 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
 
         let enc_err = WgpuCommandEncoder::create(device_id, json!(null)).unwrap();
         let pass_err = WgpuCommandEncoder::begin_compute_pass(enc_err, json!(null)).unwrap();
-        let err_ops = [f64::from(op::DISPATCH_INDIRECT), f64::from(indirect_id), 2.0];
+        let err_ops = [
+            f64::from(op::DISPATCH_INDIRECT),
+            f64::from(indirect_id),
+            2.0,
+        ];
         let err_bytes: Vec<u8> = err_ops.iter().flat_map(|v| v.to_ne_bytes()).collect();
         encode(pass_err, &err_bytes, true).unwrap();
         registry::with_mut::<command_encoder::CommandEncoderEntry, _>(enc_err, |e| {

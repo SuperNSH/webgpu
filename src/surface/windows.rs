@@ -608,7 +608,12 @@ mod tests {
 
     #[test]
     fn should_handle_wm_size_skips_minimized_zero_and_duplicates() {
-        assert!(!should_handle_wm_size(SIZE_MINIMIZED as usize, 100, 100, None));
+        assert!(!should_handle_wm_size(
+            SIZE_MINIMIZED as usize,
+            100,
+            100,
+            None
+        ));
         assert!(!should_handle_wm_size(0, 0, 100, None));
         assert!(!should_handle_wm_size(0, 100, 0, None));
         assert!(!should_handle_wm_size(0, 0, 0, None));

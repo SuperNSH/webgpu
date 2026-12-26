@@ -546,17 +546,17 @@ impl RenderPassDescriptor<'_> {
         {
             error.get_or_insert(problem);
         }
-        let timestamp_writes = self
-            .timestamp_writes
-            .as_ref()
-            .zip(timestamp_entry)
-            .map(|(ts, set)| {
-                let (writes, problem) = timestamp_writes_of(ts, set);
-                if let Some(problem) = problem {
-                    error.get_or_insert(problem);
-                }
-                writes
-            });
+        let timestamp_writes =
+            self.timestamp_writes
+                .as_ref()
+                .zip(timestamp_entry)
+                .map(|(ts, set)| {
+                    let (writes, problem) = timestamp_writes_of(ts, set);
+                    if let Some(problem) = problem {
+                        error.get_or_insert(problem);
+                    }
+                    writes
+                });
         Ok((
             OwnedRenderPass {
                 label: self.label.to_owned(),
@@ -767,11 +767,10 @@ impl WgpuCommandEncoder {
             let source: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &source)?;
             let destination: TexelCopyTextureInfo = read("GPUTexelCopyTextureInfo", &destination)?;
             let size = read::<wgpu::Extent3d>("GPUExtent3D", &copy_size)?;
-            let (src_tex, dst_tex) = pair::<TextureEntry, _>(
-                source.texture,
-                destination.texture,
-                |t| t.texture.clone(),
-            )?;
+            let (src_tex, dst_tex) =
+                pair::<TextureEntry, _>(source.texture, destination.texture, |t| {
+                    t.texture.clone()
+                })?;
             let src = texture_info(&source, &src_tex);
             let dst = texture_info(&destination, &dst_tex);
             with_encoder(encoder, "copyTextureToTexture", |e| {
@@ -1099,8 +1098,8 @@ mod tests {
             },
         });
         let before = registry::locks_taken();
-        let pass = WgpuCommandEncoder::begin_render_pass(encoder, descriptor)
-            .expect("render pass began");
+        let pass =
+            WgpuCommandEncoder::begin_render_pass(encoder, descriptor).expect("render pass began");
         let after = registry::locks_taken();
         assert_eq!(after.0 - before.0, 1);
         assert_eq!(after.1 - before.1, 2);

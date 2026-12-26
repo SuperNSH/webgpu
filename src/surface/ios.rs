@@ -131,9 +131,10 @@ impl NativeComponent for Canvas {
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
         match self.props.set(name, value) {
-            PropChange::Attach(id) => self
-                .view
-                .attach(id, self.props.display_p3, self.props.extended),
+            PropChange::Attach(id) => {
+                self.view
+                    .attach(id, self.props.display_p3, self.props.extended)
+            }
             PropChange::Retag if self.props.context_id.is_some() => {
                 self.view.retag(self.props.display_p3, self.props.extended)
             }

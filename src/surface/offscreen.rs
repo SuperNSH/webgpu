@@ -382,11 +382,8 @@ fn dispatch_delivery(
                     let frame = outcome.and_then(|()| readback.into_padded_frame(opaque));
                     let next = delivery.lock().finish();
                     if let Some(next) = next {
-                        let _ = dispatch_delivery(
-                            next,
-                            Arc::clone(&presenter),
-                            Arc::clone(&delivery),
-                        );
+                        let _ =
+                            dispatch_delivery(next, Arc::clone(&presenter), Arc::clone(&delivery));
                     }
                     if let Ok(frame) = frame {
                         presenter(frame);
