@@ -42,10 +42,10 @@ struct Prepared {
     desc: ComputePipelineDescriptor,
     layout: Option<wgpu::PipelineLayout>,
     module: wgpu::ShaderModule,
+    pipeline_cache: Option<wgpu::PipelineCache>,
 }
 
-fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> {
-    let entry = DeviceEntry::get(device)?;
+fn prepare(entry: &DeviceEntry, descriptor: JsonValue) -> Result<Prepared, NativeError> {
     let desc: ComputePipelineDescriptor = parse("GPUComputePipelineDescriptor", descriptor)?;
     let layout = desc.layout.resolve()?;
     let module = desc.compute.resolve()?.0;
@@ -54,6 +54,7 @@ fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> 
         desc,
         layout,
         module,
+        pipeline_cache: entry.pipeline_cache.as_ref().map(|c| c.cache().clone()),
     })
 }
 
@@ -70,7 +71,7 @@ impl Prepared {
                     constants: &constants,
                     zero_initialize_workgroup_memory: true,
                 },
-                cache: None,
+                cache: self.pipeline_cache.as_ref(),
             })
     }
 }
@@ -82,18 +83,29 @@ pub struct WgpuComputePipeline;
 impl WgpuComputePipeline {
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
-            let pipeline = prepare(device, descriptor)?.build();
+            let entry = DeviceEntry::get(device)?;
+            let pipeline = prepare(&entry, descriptor)?.build();
+            if let Some(cache) = &entry.pipeline_cache {
+                cache.mark_dirty();
+            }
             Ok(registry::insert(ComputePipelineEntry { pipeline, device }))
         })
     }
 
     pub async fn create_async(device: u32, descriptor: JsonValue) -> Result<JsonValue, String> {
-        let prepared = guard(|| prepare(device, descriptor))?;
+        let (entry, prepared) = guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let prepared = prepare(&entry, descriptor)?;
+            Ok((entry, prepared))
+        })?;
         let compiled = blocking(move || in_pipeline_scopes(&prepared.device, || prepared.build()))
             .await
             .map_err(|e| NativeError::operation(format!("createComputePipelineAsync: {e}")))?;
         Ok(match compiled {
             Ok(pipeline) => {
+                if let Some(cache) = &entry.pipeline_cache {
+                    cache.mark_dirty();
+                }
                 json!({ "id": registry::insert(ComputePipelineEntry { pipeline, device }) })
             }
             Err(error) => error.to_json(),

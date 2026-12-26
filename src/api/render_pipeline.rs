@@ -12,7 +12,7 @@ use crate::{
         bind_group_layout::BindGroupLayoutEntry, device::DeviceEntry,
         pipeline_layout::PipelineLayoutEntry, shader_module::ShaderModuleEntry,
     },
-    convert::parse,
+    convert::{de, parse},
     error::{NativeError, guard, in_pipeline_scopes},
     registry::{self, Id},
 };
@@ -76,6 +76,7 @@ impl Stage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VertexAttribute {
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::VertexFormat,
     offset: u64,
     shader_location: u32,
@@ -85,7 +86,7 @@ struct VertexAttribute {
 #[serde(rename_all = "camelCase")]
 struct VertexBufferLayout {
     array_stride: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     step_mode: wgpu::VertexStepMode,
     attributes: Vec<VertexAttribute>,
 }
@@ -111,10 +112,11 @@ enum CullMode {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PrimitiveState {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     topology: wgpu::PrimitiveTopology,
+    #[serde(default, deserialize_with = "de::opt")]
     strip_index_format: Option<wgpu::IndexFormat>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     front_face: wgpu::FrontFace,
     #[serde(default)]
     cull_mode: CullMode,
@@ -125,13 +127,13 @@ struct PrimitiveState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StencilFaceState {
-    #[serde(default = "always")]
+    #[serde(default = "always", deserialize_with = "de::value")]
     compare: wgpu::CompareFunction,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     fail_op: wgpu::StencilOperation,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     depth_fail_op: wgpu::StencilOperation,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     pass_op: wgpu::StencilOperation,
 }
 
@@ -168,8 +170,10 @@ impl StencilFaceState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DepthStencilState {
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     depth_write_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "de::opt")]
     depth_compare: Option<wgpu::CompareFunction>,
     #[serde(default)]
     stencil_front: StencilFaceState,
@@ -215,11 +219,11 @@ fn one() -> u32 {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlendComponent {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     operation: wgpu::BlendOperation,
-    #[serde(default = "blend_one")]
+    #[serde(default = "blend_one", deserialize_with = "de::value")]
     src_factor: wgpu::BlendFactor,
-    #[serde(default = "blend_zero")]
+    #[serde(default = "blend_zero", deserialize_with = "de::value")]
     dst_factor: wgpu::BlendFactor,
 }
 
@@ -251,6 +255,7 @@ struct BlendState {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ColorTargetState {
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     blend: Option<BlendState>,
     #[serde(default = "all_colors")]
@@ -290,10 +295,10 @@ struct Prepared {
     layout: Option<wgpu::PipelineLayout>,
     vertex_module: wgpu::ShaderModule,
     fragment_module: Option<wgpu::ShaderModule>,
+    pipeline_cache: Option<wgpu::PipelineCache>,
 }
 
-fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> {
-    let entry = DeviceEntry::get(device)?;
+fn prepare(entry: &DeviceEntry, descriptor: JsonValue) -> Result<Prepared, NativeError> {
     let desc: RenderPipelineDescriptor = parse("GPURenderPipelineDescriptor", descriptor)?;
     let layout = desc.layout.resolve()?;
     let vertex_module = desc.vertex.stage.resolve()?.0;
@@ -307,6 +312,7 @@ fn prepare(device: u32, descriptor: JsonValue) -> Result<Prepared, NativeError> 
         layout,
         vertex_module,
         fragment_module,
+        pipeline_cache: entry.pipeline_cache.as_ref().map(|c| c.cache().clone()),
     })
 }
 
@@ -434,7 +440,7 @@ impl Prepared {
                         targets: &targets,
                     }),
                 multiview_mask: None,
-                cache: None,
+                cache: self.pipeline_cache.as_ref(),
             })
     }
 }
@@ -446,19 +452,30 @@ pub struct WgpuRenderPipeline;
 impl WgpuRenderPipeline {
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
-            let prepared = prepare(device, descriptor)?;
+            let entry = DeviceEntry::get(device)?;
+            let prepared = prepare(&entry, descriptor)?;
             let pipeline = prepared.build();
+            if let Some(cache) = &entry.pipeline_cache {
+                cache.mark_dirty();
+            }
             Ok(registry::insert(RenderPipelineEntry { pipeline, device }))
         })
     }
 
     pub async fn create_async(device: u32, descriptor: JsonValue) -> Result<JsonValue, String> {
-        let prepared = guard(|| prepare(device, descriptor))?;
+        let (entry, prepared) = guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let prepared = prepare(&entry, descriptor)?;
+            Ok((entry, prepared))
+        })?;
         let compiled = blocking(move || in_pipeline_scopes(&prepared.device, || prepared.build()))
             .await
             .map_err(|e| NativeError::operation(format!("createRenderPipelineAsync: {e}")))?;
         Ok(match compiled {
             Ok(pipeline) => {
+                if let Some(cache) = &entry.pipeline_cache {
+                    cache.mark_dirty();
+                }
                 json!({ "id": registry::insert(RenderPipelineEntry { pipeline, device }) })
             }
             Err(error) => error.to_json(),

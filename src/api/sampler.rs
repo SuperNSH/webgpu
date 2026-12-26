@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 use crate::{
     api::device::DeviceEntry,
-    convert::parse,
+    convert::{de, parse},
     error::{GpuErrorKind, guard},
     registry::{self, Id},
 };
@@ -48,11 +48,15 @@ struct SamplerDescriptor {
     address_mode_u: AddressMode,
     address_mode_v: AddressMode,
     address_mode_w: AddressMode,
+    #[serde(deserialize_with = "de::value")]
     mag_filter: wgpu::FilterMode,
+    #[serde(deserialize_with = "de::value")]
     min_filter: wgpu::FilterMode,
+    #[serde(deserialize_with = "de::value")]
     mipmap_filter: wgpu::MipmapFilterMode,
     lod_min_clamp: f32,
     lod_max_clamp: f32,
+    #[serde(deserialize_with = "de::opt")]
     compare: Option<wgpu::CompareFunction>,
     max_anisotropy: u16,
 }

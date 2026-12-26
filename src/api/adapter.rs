@@ -235,9 +235,12 @@ impl WgpuAdapter {
         let label = desc.label;
         let adapter_handle = entry.adapter.clone();
         let adapter_kept = entry.adapter.clone();
-        let required_features =
-            required_features | (adapter_handle.features() & wgpu::Features::EXTERNAL_TEXTURE);
-        let (device, queue) = blocking(move || {
+        let required_features = required_features
+            | (adapter_handle.features()
+                & (wgpu::Features::EXTERNAL_TEXTURE | wgpu::Features::PIPELINE_CACHE));
+        // why: nsh_core::cache_dir() reads the engine-thread context, so resolve before blocking().
+        let cache_dir = crate::pipeline_cache::cache_dir();
+        let (device, queue, pipeline_cache) = blocking(move || {
             let desc = wgpu::DeviceDescriptor {
                 label: Some(label.as_str()).filter(|l| !l.is_empty()),
                 required_features,
@@ -245,12 +248,24 @@ impl WgpuAdapter {
                 memory_hints: memory_hints(),
                 ..Default::default()
             };
-            pollster::block_on(adapter_handle.request_device(&desc))
+            pollster::block_on(adapter_handle.request_device(&desc)).map(|(device, queue)| {
+                let pipeline_cache = crate::pipeline_cache::DevicePipelineCache::open(
+                    &device,
+                    &adapter_handle.get_info(),
+                    cache_dir.as_deref(),
+                );
+                (device, queue, pipeline_cache)
+            })
         })
         .await
         .map_err(|e| NativeError::operation(format!("requestDevice: {e}")))?
         .map_err(|e| NativeError::operation(format!("requestDevice: {e}")))?;
-        Ok(DeviceEntry::register(device, queue, Some(adapter_kept)))
+        Ok(DeviceEntry::register_with_cache(
+            device,
+            queue,
+            Some(adapter_kept),
+            pipeline_cache,
+        ))
     }
 }
 

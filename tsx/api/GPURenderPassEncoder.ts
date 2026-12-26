@@ -5,10 +5,12 @@ import {
   batchBindGroupSlice,
   type BindGroupState,
   CommandBatch,
+  FLAG,
   indexFormatCode,
   OP,
-  opt,
   resetBindGroups,
+  u64Hi,
+  u64Lo,
 } from "../internal/batch";
 import { call, WgpuRenderPassEncoder } from "../internal/native";
 import { HANDLE, handleOf, handleOfKind, ObjectBase } from "../internal/object";
@@ -101,7 +103,11 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.draw(this[HANDLE], vc, ic, fv, fi));
       return undefined;
     }
-    batch.push5(OP.draw, vc, opt(ic), opt(fv), opt(fi));
+    if (ic === undefined && fv === undefined && fi === undefined) {
+      batch.push2(OP.draw, vc);
+      return undefined;
+    }
+    batch.pushDraw(vc, ic, fv, fi);
     return undefined;
   }
 
@@ -122,7 +128,11 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.drawIndexed(this[HANDLE], ic, inst, fi, bv, fins));
       return undefined;
     }
-    batch.push6(OP.drawIndexed, ic, opt(inst), opt(fi), opt(bv), opt(fins));
+    if (inst === undefined && fi === undefined && bv === undefined && fins === undefined) {
+      batch.push2(OP.drawIndexed, ic);
+      return undefined;
+    }
+    batch.pushDrawIndexed(ic, inst, fi, bv, fins);
     return undefined;
   }
 
@@ -134,7 +144,7 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.drawIndirect(this[HANDLE], b, o));
       return undefined;
     }
-    batch.push3(OP.drawIndirect, b, o);
+    batch.pushIndirect(OP.drawIndirect, b, o);
     batch.hold(indirectBuffer);
     return undefined;
   }
@@ -147,7 +157,7 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
       call(() => WgpuRenderPassEncoder.drawIndexedIndirect(this[HANDLE], b, o));
       return undefined;
     }
-    batch.push3(OP.drawIndexedIndirect, b, o);
+    batch.pushIndirect(OP.drawIndexedIndirect, b, o);
     batch.hold(indirectBuffer);
     return undefined;
   }
@@ -236,7 +246,12 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     this.lastIndexFormat = format;
     this.lastIndexOffset = effOffset;
     this.lastIndexSize = s;
-    batch.push5(OP.setIndexBuffer, b, format, effOffset, opt(s));
+    const header = OP.setIndexBuffer | (format === 1 ? FLAG.isUint32 : 0) | (s !== undefined ? FLAG.hasSize : 0);
+    if (s !== undefined) {
+      batch.push6(header, b, u64Lo(effOffset), u64Hi(effOffset), u64Lo(s), u64Hi(s));
+    } else {
+      batch.push4(header, b, u64Lo(effOffset), u64Hi(effOffset));
+    }
     batch.hold(buffer);
     return undefined;
   }
@@ -267,8 +282,24 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     }
     if (b !== null) {
       batch.hold(buffer);
+      if (s !== undefined) {
+        batch.push7(
+          OP.setVertexBuffer | FLAG.hasBuffer | FLAG.hasSize,
+          sl,
+          b,
+          u64Lo(effOffset),
+          u64Hi(effOffset),
+          u64Lo(s),
+          u64Hi(s),
+        );
+      } else {
+        batch.push5(OP.setVertexBuffer | FLAG.hasBuffer, sl, b, u64Lo(effOffset), u64Hi(effOffset));
+      }
+    } else if (s !== undefined) {
+      batch.push6(OP.setVertexBuffer | FLAG.hasSize, sl, u64Lo(effOffset), u64Hi(effOffset), u64Lo(s), u64Hi(s));
+    } else {
+      batch.push4(OP.setVertexBuffer, sl, u64Lo(effOffset), u64Hi(effOffset));
     }
-    batch.push5(OP.setVertexBuffer, sl, opt(b), effOffset, opt(s));
     return undefined;
   }
 
@@ -310,7 +341,7 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     this.vpH = vh;
     this.vpMin = vMin;
     this.vpMax = vMax;
-    batch.push7(OP.setViewport, vx, vy, vw, vh, vMin, vMax);
+    batch.pushViewport(OP.setViewport, vx, vy, vw, vh, vMin, vMax);
     return undefined;
   }
 
@@ -405,7 +436,7 @@ export class GPURenderPassEncoder extends ObjectBase implements SpecGPURenderPas
     this.bcG = g;
     this.bcB = b;
     this.bcA = a;
-    batch.push5(OP.setBlendConstant, r, g, b, a);
+    batch.pushBlendConstant(OP.setBlendConstant, r, g, b, a);
     return undefined;
   }
 

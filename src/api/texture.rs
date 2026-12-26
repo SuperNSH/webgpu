@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
     api::device::{DeviceEntry, TrackedBytes, TrackedKind, estimate_texture_bytes},
-    convert::{Extent3d, parse},
+    convert::{Extent3d, de, parse},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -57,13 +57,14 @@ struct TextureDescriptor {
     mip_level_count: u32,
     #[serde(default = "one")]
     sample_count: u32,
-    #[serde(default = "d2")]
+    #[serde(default = "d2", deserialize_with = "de::value")]
     dimension: wgpu::TextureDimension,
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     usage: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::vec")]
     view_formats: Vec<wgpu::TextureFormat>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::opt")]
     #[allow(dead_code)]
     texture_binding_view_dimension: Option<wgpu::TextureViewDimension>,
 }

@@ -71,6 +71,7 @@ pub(crate) fn swap_red_blue(pixels: &mut [u8]) {
 }
 
 pub(crate) mod op {
+    pub(crate) const MASK: u32 = 0xff;
     pub(crate) const SET_PIPELINE: u32 = 0;
     pub(crate) const SET_BIND_GROUP: u32 = 1;
     pub(crate) const SET_VERTEX_BUFFER: u32 = 2;
@@ -91,15 +92,36 @@ pub(crate) mod op {
     pub(crate) const EXECUTE_BUNDLES: u32 = 17;
 }
 
+pub(crate) mod flag {
+    pub(crate) const HAS_GROUP: u32 = 1 << 8;
+    pub(crate) const HAS_BUFFER: u32 = 1 << 8;
+    pub(crate) const IS_UINT32: u32 = 1 << 8;
+    pub(crate) const HAS_SIZE: u32 = 1 << 9;
+    pub(crate) const HAS_INSTANCE_COUNT: u32 = 1 << 8;
+    pub(crate) const HAS_FIRST_VERTEX: u32 = 1 << 9;
+    pub(crate) const HAS_FIRST_INSTANCE: u32 = 1 << 10;
+    pub(crate) const HAS_FIRST_INDEX: u32 = 1 << 9;
+    pub(crate) const HAS_BASE_VERTEX: u32 = 1 << 10;
+    pub(crate) const HAS_INDEXED_FIRST_INSTANCE: u32 = 1 << 11;
+    pub(crate) const HAS_Y: u32 = 1 << 8;
+    pub(crate) const HAS_Z: u32 = 1 << 9;
+}
+
 pub(crate) struct Batch<'a> {
-    words: std::slice::Iter<'a, [u8; 8]>,
+    words: std::slice::Iter<'a, [u8; 4]>,
 }
 
 impl<'a> Batch<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self {
-            words: bytes.as_chunks::<8>().0.iter(),
+    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, NativeError> {
+        if !bytes.len().is_multiple_of(4) {
+            return Err(NativeError::type_error(format!(
+                "a pass command batch length ({}) is not a multiple of 4",
+                bytes.len()
+            )));
         }
+        Ok(Self {
+            words: bytes.as_chunks::<4>().0.iter(),
+        })
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -110,28 +132,38 @@ impl<'a> Batch<'a> {
         self.words.len()
     }
 
-    pub(crate) fn f64(&mut self) -> Result<f64, NativeError> {
-        let word = self
-            .words
+    fn word(&mut self) -> Result<[u8; 4], NativeError> {
+        self.words
             .next()
-            .ok_or_else(|| NativeError::type_error("a pass command batch ended early"))?;
-        Ok(f64::from_ne_bytes(*word))
-    }
-
-    pub(crate) fn opt_f64(&mut self) -> Result<Option<f64>, NativeError> {
-        self.f64().map(|w| Some(w).filter(|w| !w.is_nan()))
+            .copied()
+            .ok_or_else(|| NativeError::type_error("a pass command batch ended early"))
     }
 
     pub(crate) fn u32(&mut self) -> Result<u32, NativeError> {
-        self.f64().map(|w| w as u32)
+        self.word().map(u32::from_ne_bytes)
     }
 
-    pub(crate) fn opt_u32(&mut self) -> Result<Option<u32>, NativeError> {
-        self.opt_f64().map(|w| w.map(|w| w as u32))
+    pub(crate) fn i32(&mut self) -> Result<i32, NativeError> {
+        self.word().map(i32::from_ne_bytes)
     }
 
-    pub(crate) fn opt_i32(&mut self) -> Result<Option<i32>, NativeError> {
-        self.opt_f64().map(|w| w.map(|w| w as i32))
+    pub(crate) fn f32(&mut self) -> Result<f32, NativeError> {
+        self.word().map(f32::from_ne_bytes)
+    }
+
+    pub(crate) fn u64(&mut self) -> Result<u64, NativeError> {
+        let lo = u64::from(self.u32()?);
+        let hi = u64::from(self.u32()?);
+        Ok(lo | (hi << 32))
+    }
+
+    pub(crate) fn f64(&mut self) -> Result<f64, NativeError> {
+        let lo = self.word()?;
+        let hi = self.word()?;
+        let mut bytes = [0u8; 8];
+        bytes[..4].copy_from_slice(&lo);
+        bytes[4..].copy_from_slice(&hi);
+        Ok(f64::from_ne_bytes(bytes))
     }
 
     pub(crate) fn offsets(
@@ -139,7 +171,10 @@ impl<'a> Batch<'a> {
         into: &mut SmallVec<[u32; 32]>,
     ) -> Result<Range<usize>, NativeError> {
         let start = into.len();
-        let count = self.u32()?;
+        let count = self.u32()? as usize;
+        if count > self.remaining() {
+            return Err(NativeError::type_error("a pass command batch ended early"));
+        }
         for _ in 0..count {
             into.push(self.u32()?);
         }
@@ -153,7 +188,22 @@ pub(crate) fn unknown_op(op: u32) -> NativeError {
 
 #[cfg(test)]
 mod tests {
-    use super::swap_red_blue;
+    use smallvec::SmallVec;
+
+    use super::{Batch, swap_red_blue};
+    use crate::error::ErrorName;
+
+    fn words_bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_ne_bytes()).collect()
+    }
+
+    fn f64_words(value: f64) -> [u32; 2] {
+        let bytes = value.to_ne_bytes();
+        [
+            u32::from_ne_bytes(bytes[..4].try_into().unwrap()),
+            u32::from_ne_bytes(bytes[4..].try_into().unwrap()),
+        ]
+    }
 
     #[test]
     fn red_and_blue_swap_in_place_at_any_alignment() {
@@ -175,5 +225,62 @@ mod tests {
             }
             assert_eq!(unaligned, expected, "slice at {start}");
         }
+    }
+
+    #[test]
+    fn batch_rejects_trailing_bytes_not_multiple_of_four() {
+        for len in [1usize, 2, 3, 5, 7] {
+            let bytes = vec![0u8; len];
+            let err = Batch::new(&bytes).err().expect("expected error");
+            assert_eq!(err.name, ErrorName::TypeError, "len={len}");
+        }
+        assert!(Batch::new(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_reads_typed_boundaries_and_unaligned_f64() {
+        let big_u64 = (1u64 << 32) + 0x1234_5678;
+        let sample_f64_odd = -1234.5678_9012_345f64;
+        let sample_f64_even = 9876.5432_1098_765f64;
+        let sample_f32 = 3.25f32;
+        let odd_pair = f64_words(sample_f64_odd);
+        let even_pair = f64_words(sample_f64_even);
+        let words = [
+            u32::MAX,
+            odd_pair[0],
+            odd_pair[1],
+            i32::MIN as u32,
+            (-1i32) as u32,
+            sample_f32.to_bits(),
+            big_u64 as u32,
+            (big_u64 >> 32) as u32,
+            even_pair[0],
+            even_pair[1],
+            2,
+            10,
+            20,
+        ];
+        let bytes = words_bytes(&words);
+        let mut batch = Batch::new(&bytes).unwrap();
+        assert_eq!(batch.u32().unwrap(), u32::MAX);
+        assert_eq!(batch.f64().unwrap().to_bits(), sample_f64_odd.to_bits());
+        assert_eq!(batch.i32().unwrap(), i32::MIN);
+        assert_eq!(batch.i32().unwrap(), -1);
+        assert_eq!(batch.f32().unwrap().to_bits(), sample_f32.to_bits());
+        assert_eq!(batch.u64().unwrap(), big_u64);
+        assert_eq!(batch.f64().unwrap().to_bits(), sample_f64_even.to_bits());
+        let mut into = SmallVec::new();
+        assert_eq!(batch.offsets(&mut into).unwrap(), 0..2);
+        assert_eq!(into.as_slice(), &[10, 20]);
+        assert!(batch.is_empty());
+
+        let short = words_bytes(&[3, 1, 2]);
+        let mut short_batch = Batch::new(&short).unwrap();
+        let mut partial = SmallVec::new();
+        assert_eq!(
+            short_batch.offsets(&mut partial).unwrap_err().name,
+            ErrorName::TypeError
+        );
+        assert!(partial.is_empty());
     }
 }

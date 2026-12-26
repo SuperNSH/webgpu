@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
     api::{device::DeviceEntry, texture::spec_format},
-    convert::parse,
+    convert::{de, parse},
     error::{GpuErrorKind, guard},
     registry::{self, Id},
 };
@@ -46,7 +46,7 @@ struct BufferLayout {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct SamplerLayout {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de::opt")]
     ty: Option<wgpu::SamplerBindingType>,
 }
 
@@ -65,6 +65,7 @@ enum SampleType {
 #[serde(rename_all = "camelCase", default)]
 struct TextureLayout {
     sample_type: SampleType,
+    #[serde(deserialize_with = "de::opt")]
     view_dimension: Option<wgpu::TextureViewDimension>,
     multisampled: bool,
 }
@@ -83,7 +84,9 @@ enum StorageAccess {
 struct StorageTextureLayout {
     #[serde(default)]
     access: StorageAccess,
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
+    #[serde(default, deserialize_with = "de::opt")]
     view_dimension: Option<wgpu::TextureViewDimension>,
 }
 
