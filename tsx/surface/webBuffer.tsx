@@ -6,7 +6,7 @@ interface Context2D {
   globalCompositeOperation: string;
   drawImage(source: unknown, x: number, y: number, width: number, height: number): void;
 }
-interface BufferCanvas {
+export interface BufferCanvas {
   width: number;
   height: number;
   readonly style: DomStyle;
@@ -41,16 +41,34 @@ function sizeOfImageSource(source: SizedSource): { width: number; height: number
 
 const pixelRatio = (): number => page().devicePixelRatio || 1;
 
-function fit({ width, height, style }: BufferCanvas, mode: NativeBufferResizeMode): void {
+function fit({ width, height, style }: BufferCanvas, mode: NativeBufferResizeMode, dpr: number): void {
   if (mode === "topLeft") {
-    style.width = `${width / pixelRatio()}px`;
-    style.height = `${height / pixelRatio()}px`;
+    style.width = `${width / dpr}px`;
+    style.height = `${height / dpr}px`;
     style.objectFit = "fill";
     return;
   }
   style.width = "100%";
   style.height = "100%";
   style.objectFit = mode === "contain" || mode === "cover" ? mode : "fill";
+}
+
+export function createCanvasFitter(): (canvas: BufferCanvas, mode: NativeBufferResizeMode) => void {
+  let lastW = -1;
+  let lastH = -1;
+  let lastMode: NativeBufferResizeMode | undefined;
+  let lastDpr = -1;
+  return (canvas, mode) => {
+    const w = canvas.width;
+    const h = canvas.height;
+    const dpr = pixelRatio();
+    if (w === lastW && h === lastH && mode === lastMode && dpr === lastDpr) return;
+    lastW = w;
+    lastH = h;
+    lastMode = mode;
+    lastDpr = dpr;
+    fit(canvas, mode, dpr);
+  };
 }
 
 function draw(frame: unknown, canvas: BufferCanvas | null): void {
@@ -115,8 +133,9 @@ export function WebNativeBufferView(props: NativeBufferViewProps): JSX.Element {
   let observer: PixelSizeObserver | null = null;
   let gone = false;
   let mode: NativeBufferResizeMode = "stretch";
+  const fitCanvas = createCanvasFitter();
   const refit = () => {
-    if (canvas) fit(canvas, mode);
+    if (canvas) fitCanvas(canvas, mode);
   };
   effect(() => {
     mode = own.resizeMode ?? "stretch";

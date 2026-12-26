@@ -1,10 +1,11 @@
-import { call, WgpuCanvasContext } from "../internal/native";
+import { call, translate, WgpuCanvasContext } from "../internal/native";
 import { INTERNAL, handleOf, internal } from "../internal/object";
 import type { SpecGPUCanvasContext } from "../types/spec";
 import type { GPUDevice } from "./GPUDevice";
-import { type GPUTexture, wrapTexture } from "./GPUTexture";
+import { type GPUTexture, wrapCanvasTexture } from "./GPUTexture";
 
 const RENDER_ATTACHMENT = 0x10;
+const VERSION_CHANGED_BIT = 4_294_967_296;
 
 export interface MountedColorSpace {
   colorSpace: PredefinedColorSpace;
@@ -235,26 +236,40 @@ export class GPUCanvasContext implements SpecGPUCanvasContext {
   getCurrentTexture(): GPUTexture {
     const width = Math.max(1, Math.floor(this.#canvas.width));
     const height = Math.max(1, Math.floor(this.#canvas.height));
-    const id = call(() => WgpuCanvasContext.getCurrentTexture(this.#contextId, width, height));
     const state = this.#state;
+    let packed: number;
+    try {
+      packed = WgpuCanvasContext.getCurrentTextureWithVersion(this.#contextId, width, height, state.viewVersion);
+    } catch (error) {
+      throw translate(error);
+    }
+    const changed = packed >= VERSION_CHANGED_BIT;
+    const id = changed ? packed - VERSION_CHANGED_BIT : packed;
     if (state.current?.id === id) return state.current.texture;
     const configuration = state.configuration;
     const device = state.device;
     if (!configuration || !device) {
       throw new DOMException("getCurrentTexture() called on a canvas context that is not configured", "InvalidStateError");
     }
-    const texture = wrapTexture(device, id, {
-      size: [width, height, 1],
-      format: configuration.format,
-      usage: configuration.usage,
-      viewFormats: configuration.viewFormats,
-      dimension: "2d",
-      mipLevelCount: 1,
-      sampleCount: 1,
-    });
+    const texture = wrapCanvasTexture(
+      device,
+      id,
+      width,
+      height,
+      configuration.format,
+      configuration.usage,
+      configuration.viewFormats,
+    );
     state.current = { id, texture };
-    const view = call(() => WgpuCanvasContext.nativeSize(this.#contextId, state.viewVersion));
-    if (view) [state.viewVersion, state.viewWidth, state.viewHeight] = view;
+    if (changed) {
+      let view: number[] | null;
+      try {
+        view = WgpuCanvasContext.nativeSize(this.#contextId, state.viewVersion);
+      } catch (error) {
+        throw translate(error);
+      }
+      if (view) [state.viewVersion, state.viewWidth, state.viewHeight] = view;
+    }
     if (state.viewWidth > 0 && state.viewHeight > 0) {
       this.#canvas.clientWidth = state.viewWidth;
       this.#canvas.clientHeight = state.viewHeight;
@@ -263,7 +278,12 @@ export class GPUCanvasContext implements SpecGPUCanvasContext {
   }
 
   present(): void {
-    const waiting = call(() => WgpuCanvasContext.present(this.#contextId));
+    let waiting: boolean;
+    try {
+      waiting = WgpuCanvasContext.present(this.#contextId);
+    } catch (error) {
+      throw translate(error);
+    }
     this.#state.current = null;
     showWaiting(this.#contextId, waiting);
   }

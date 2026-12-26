@@ -1,10 +1,10 @@
-import { call, WgpuRenderBundleEncoder } from "../internal/native";
+import { call, translate, WgpuRenderBundleEncoder } from "../internal/native";
 import { HANDLE, handleOf, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
 import type { SpecGPURenderBundleEncoder } from "../types/spec";
 import type { GPUBindGroup } from "./GPUBindGroup";
 import type { GPUBuffer } from "./GPUBuffer";
-import { dynamicOffsets, groupOf, i32, optU32, optU64, u32, u64 } from "./GPUCommandEncoder";
+import { dynamicOffsets, groupOf, i32, optU32, optU64, plainLabel, u32, u64 } from "./GPUCommandEncoder";
 import type { GPUDevice } from "./GPUDevice";
 import { bytesOf } from "./GPUQueue";
 import { GPURenderBundle } from "./GPURenderBundle";
@@ -14,13 +14,27 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
   declare readonly __brand: "GPURenderBundleEncoder";
 
   finish(descriptor?: GPURenderBundleDescriptor): GPURenderBundle {
-    const id = call(() => WgpuRenderBundleEncoder.finish(this[HANDLE], wire(descriptor ?? {})));
-    return new GPURenderBundle(INTERNAL, id, descriptor?.label);
+    const plain = plainLabel(descriptor);
+    const label = descriptor?.label;
+    let id: number;
+    try {
+      id =
+        plain && !label
+          ? WgpuRenderBundleEncoder.finishPlain(this[HANDLE])
+          : WgpuRenderBundleEncoder.finish(this[HANDLE], wire(descriptor ?? {}));
+    } catch (error) {
+      throw translate(error);
+    }
+    return new GPURenderBundle(INTERNAL, id, label);
   }
 
   setPipeline(pipeline: GPURenderPipeline): undefined {
     const p = handleOf(pipeline, "GPURenderPipeline");
-    call(() => WgpuRenderBundleEncoder.setPipeline(this[HANDLE], p));
+    try {
+      WgpuRenderBundleEncoder.setPipeline(this[HANDLE], p);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
@@ -28,7 +42,11 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     const b = handleOf(buffer, "GPUBuffer");
     const o = optU64(offset, "offset");
     const s = optU64(size, "size");
-    call(() => WgpuRenderBundleEncoder.setIndexBuffer(this[HANDLE], b, String(indexFormat), o, s));
+    try {
+      WgpuRenderBundleEncoder.setIndexBuffer(this[HANDLE], b, String(indexFormat), o, s);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
@@ -37,18 +55,24 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     const b = buffer === null || buffer === undefined ? null : handleOf(buffer, "GPUBuffer");
     const o = optU64(offset, "offset");
     const s = optU64(size, "size");
-    call(() => WgpuRenderBundleEncoder.setVertexBuffer(this[HANDLE], sl, b, o, s));
+    try {
+      WgpuRenderBundleEncoder.setVertexBuffer(this[HANDLE], sl, b, o, s);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
   draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): undefined {
-    const args = [
-      u32(vertexCount, "vertexCount"),
-      optU32(instanceCount, "instanceCount"),
-      optU32(firstVertex, "firstVertex"),
-      optU32(firstInstance, "firstInstance"),
-    ] as const;
-    call(() => WgpuRenderBundleEncoder.draw(this[HANDLE], ...args));
+    const vc = u32(vertexCount, "vertexCount");
+    const ic = optU32(instanceCount, "instanceCount");
+    const fv = optU32(firstVertex, "firstVertex");
+    const fi = optU32(firstInstance, "firstInstance");
+    try {
+      WgpuRenderBundleEncoder.draw(this[HANDLE], vc, ic, fv, fi);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
@@ -59,28 +83,38 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     baseVertex?: number,
     firstInstance?: number,
   ): undefined {
-    const args = [
-      u32(indexCount, "indexCount"),
-      optU32(instanceCount, "instanceCount"),
-      optU32(firstIndex, "firstIndex"),
-      baseVertex === undefined ? undefined : i32(baseVertex, "baseVertex"),
-      optU32(firstInstance, "firstInstance"),
-    ] as const;
-    call(() => WgpuRenderBundleEncoder.drawIndexed(this[HANDLE], ...args));
+    const ic = u32(indexCount, "indexCount");
+    const inst = optU32(instanceCount, "instanceCount");
+    const fi = optU32(firstIndex, "firstIndex");
+    const bv = baseVertex === undefined ? undefined : i32(baseVertex, "baseVertex");
+    const firstInst = optU32(firstInstance, "firstInstance");
+    try {
+      WgpuRenderBundleEncoder.drawIndexed(this[HANDLE], ic, inst, fi, bv, firstInst);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
   drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
     const b = handleOf(indirectBuffer, "GPUBuffer");
     const o = u64(indirectOffset, "indirectOffset");
-    call(() => WgpuRenderBundleEncoder.drawIndirect(this[HANDLE], b, o));
+    try {
+      WgpuRenderBundleEncoder.drawIndirect(this[HANDLE], b, o);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
   drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): undefined {
     const b = handleOf(indirectBuffer, "GPUBuffer");
     const o = u64(indirectOffset, "indirectOffset");
-    call(() => WgpuRenderBundleEncoder.drawIndexedIndirect(this[HANDLE], b, o));
+    try {
+      WgpuRenderBundleEncoder.drawIndexedIndirect(this[HANDLE], b, o);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
@@ -94,14 +128,22 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
     const i = u32(index, "index");
     const group = groupOf(bindGroup);
     const offsets = dynamicOffsets(dynamicOffsetsData, dynamicOffsetsDataStart, dynamicOffsetsDataLength, arguments.length);
-    call(() => WgpuRenderBundleEncoder.setBindGroup(this[HANDLE], i, group, offsets));
+    try {
+      WgpuRenderBundleEncoder.setBindGroup(this[HANDLE], i, group, offsets);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
   setImmediates(rangeOffset: number, data: GPUAllowSharedBufferSource, dataOffset?: number, dataSize?: number): undefined {
     const o = u32(rangeOffset, "rangeOffset");
     const bytes = bytesOf(data, optU64(dataOffset, "dataOffset"), optU64(dataSize, "size"), "setImmediates");
-    call(() => WgpuRenderBundleEncoder.setImmediates(this[HANDLE], o, bytes));
+    try {
+      WgpuRenderBundleEncoder.setImmediates(this[HANDLE], o, bytes);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 

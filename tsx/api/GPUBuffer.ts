@@ -1,4 +1,4 @@
-import { call, callAsync, Wgpu, WgpuBuffer } from "../internal/native";
+import { call, callAsync, translate, Wgpu, WgpuBuffer } from "../internal/native";
 import { HANDLE, INTERNAL, ObjectBase } from "../internal/object";
 import { wire } from "../internal/wire";
 import type { SpecGPUBuffer } from "../types/spec";
@@ -14,10 +14,10 @@ interface MappedRange {
 }
 
 function detach(buffer: ArrayBuffer): void {
-  const transfer = (buffer as ArrayBuffer & { transfer?: () => ArrayBuffer }).transfer;
+  const transfer = (buffer as ArrayBuffer & { transfer?: (newByteLength?: number) => ArrayBuffer }).transfer;
   if (typeof transfer === "function") {
     try {
-      transfer.call(buffer);
+      transfer.call(buffer, 0);
     } catch {
     }
   }
@@ -32,7 +32,7 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
   readonly #usage: number;
   #state: GPUBufferMapState;
   #writable: boolean;
-  #ranges: MappedRange[] = [];
+  #ranges: MappedRange[] | undefined;
 
   constructor(token: unknown, id: number, device: GPUDevice, descriptor: GPUBufferDescriptor) {
     super(token, id, descriptor?.label);
@@ -86,31 +86,56 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
     }
     const start = optionalRange(offset, "getMappedRange offset") ?? 0;
     size = optionalRange(size, "getMappedRange size");
-    const bytes = call(() => WgpuBuffer.getMappedRange(this[HANDLE], start, size));
+    let bytes: Uint8Array;
+    try {
+      bytes = WgpuBuffer.getMappedRange(this[HANDLE], start, size);
+    } catch (error) {
+      throw translate(error);
+    }
     const end = start + bytes.byteLength;
-    if (this.#ranges.some((r) => start < r.offset + r.size && r.offset < end)) {
-      throw new DOMException("getMappedRange: the range overlaps one already given out", "OperationError");
+    const ranges = this.#ranges;
+    if (ranges !== undefined) {
+      for (let i = 0; i < ranges.length; i++) {
+        const r = ranges[i];
+        if (start < r.offset + r.size && r.offset < end) {
+          throw new DOMException("getMappedRange: the range overlaps one already given out", "OperationError");
+        }
+      }
     }
     const buffer =
       bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? (bytes.buffer as ArrayBuffer)
         : (bytes.slice().buffer as ArrayBuffer);
-    this.#ranges.push({ offset: start, size: bytes.byteLength, buffer });
+    const entry = { offset: start, size: bytes.byteLength, buffer };
+    if (ranges === undefined) this.#ranges = [entry];
+    else ranges.push(entry);
     return buffer;
   }
 
   unmap(): undefined {
     const ranges = this.#ranges;
-    this.#ranges = [];
-    if (this.#state === "mapped" && this.#writable) {
-      for (const range of ranges) {
-        if (range.buffer.byteLength === range.size && range.size > 0) {
-          call(() => WgpuBuffer.writeMapped(this[HANDLE], range.offset, new Uint8Array(range.buffer)));
+    if (ranges !== undefined && ranges.length > 0) {
+      if (this.#state === "mapped" && this.#writable) {
+        for (let i = 0; i < ranges.length; i++) {
+          const range = ranges[i];
+          if (range.buffer.byteLength === range.size && range.size > 0) {
+            try {
+              WgpuBuffer.writeMapped(this[HANDLE], range.offset, range.buffer);
+            } catch (error) {
+              ranges.length = 0;
+              throw translate(error);
+            }
+          }
         }
       }
+      for (let i = 0; i < ranges.length; i++) detach(ranges[i].buffer);
+      ranges.length = 0;
     }
-    for (const range of ranges) detach(range.buffer);
-    call(() => WgpuBuffer.unmap(this[HANDLE]));
+    try {
+      WgpuBuffer.unmap(this[HANDLE]);
+    } catch (error) {
+      throw translate(error);
+    }
     this.#state = "unmapped";
     this.#writable = false;
     return undefined;
@@ -118,7 +143,11 @@ export class GPUBuffer extends ObjectBase implements SpecGPUBuffer {
 
   destroy(): undefined {
     if (this.#state !== "unmapped") this.unmap();
-    call(() => WgpuBuffer.destroy(this[HANDLE]));
+    try {
+      WgpuBuffer.destroy(this[HANDLE]);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 

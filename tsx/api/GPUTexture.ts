@@ -35,14 +35,50 @@ export class GPUTexture extends ObjectBase implements SpecGPUTexture {
     return "GPUTexture";
   }
   readonly #device: GPUDevice;
-  readonly #size: [number, number, number];
-  readonly #descriptor: GPUTextureDescriptor;
+  readonly #width: number;
+  readonly #height: number;
+  readonly #depthOrArrayLayers: number;
+  readonly #mipLevelCount: number;
+  readonly #sampleCount: number;
+  readonly #dimension: GPUTextureDimension;
+  readonly #format: GPUTextureFormat;
+  readonly #usage: number;
+  readonly #textureBindingViewDimension: GPUTextureViewDimension | undefined;
 
-  constructor(token: unknown, id: number, device: GPUDevice, descriptor: GPUTextureDescriptor) {
+  constructor(
+    token: unknown,
+    id: number,
+    device: GPUDevice,
+    descriptor: GPUTextureDescriptor | undefined,
+    width?: number,
+    height?: number,
+    format?: GPUTextureFormat,
+    usage?: number,
+  ) {
     super(token, id, descriptor?.label);
     this.#device = device;
-    this.#size = extent(descriptor.size);
-    this.#descriptor = descriptor;
+    if (descriptor !== undefined) {
+      const [w, h, d] = extent(descriptor.size);
+      this.#width = w;
+      this.#height = h;
+      this.#depthOrArrayLayers = d;
+      this.#mipLevelCount = descriptor.mipLevelCount ?? 1;
+      this.#sampleCount = descriptor.sampleCount ?? 1;
+      this.#dimension = descriptor.dimension ?? "2d";
+      this.#format = descriptor.format;
+      this.#usage = descriptor.usage;
+      this.#textureBindingViewDimension = descriptor.textureBindingViewDimension;
+    } else {
+      this.#width = width!;
+      this.#height = height!;
+      this.#depthOrArrayLayers = 1;
+      this.#mipLevelCount = 1;
+      this.#sampleCount = 1;
+      this.#dimension = "2d";
+      this.#format = format!;
+      this.#usage = usage!;
+      this.#textureBindingViewDimension = undefined;
+    }
   }
 
   get device(): GPUDevice {
@@ -59,39 +95,39 @@ export class GPUTexture extends ObjectBase implements SpecGPUTexture {
   }
 
   get width(): number {
-    return this.#size[0];
+    return this.#width;
   }
 
   get height(): number {
-    return this.#size[1];
+    return this.#height;
   }
 
   get depthOrArrayLayers(): number {
-    return this.#size[2];
+    return this.#depthOrArrayLayers;
   }
 
   get mipLevelCount(): number {
-    return this.#descriptor.mipLevelCount ?? 1;
+    return this.#mipLevelCount;
   }
 
   get sampleCount(): number {
-    return this.#descriptor.sampleCount ?? 1;
+    return this.#sampleCount;
   }
 
   get dimension(): GPUTextureDimension {
-    return this.#descriptor.dimension ?? "2d";
+    return this.#dimension;
   }
 
   get format(): GPUTextureFormat {
-    return this.#descriptor.format;
+    return this.#format;
   }
 
   get usage(): number {
-    return this.#descriptor.usage;
+    return this.#usage;
   }
 
   get textureBindingViewDimension(): GPUTextureViewDimension | undefined {
-    return this.#descriptor.textureBindingViewDimension;
+    return this.#textureBindingViewDimension;
   }
 
   get nativePointer(): bigint {
@@ -119,4 +155,16 @@ export function createTexture(device: GPUDevice, descriptor: GPUTextureDescripto
 
 export function wrapTexture(device: GPUDevice, id: number, descriptor: GPUTextureDescriptor): GPUTexture {
   return new GPUTexture(INTERNAL, id, device, descriptor);
+}
+
+export function wrapCanvasTexture(
+  device: GPUDevice,
+  id: number,
+  width: number,
+  height: number,
+  format: GPUTextureFormat,
+  usage: number,
+  _viewFormats: readonly GPUTextureFormat[],
+): GPUTexture {
+  return new GPUTexture(INTERNAL, id, device, undefined, width, height, format, usage);
 }

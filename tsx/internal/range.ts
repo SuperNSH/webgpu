@@ -2,6 +2,9 @@ export const U32_MAX = 0xffffffff;
 export const U64_MAX = Number.MAX_SAFE_INTEGER;
 
 export function enforceRange(value: unknown, what: string, max: number = U64_MAX): number {
+  if (typeof value === "number" && (value >>> 0) === value && value <= max) {
+    return value === 0 ? 0 : value;
+  }
   const n = Number(value);
   if (!Number.isFinite(n)) throw new TypeError(`${what}: ${String(value)} is not a finite integer`);
   const t = Math.trunc(n);

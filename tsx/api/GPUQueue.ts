@@ -1,5 +1,14 @@
 import { ImageBitmap } from "../imageBitmap";
-import { call, callAsync, unsupported, unsupportedError, Wgpu, WgpuImageBitmap, WgpuQueue } from "../internal/native";
+import {
+  call,
+  callAsync,
+  translate,
+  unsupported,
+  unsupportedError,
+  Wgpu,
+  WgpuImageBitmap,
+  WgpuQueue,
+} from "../internal/native";
 import { HANDLE, handleOf, internal } from "../internal/object";
 import { enforceRange, U64_MAX } from "../internal/range";
 import { wire } from "../internal/wire";
@@ -13,6 +22,8 @@ import type { GPUBuffer } from "./GPUBuffer";
 import type { GPUCommandBuffer } from "./GPUCommandBuffer";
 import type { GPUDevice } from "./GPUDevice";
 
+const HAS_SAB = typeof SharedArrayBuffer === "function";
+
 function u64(value: unknown, name: string): number {
   return enforceRange(value, name, U64_MAX);
 }
@@ -22,16 +33,20 @@ export function bytesOf(
   dataOffset: number | undefined,
   size: number | undefined,
   what = "writeBuffer",
-): Uint8Array {
+): ArrayBuffer | ArrayBufferView {
   const view = ArrayBuffer.isView(data);
-  if (!view && !(data instanceof ArrayBuffer) && !(typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) {
+  if (dataOffset === undefined && size === undefined) {
+    if (view || data instanceof ArrayBuffer) return data;
+    if (HAS_SAB && data instanceof SharedArrayBuffer) return new Uint8Array(data);
+    throw new TypeError(`${what}: data must be an ArrayBuffer or an ArrayBufferView`);
+  }
+  if (!view && !(data instanceof ArrayBuffer) && !(HAS_SAB && data instanceof SharedArrayBuffer)) {
     throw new TypeError(`${what}: data must be an ArrayBuffer or an ArrayBufferView`);
   }
   const buffer = view ? data.buffer : (data as ArrayBuffer);
   const base = view ? data.byteOffset : 0;
   const byteLength = view ? data.byteLength : (data as ArrayBuffer).byteLength;
-  const elementSize =
-    view && "BYTES_PER_ELEMENT" in data ? (data as unknown as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT : 1;
+  const elementSize = view ? ((data as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1) : 1;
   const elements = byteLength / elementSize;
   const offset = dataOffset === undefined ? 0 : u64(dataOffset, "dataOffset");
   if (offset > elements) {
@@ -68,7 +83,11 @@ export class GPUQueue implements SpecGPUQueue {
     } else {
       ids = Array.from(commandBuffers, (cb) => handleOf(cb, "GPUCommandBuffer"));
     }
-    call(() => WgpuQueue.submit(this.#device[HANDLE], ids));
+    try {
+      WgpuQueue.submit(this.#device[HANDLE], ids);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 
@@ -92,7 +111,11 @@ export class GPUQueue implements SpecGPUQueue {
     if (bytes.byteLength % 4 !== 0) {
       throw new DOMException(`writeBuffer: ${bytes.byteLength} bytes is not a multiple of 4`, "OperationError");
     }
-    call(() => WgpuQueue.writeBuffer(this.#device[HANDLE], target, offset, bytes));
+    try {
+      WgpuQueue.writeBuffer(this.#device[HANDLE], target, offset, bytes);
+    } catch (error) {
+      throw translate(error);
+    }
     return undefined;
   }
 

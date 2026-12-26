@@ -84,6 +84,8 @@ type AndroidOptions = Partial<{
   zOrderMediaOverlay: boolean;
 }>;
 
+const NOOP = () => {};
+
 const options = (android?: AndroidCanvasProps): AndroidOptions => (android ?? {}) as AndroidOptions;
 
 const resolveBackingView = (android?: AndroidCanvasProps): AndroidBackingView => {
@@ -191,12 +193,16 @@ export function Canvas(props: CanvasProps): JSX.Element {
   });
   useWarnings(own, contextId, mount, mountAndroid);
 
-  let layout = { width: 0, height: 0 };
+  let layoutWidth = 0;
+  let layoutHeight = 0;
+  let lastSurface = "0";
+  let lastSurfaceId = 0n;
   let mounted = false;
   let gone = false;
+  let v = 0;
   const version = signal(0);
   const size = () => {
-    if (layout.width > 0 || layout.height > 0) return layout;
+    if (layoutWidth > 0 || layoutHeight > 0) return { width: layoutWidth, height: layoutHeight };
     const view = nativeSurface(contextId);
     return { width: view.width, height: view.height };
   };
@@ -206,18 +212,24 @@ export function Canvas(props: CanvasProps): JSX.Element {
     getStats: (): CanvasStats => call(() => WgpuCanvasContext.getCanvasStats(contextId)) as CanvasStats,
     getNativeSurface: (): NativeCanvas => {
       const view = nativeSurface(contextId);
-      const { width, height } = view.width > 0 || view.height > 0 ? view : layout;
+      if (view.surface !== lastSurface) {
+        lastSurface = view.surface;
+        lastSurfaceId = BigInt(view.surface);
+      }
+      const hasViewSize = view.width > 0 || view.height > 0;
+      const width = hasViewSize ? view.width : layoutWidth;
+      const height = hasViewSize ? view.height : layoutHeight;
       return {
-        surface: BigInt(view.surface),
+        surface: lastSurfaceId,
         width,
         height,
         clientWidth: width,
         clientHeight: height,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => {},
-        setPointerCapture: () => {},
-        releasePointerCapture: () => {},
+        addEventListener: NOOP,
+        removeEventListener: NOOP,
+        dispatchEvent: NOOP,
+        setPointerCapture: NOOP,
+        releasePointerCapture: NOOP,
       } as NativeCanvas;
     },
     getContext(contextName: "webgpu"): RNCanvasContext | null {
@@ -239,9 +251,9 @@ export function Canvas(props: CanvasProps): JSX.Element {
     watch = globalThis.requestAnimationFrame(() => {
       watch = null;
       if (gone) return;
-      if (nativeSurface(contextId).surface !== "0") {
+      if (WgpuCanvasContext.hasSurface(contextId)) {
         showWaiting(contextId);
-        version.update((v) => v + 1);
+        version.set(++v);
       } else watchAttach(frames - 1);
     });
   };
@@ -260,14 +272,20 @@ export function Canvas(props: CanvasProps): JSX.Element {
       <WebGPUView
         style={{ flex: 1 }}
         onLayout={(e) => {
-          layout = { width: e.bounds.size.width, height: e.bounds.size.height };
+          const w = e.bounds.size.width;
+          const h = e.bounds.size.height;
+          const resized = w !== layoutWidth || h !== layoutHeight;
+          layoutWidth = w;
+          layoutHeight = h;
           if (gone) return;
+          let attached = false;
           if (!mounted) {
             mounted = true;
+            attached = true;
             setRef(untracked(() => own.ref), canvasRef, canvasRef);
-            if (nativeSurface(contextId).surface === "0") watchAttach(120);
+            if (!WgpuCanvasContext.hasSurface(contextId)) watchAttach(120);
           }
-          version.update((v) => v + 1);
+          if (attached || resized) version.set(++v);
         }}
         {...mount}
       />
@@ -280,6 +298,7 @@ function WebCanvas(props: CanvasProps): JSX.Element {
   const [own, rest] = split(props, ["ref", "android", "colorSpace", "toneMapping", "transparent", "children"]);
   let mounted = false;
   let gone = false;
+  let v = 0;
   const version = signal(0);
   const canvasRef: CanvasRef = {
     getContextId: () => contextId,
@@ -314,7 +333,7 @@ function WebCanvas(props: CanvasProps): JSX.Element {
         onLayout={() => {
           if (gone) return;
           if (!hasPage()) mount();
-          version.update((v) => v + 1);
+          version.set(++v);
         }}
       >
         <WebCanvasView
@@ -322,7 +341,7 @@ function WebCanvas(props: CanvasProps): JSX.Element {
           onCanvas={() => {
             if (gone) return;
             mount();
-            version.update((v) => v + 1);
+            version.set(++v);
           }}
         />
       </View>

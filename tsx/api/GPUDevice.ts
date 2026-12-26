@@ -1,4 +1,4 @@
-import { call, unsupported, WgpuDevice } from "../internal/native";
+import { call, translate, unsupported, WgpuDevice } from "../internal/native";
 import { HANDLE, INTERNAL, internal } from "../internal/object";
 import type { SpecGPUDevice } from "../types/spec";
 import type {
@@ -252,14 +252,24 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   }
 
   drainErrors(): void {
-    for (const error of call(() => WgpuDevice.takeUncapturedErrors(this[HANDLE])) as {
-      kind: string;
-      message: string;
-    }[]) {
-      this.#uncaptured(error.kind, error.message);
+    let drained: {
+      errors: { kind: string; message: string }[];
+      lost: { reason: string; message: string } | null;
+    } | null;
+    try {
+      drained = WgpuDevice.drain(this[HANDLE]) as {
+        errors: { kind: string; message: string }[];
+        lost: { reason: string; message: string } | null;
+      } | null;
+    } catch (error) {
+      throw translate(error);
     }
-    const lost = call(() => WgpuDevice.lostInfo(this[HANDLE])) as { reason: string; message: string } | null;
-    if (lost) this.#lose(lost.reason, lost.message);
+    if (!drained) return;
+    const { errors, lost } = drained;
+    for (let i = 0; i < errors.length; i++) {
+      this.#uncaptured(errors[i].kind, errors[i].message);
+    }
+    if (lost && this.#resolveLost !== undefined) this.#lose(lost.reason, lost.message);
   }
 
   #uncaptured(kind: string, message: string): void {

@@ -12,14 +12,31 @@ export function internal(token: unknown): void {
   if (token !== INTERNAL) throw new TypeError("Illegal constructor");
 }
 
+let deadIds: number[] = [];
+let flushScheduled = false;
+
+function flushDead(): void {
+  flushScheduled = false;
+  if (deadIds.length === 0) return;
+  const batch = deadIds;
+  deadIds = [];
+  try {
+    Wgpu.releaseMany(batch);
+  } catch {
+  }
+}
+
+export function enqueueRelease(id: number): void {
+  deadIds.push(id);
+  if (!flushScheduled) {
+    flushScheduled = true;
+    queueMicrotask(flushDead);
+  }
+}
+
 const finalizer =
   typeof FinalizationRegistry === "function"
-    ? new FinalizationRegistry<number>((id) => {
-        try {
-          Wgpu.release(id);
-        } catch {
-        }
-      })
+    ? new FinalizationRegistry<number>(enqueueRelease)
     : undefined;
 
 export function track(object: object, id: number): void {
