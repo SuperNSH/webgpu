@@ -19,6 +19,7 @@ const OP_SET_PIPELINE: u32 = 0;
 const OP_SET_BIND_GROUP: u32 = 1;
 const OP_DRAW: u32 = 4;
 const OP_SET_SCISSOR_RECT: u32 = 9;
+const FLAG_HAS_GROUP: u32 = 1 << 8;
 
 const TEXTURE_USAGE_RENDER_ATTACHMENT: u32 = 0x10;
 const TARGET_SIZE: u32 = 64;
@@ -69,29 +70,26 @@ fn report(name: &str, samples: &mut [Duration]) {
     println!("{name}: samples={count} median={median:.3}us p95={p95:.3}us");
 }
 
-fn push_word(bytes: &mut Vec<u8>, value: f64) {
+fn push_word(bytes: &mut Vec<u8>, value: u32) {
     bytes.extend_from_slice(&value.to_ne_bytes());
 }
 
 fn build_render_pass_batch(pipeline: u32, bind_group: u32, groups: usize) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(groups * 16 * size_of::<f64>());
+    let mut bytes = Vec::with_capacity(groups * 13 * size_of::<u32>());
     for _ in 0..groups {
-        push_word(&mut bytes, f64::from(OP_SET_PIPELINE));
-        push_word(&mut bytes, f64::from(pipeline));
-        push_word(&mut bytes, f64::from(OP_SET_BIND_GROUP));
-        push_word(&mut bytes, 0.0);
-        push_word(&mut bytes, f64::from(bind_group));
-        push_word(&mut bytes, 0.0);
-        push_word(&mut bytes, f64::from(OP_SET_SCISSOR_RECT));
-        push_word(&mut bytes, 0.0);
-        push_word(&mut bytes, 0.0);
-        push_word(&mut bytes, 4.0);
-        push_word(&mut bytes, 4.0);
-        push_word(&mut bytes, f64::from(OP_DRAW));
-        push_word(&mut bytes, 3.0);
-        push_word(&mut bytes, f64::NAN);
-        push_word(&mut bytes, f64::NAN);
-        push_word(&mut bytes, f64::NAN);
+        push_word(&mut bytes, OP_SET_PIPELINE);
+        push_word(&mut bytes, pipeline);
+        push_word(&mut bytes, OP_SET_BIND_GROUP | FLAG_HAS_GROUP);
+        push_word(&mut bytes, 0);
+        push_word(&mut bytes, bind_group);
+        push_word(&mut bytes, 0);
+        push_word(&mut bytes, OP_SET_SCISSOR_RECT);
+        push_word(&mut bytes, 0);
+        push_word(&mut bytes, 0);
+        push_word(&mut bytes, 4);
+        push_word(&mut bytes, 4);
+        push_word(&mut bytes, OP_DRAW);
+        push_word(&mut bytes, 3);
     }
     bytes
 }
