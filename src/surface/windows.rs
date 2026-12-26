@@ -223,6 +223,7 @@ struct Canvas {
     visuals: Option<Visuals>,
     placed: Option<(u32, u32)>,
     last_placed: Option<PlacedKey>,
+    scale_prop: Option<f64>,
     surface: Weak<wgpu::Surface<'static>>,
     context_id: Cell<u32>,
     _context: ComponentContext,
@@ -241,6 +242,7 @@ impl Canvas {
             visuals: None,
             placed: None,
             last_placed: None,
+            scale_prop: None,
             surface: Weak::new(),
             context_id: Cell::new(NO_CONTEXT),
             _context: context,
@@ -274,7 +276,7 @@ impl Canvas {
                 if let Some(surface) = views::weak_surface(context_id) {
                     self.surface = surface;
                 }
-                report_visual(visuals, context_id, size);
+                report_visual(visuals, context_id, size, self.scale_prop);
                 canvas_context::surface_attached(context_id);
             }
             Err(err) => log::error!("webgpu.canvas: cannot make a surface: {err}"),
@@ -336,26 +338,43 @@ impl NativeComponent for Canvas {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
-        if name != "contextId" {
-            return;
-        }
-        let id = value
-            .and_then(JsonValue::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(NO_CONTEXT);
-        let old = self.context_id.replace(id);
-        if old == id {
-            return;
-        }
-        if old != NO_CONTEXT {
-            self.detach(old);
-        }
-        if id != NO_CONTEXT {
-            if self.composed {
-                self.attach_visual();
-            } else {
-                self.attach(id);
+        match name {
+            "contextId" => {
+                let id = value
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(NO_CONTEXT);
+                let old = self.context_id.replace(id);
+                if old == id {
+                    return;
+                }
+                if old != NO_CONTEXT {
+                    self.detach(old);
+                }
+                if id != NO_CONTEXT {
+                    if self.composed {
+                        self.attach_visual();
+                    } else {
+                        self.attach(id);
+                    }
+                }
             }
+            "scale" => {
+                let next = parse_scale(value);
+                let prev = std::mem::replace(&mut self.scale_prop, next);
+                let has_surface = self.surface.strong_count() > 0;
+                // why: Placement::size is physical pixels, so a scale-only update skips resize.
+                if let (Some(size), Some(visuals)) = (
+                    should_rereport_scale(prev, next, has_surface, self.placed),
+                    &self.visuals,
+                ) {
+                    let context_id = self.context_id.get();
+                    if context_id != NO_CONTEXT {
+                        report_visual(visuals, context_id, size, next);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -400,7 +419,7 @@ impl NativeComponent for Canvas {
             return;
         }
         views::resize(context_id, size.0, size.1);
-        report_visual(visuals, context_id, size);
+        report_visual(visuals, context_id, size, self.scale_prop);
         if let Some(canvas) = composed().get_mut(&context_id) {
             canvas.view = size;
             canvas.visuals.scale(size, canvas.buffer);
@@ -428,21 +447,57 @@ impl Drop for Canvas {
     }
 }
 
-fn report_visual(visuals: &Visuals, context_id: u32, size: (u32, u32)) {
-    let dpi = nsh_platform_windows::presenting_window()
+fn parse_scale(value: Option<&JsonValue>) -> Option<f64> {
+    value
+        .and_then(JsonValue::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
+}
+
+fn resolve_scale(scale_override: Option<f64>, fallback_dpi: impl FnOnce() -> u32) -> f64 {
+    if let Some(scale) = scale_override.filter(|s| s.is_finite() && *s > 0.0) {
+        return scale;
+    }
+    f64::from(fallback_dpi().max(96)) / 96.0
+}
+
+fn visual_metrics(size: (u32, u32), scale: f64) -> (f64, f64, f64) {
+    (f64::from(size.0) / scale, f64::from(size.1) / scale, scale)
+}
+
+fn scale_prop_changed(prev: Option<f64>, next: Option<f64>) -> bool {
+    prev.map(f64::to_bits) != next.map(f64::to_bits)
+}
+
+fn should_rereport_scale(
+    prev: Option<f64>,
+    next: Option<f64>,
+    has_surface: bool,
+    placed: Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    if !scale_prop_changed(prev, next) || !has_surface {
+        return None;
+    }
+    placed
+}
+
+fn fallback_dpi() -> u32 {
+    nsh_platform_windows::presenting_window()
         // SAFETY: a plain call on the presenting window.
         .map(|hwnd| unsafe { GetDpiForWindow(hwnd) })
         .filter(|&dpi| dpi != 0)
         // SAFETY: a plain call.
-        .unwrap_or_else(|| unsafe { GetDpiForSystem() });
-    let scale = f64::from(dpi.max(96)) / 96.0;
-    canvas_context::set_native(
-        context_id,
-        visuals.outer.as_raw() as usize,
-        f64::from(size.0) / scale,
-        f64::from(size.1) / scale,
-        scale,
-    );
+        .unwrap_or_else(|| unsafe { GetDpiForSystem() })
+}
+
+fn report_visual(
+    visuals: &Visuals,
+    context_id: u32,
+    size: (u32, u32),
+    scale_override: Option<f64>,
+) {
+    let scale = resolve_scale(scale_override, fallback_dpi);
+    let (width, height, scale) = visual_metrics(size, scale);
+    canvas_context::set_native(context_id, visuals.outer.as_raw() as usize, width, height, scale);
 }
 
 fn client_size(hwnd: HWND) -> (u32, u32) {
@@ -649,5 +704,84 @@ mod tests {
         let mut next = base;
         next.alpha = 0.5;
         assert!(placement_changed(Some(base), next));
+    }
+
+    #[test]
+    fn parse_scale_accepts_positive_finite_numbers_only() {
+        use serde_json::json;
+
+        for (raw, expected) in [
+            (json!(1), Some(1.0)),
+            (json!(1.0), Some(1.0)),
+            (json!(1.25), Some(1.25)),
+            (json!(1.5), Some(1.5)),
+            (json!(2.0), Some(2.0)),
+            (json!(0.0), None),
+            (json!(-0.0), None),
+            (json!(-1.0), None),
+            (json!("1.5"), None),
+            (json!(true), None),
+            (json!(null), None),
+        ] {
+            assert_eq!(parse_scale(Some(&raw)), expected, "raw={raw}");
+        }
+        assert_eq!(parse_scale(None), None);
+    }
+
+    #[test]
+    fn resolve_scale_prefers_valid_override_and_falls_back_to_dpi() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            assert_eq!(resolve_scale(Some(scale), || panic!("fallback should not run")), scale);
+        }
+        for invalid in [
+            None,
+            Some(0.0),
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            assert_eq!(resolve_scale(invalid, || 0), 1.0);
+            assert_eq!(resolve_scale(invalid, || 72), 1.0);
+            assert_eq!(resolve_scale(invalid, || 96), 1.0);
+            assert_eq!(resolve_scale(invalid, || 120), 1.25);
+            assert_eq!(resolve_scale(invalid, || 144), 1.5);
+            assert_eq!(resolve_scale(invalid, || 192), 2.0);
+        }
+    }
+
+    #[test]
+    fn visual_metrics_converts_physical_pixels_to_logical_points() {
+        for (size, scale, expected) in [
+            ((400, 300), 1.0, (400.0, 300.0, 1.0)),
+            ((500, 375), 1.25, (400.0, 300.0, 1.25)),
+            ((600, 450), 1.5, (400.0, 300.0, 1.5)),
+            ((800, 600), 2.0, (400.0, 300.0, 2.0)),
+        ] {
+            assert_eq!(visual_metrics(size, scale), expected);
+        }
+    }
+
+    #[test]
+    fn scale_prop_changed_compares_bits() {
+        assert!(!scale_prop_changed(None, None));
+        assert!(scale_prop_changed(None, Some(1.0)));
+        assert!(!scale_prop_changed(Some(1.0), Some(1.0)));
+        assert!(scale_prop_changed(Some(1.0), Some(1.25)));
+        assert!(scale_prop_changed(Some(1.25), Some(1.5)));
+        assert!(scale_prop_changed(Some(1.5), Some(2.0)));
+        assert!(scale_prop_changed(Some(1.5), None));
+        assert!(scale_prop_changed(Some(0.0), Some(-0.0)));
+    }
+
+    #[test]
+    fn should_rereport_scale_requires_change_surface_and_placement() {
+        let size = Some((600, 450));
+        assert_eq!(should_rereport_scale(Some(1.0), Some(1.5), true, size), size);
+        assert_eq!(should_rereport_scale(None, Some(1.25), true, size), size);
+        assert_eq!(should_rereport_scale(Some(1.5), None, true, size), size);
+        assert_eq!(should_rereport_scale(Some(1.5), Some(1.5), true, size), None);
+        assert_eq!(should_rereport_scale(Some(1.0), Some(1.5), false, size), None);
+        assert_eq!(should_rereport_scale(Some(1.0), Some(1.5), true, None), None);
     }
 }

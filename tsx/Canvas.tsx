@@ -4,6 +4,7 @@ import {
   effect,
   type JSX,
   nativeComponent,
+  pixelRatio,
   platform,
   signal,
   split,
@@ -11,6 +12,7 @@ import {
   View,
   type ViewProps,
 } from "nsh";
+import { currentWindow, type WindowRef } from "nsh/desktop";
 import { forgetContext, makeCanvasContext, nativeSurface, setMountedColorSpace, showWaiting } from "./api/GPUCanvasContext";
 import { SURFACE_VERSION } from "./internal/canvasState";
 import { call, WgpuCanvasContext } from "./internal/native";
@@ -53,6 +55,7 @@ export interface NativeProps extends Omit<ViewProps, "ref"> {
   androidZOrderMediaOverlay?: boolean;
   appleDisplayP3?: boolean;
   appleExtendedDynamicRange?: boolean;
+  scale?: number;
 }
 
 interface NativeCanvasProps {
@@ -63,6 +66,7 @@ interface NativeCanvasProps {
   androidZOrderMediaOverlay: boolean;
   appleDisplayP3: boolean;
   appleExtendedDynamicRange: boolean;
+  scale?: number;
 }
 
 const WebGPUView = nativeComponent<NativeCanvasProps, {}>(CANVAS_COMPONENT, {
@@ -74,6 +78,7 @@ const WebGPUView = nativeComponent<NativeCanvasProps, {}>(CANVAS_COMPONENT, {
     "androidZOrderOnTop",
     "androidZOrderMediaOverlay",
     "contextId",
+    "scale",
   ],
 });
 
@@ -131,6 +136,25 @@ const isDev = (): boolean => {
 
 const androidApiLevel = (): number => Number(platform.version) || 0;
 
+const tryCurrentWindow = (): WindowRef | null => {
+  // why: nsh/desktop's currentWindow() throws on web/terminal and outside a render owner.
+  try {
+    return currentWindow();
+  } catch {
+    return null;
+  }
+};
+
+const resolveCanvasScale = (
+  os: string,
+  win: Pick<WindowRef, "state"> | null,
+  fallbackPixelRatio: () => number,
+): number | undefined => {
+  if (os !== "windows") return undefined;
+  const scale = win?.state()?.scaleFactor ?? fallbackPixelRatio();
+  return Number.isFinite(scale) && scale > 0 ? scale : undefined;
+};
+
 export type CanvasRefProp = CanvasRef | null | ((canvas: CanvasRef | null) => void) | { current: CanvasRef | null };
 
 const setRef = (ref: CanvasRefProp | undefined, canvas: CanvasRef | null, own: CanvasRef) => {
@@ -175,6 +199,7 @@ function useWarnings(own: {
 
 export function Canvas(props: CanvasProps): JSX.Element {
   if (isWeb()) return WebCanvas(props);
+  const win = platform.os === "windows" ? tryCurrentWindow() : null;
   const contextId = call(() => WgpuCanvasContext.allocateContextId());
   const [own, rest] = split(props, ["ref", "android", "colorSpace", "toneMapping", "transparent", "children"]);
   const mountAndroid = untracked(
@@ -288,6 +313,7 @@ export function Canvas(props: CanvasProps): JSX.Element {
           if (attached || resized) version.set(++v);
         }}
         {...mount}
+        scale={resolveCanvasScale(platform.os, win, pixelRatio)}
       />
     </View>
   );
