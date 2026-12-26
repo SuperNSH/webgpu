@@ -122,6 +122,7 @@ impl Canvas {
             height,
         );
         report(id, self.picture.upcast_ref());
+        canvas_context::offscreen_shown(id);
     }
 
     fn hide(id: u32) {

@@ -645,6 +645,37 @@ pub fn surface_attached(context_id: u32) {
     }
 }
 
+#[cfg(all(target_os = "linux", any(test, feature = "surfaces")))]
+pub fn offscreen_shown(context_id: u32) {
+    let pending = {
+        let all = contexts();
+        all.get(&context_id).and_then(|ctx| {
+            if ctx.frame.is_some() || !ctx.offscreen_presented {
+                return None;
+            }
+            let (texture, _) = ctx.offscreen.clone()?;
+            let config = ctx.config.clone()?;
+            Some((texture, config))
+        })
+    };
+    let Some((texture, config)) = pending else {
+        return;
+    };
+    let Ok(device) = DeviceEntry::get(config.device_id) else {
+        return;
+    };
+    if offscreen::deliver(
+        context_id,
+        &device,
+        &texture,
+        config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
+    )
+    .is_ok_and(|delivered| delivered)
+    {
+        shown_frame(context_id, &texture, None);
+    }
+}
+
 pub fn view_gone(context_id: u32) {
     let result = std::panic::catch_unwind(|| detach_view(context_id));
     if let Err(panic) = result {
@@ -1337,12 +1368,14 @@ impl WgpuCanvasContext {
                     return Ok(occluded);
                 }
                 let device = DeviceEntry::get(config.device_id)?;
-                offscreen::deliver(
+                if offscreen::deliver(
                     context,
                     &device,
                     &texture,
                     config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
-                )?;
+                )? {
+                    shown_frame(context, &texture, None);
+                }
             }
             Ok(false)
         })
@@ -2324,6 +2357,88 @@ mod tests {
 
         crate::registry::release(texture_id);
         natives().remove(&id);
+        WgpuCanvasContext::destroy_context(id);
+        WgpuCanvasContext::release(id);
+        crate::registry::release(dev);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn offscreen_shown_delivers_frame_presented_before_show() {
+        use std::{
+            sync::{Arc, mpsc},
+            time::Duration,
+        };
+
+        use serde_json::json;
+
+        use super::{contexts, offscreen_shown};
+        use crate::surface::offscreen;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let dev = crate::interop::register_external_device(device, queue, None);
+        let id = WgpuCanvasContext::allocate_context_id();
+        WgpuCanvasContext::make(id).unwrap();
+        let usage = (wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST).bits();
+        WgpuCanvasContext::configure(
+            id,
+            json!({
+                "device": dev,
+                "format": "bgra8unorm",
+                "alphaMode": "premultiplied",
+                "usage": usage,
+                "width": 8,
+                "height": 8,
+            }),
+        )
+        .unwrap();
+        let tex_id = WgpuCanvasContext::get_current_texture(id, 8, 8).unwrap();
+        let bgra = [0u8, 0, 255, 255].repeat(8 * 8);
+        let expected_rgba = [255u8, 0, 0, 255].repeat(8 * 8);
+        let entry = DeviceEntry::get(dev).unwrap();
+        let texture = crate::registry::with(tex_id, |t: &TextureEntry| t.texture.clone()).unwrap();
+        entry.queue.write_texture(
+            texture.as_image_copy(),
+            &bgra,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8 * 4),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+
+        WgpuCanvasContext::present(id).unwrap();
+        assert!(contexts().get(&id).unwrap().offscreen_presented);
+
+        let (tx, rx) = mpsc::channel();
+        offscreen::show_with_dmabuf(
+            id,
+            Arc::new(move |frame| {
+                let _ = tx.send(frame);
+            }),
+            Arc::new(|_| panic!("unexpected dmabuf delivery with empty formats")),
+            Arc::from([]),
+            8,
+            8,
+        );
+        offscreen_shown(id);
+
+        let frame = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("waiting frame delivered on show");
+        assert!(!frame.opaque);
+        assert_eq!(frame.into_rgba8().expect("rgba8"), expected_rgba);
+        assert!(!contexts().get(&id).unwrap().offscreen_presented);
+
+        offscreen_shown(id);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        offscreen::hide(id);
+        crate::registry::release(tex_id);
         WgpuCanvasContext::destroy_context(id);
         WgpuCanvasContext::release(id);
         crate::registry::release(dev);
