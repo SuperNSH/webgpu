@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::{
     api::{device::DeviceEntry, texture::TextureEntry, texture_view::TextureViewEntry},
-    convert::parse,
+    convert::{de, parse, texture_format_name},
     error::{ErrorName, GpuErrorKind, NativeError, guard},
     registry::{self, Entry, Id},
     surface::{offscreen, views},
@@ -35,10 +35,11 @@ fn pack_texture_and_changed(id: u32, changed: bool) -> f64 {
 #[serde(rename_all = "camelCase")]
 struct Configuration {
     device: Id,
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     #[serde(default = "render_attachment")]
     usage: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::vec")]
     view_formats: Vec<wgpu::TextureFormat>,
     #[serde(default)]
     color_space: Option<String>,
@@ -1105,7 +1106,7 @@ impl WgpuCanvasContext {
             json!({
                 "pixelWidth": width,
                 "pixelHeight": height,
-                "format": format,
+                "format": texture_format_name(format),
                 "bytesPerBuffer": bytes_per_buffer(width, height, format),
                 "attached": attached,
             })

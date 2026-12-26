@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 use crate::{
     api::{adapter::AdapterEntry, device::DeviceEntry},
-    convert::parse,
+    convert::{de, parse},
     error::{NativeError, guard},
     instance::{RequestAdapter, instance, request_adapter},
     pending, pump,
@@ -18,7 +18,7 @@ pub(crate) async fn blocking<R>(f: impl FnOnce() -> R) -> Result<R, std::convert
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestAdapterOptions {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::opt")]
     power_preference: Option<wgpu::PowerPreference>,
     #[serde(default)]
     force_fallback_adapter: bool,

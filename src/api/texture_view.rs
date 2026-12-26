@@ -7,7 +7,7 @@ use crate::{
         device::DeviceEntry,
         texture::{TextureEntry, spec_format},
     },
-    convert::parse,
+    convert::{de, parse},
     error::{GpuErrorKind, NativeError, guard},
     registry::{self, Id},
 };
@@ -26,11 +26,13 @@ pub struct TextureViewEntry {
 struct TextureViewDescriptor {
     #[serde(default)]
     label: String,
+    #[serde(default, deserialize_with = "de::opt")]
     format: Option<wgpu::TextureFormat>,
+    #[serde(default, deserialize_with = "de::opt")]
     dimension: Option<wgpu::TextureViewDimension>,
     #[serde(default)]
     usage: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::value")]
     aspect: wgpu::TextureAspect,
     #[serde(default)]
     base_mip_level: u32,

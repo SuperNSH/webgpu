@@ -11,7 +11,7 @@ use crate::{
         texture::{TextureEntry, WgpuTexture, spec_format, spec_usage},
     },
     bytes::swap_red_blue,
-    convert::parse,
+    convert::{de, parse},
     error::{NativeError, guard},
     pending, pump,
     registry::{self, Id},
@@ -178,10 +178,11 @@ pub fn shown_size(context_id: u32) -> Option<(u32, u32)> {
 #[serde(rename_all = "camelCase")]
 struct Configuration {
     device: Id,
+    #[serde(deserialize_with = "de::value")]
     format: wgpu::TextureFormat,
     #[serde(default = "render_attachment")]
     usage: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de::vec")]
     view_formats: Vec<wgpu::TextureFormat>,
     #[serde(default = "opaque")]
     alpha_mode: String,
