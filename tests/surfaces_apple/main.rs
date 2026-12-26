@@ -328,7 +328,14 @@ fn a_past_frame_expires_when_the_canvas_is_reconfigured() {
         drawable,
         "the past frame's texture still holds its buffer"
     );
-    assert_eq!(texture(frame).size(), drawable.size());
+    assert_eq!(
+        texture(frame).size(),
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        }
+    );
     let current = WgpuTextureView::create(resized, json!({})).unwrap();
     assert_eq!(size(current), 48);
     WgpuCanvasContext::present(id).unwrap();

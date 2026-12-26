@@ -13,7 +13,7 @@ use crate::{
     api::{device::DeviceEntry, texture::TextureEntry, texture_view::TextureViewEntry},
     convert::parse,
     error::{ErrorName, GpuErrorKind, NativeError, guard},
-    registry::{self, Id},
+    registry::{self, Entry, Id},
     surface::{offscreen, views},
 };
 
@@ -25,6 +25,11 @@ const PREMULTIPLIED: wgpu::CompositeAlphaMode = wgpu::CompositeAlphaMode::PreMul
 const SPEC_USAGE: u32 = 0x1f;
 
 const RENDER_ATTACHMENT: u32 = 0x10;
+const VERSION_CHANGED_BIT: f64 = 4_294_967_296.0;
+
+fn pack_texture_and_changed(id: u32, changed: bool) -> f64 {
+    f64::from(id) + if changed { VERSION_CHANGED_BIT } else { 0.0 }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,12 +82,51 @@ struct Shown {
     blitter: Arc<wgpu::util::TextureBlitter>,
 }
 
+static SHOWN: Mutex<FxHashMap<(Id, wgpu::TextureFormat), Shown>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
+pub(crate) fn forget_shown(device_id: Id) {
+    let mut removed = Vec::new();
+    let mut cache = SHOWN.lock();
+    cache.retain(|&(id, _), shown| {
+        if id == device_id {
+            removed.push(shown.clone());
+            false
+        } else {
+            true
+        }
+    });
+    drop(cache);
+    drop(removed);
+}
+
+fn cached_shown(
+    cache: &Mutex<FxHashMap<(Id, wgpu::TextureFormat), Shown>>,
+    device_id: Id,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> Shown {
+    if let Some(shown) = cache.lock().get(&(device_id, format)).cloned() {
+        return shown;
+    }
+    let made = Shown::new(device, format);
+    cache
+        .lock()
+        .entry((device_id, format))
+        .or_insert_with(|| made.clone())
+        .clone()
+}
+
 impl Shown {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         Self {
             format,
             blitter: Arc::new(wgpu::util::TextureBlitter::new(device, format)),
         }
+    }
+
+    fn cached(device_id: Id, device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        cached_shown(&SHOWN, device_id, device, format)
     }
 }
 
@@ -159,40 +203,68 @@ fn fitted(fit: &Fit) -> Option<wgpu::TextureFormat> {
         .find(|format| fit.formats.contains(format))
 }
 
+fn blit_extra(has_shown: bool) -> wgpu::TextureUsages {
+    if has_shown {
+        wgpu::TextureUsages::empty()
+    } else {
+        wgpu::TextureUsages::COPY_DST
+    }
+}
+
+fn acquire_usage(
+    base: wgpu::TextureUsages,
+    extra: wgpu::TextureUsages,
+    offered: Option<wgpu::TextureUsages>,
+) -> wgpu::TextureUsages {
+    match offered {
+        Some(offered) => base | (extra & offered),
+        None => base | extra,
+    }
+}
+
 impl Config {
-    fn fit(&mut self, surface: &wgpu::Surface<'static>) {
+    fn fit(&mut self, surface: &wgpu::Surface<'static>) -> Option<wgpu::SurfaceCapabilities> {
         let opaque = self.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        let mut caps = None;
         let format = shown_as(self.format, self.alpha_mode).or_else(|| {
             let adapter = self.adapter.as_ref()?;
-            let caps = surface.get_capabilities(adapter);
-            fitted(&Fit {
+            let c = surface.get_capabilities(adapter);
+            let format = fitted(&Fit {
                 format: self.format,
                 usage: self.usage,
                 view_formats: !self.view_formats.is_empty(),
                 opaque,
-                formats: &caps.formats,
-                usages: caps.usages,
+                formats: &c.formats,
+                usages: c.usages,
                 surface_view_formats: adapter
                     .get_downlevel_capabilities()
                     .flags
                     .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS),
-            })
+            });
+            caps = Some(c);
+            format
         });
-        self.shown = format.map(|format| Shown::new(&self.device, format));
+        self.shown = format.map(|format| Shown::cached(self.device_id, &self.device, format));
+        caps
     }
 
     fn surface(
         &self,
         surface: &wgpu::Surface<'static>,
         extra: wgpu::TextureUsages,
+        caps: Option<&wgpu::SurfaceCapabilities>,
     ) -> wgpu::SurfaceConfiguration {
-        let caps = self.adapter.as_ref().map(|a| surface.get_capabilities(a));
-        let offered = caps
-            .as_ref()
-            .map(|c| c.alpha_modes.clone())
-            .unwrap_or_default();
+        let fetched;
+        let caps = match caps {
+            Some(caps) => Some(caps),
+            None => {
+                fetched = self.adapter.as_ref().map(|a| surface.get_capabilities(a));
+                fetched.as_ref()
+            }
+        };
+        let offered = caps.map_or(&[][..], |c| c.alpha_modes.as_slice());
         let target = self.shown.as_ref().map_or(self.format, |s| s.format);
-        let color_space = caps.as_ref().map_or(wgpu::SurfaceColorSpace::Auto, |c| {
+        let color_space = caps.map_or(wgpu::SurfaceColorSpace::Auto, |c| {
             color_space(self.color_space, c.color_spaces(target))
         });
         if let Some(shown) = &self.shown {
@@ -203,15 +275,12 @@ impl Config {
                 height: self.height,
                 present_mode: wgpu::PresentMode::Fifo,
                 desired_maximum_frame_latency: 2,
-                alpha_mode: alpha_mode(self.alpha_mode, &offered),
+                alpha_mode: alpha_mode(self.alpha_mode, offered),
                 view_formats: Vec::new(),
                 color_space,
             };
         }
-        let usage = match &caps {
-            Some(caps) => self.usage | (extra & caps.usages),
-            None => self.usage | extra,
-        };
+        let usage = acquire_usage(self.usage, extra, caps.map(|c| c.usages));
         wgpu::SurfaceConfiguration {
             usage,
             format: self.format,
@@ -219,14 +288,14 @@ impl Config {
             height: self.height,
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
-            alpha_mode: alpha_mode(self.alpha_mode, &offered),
+            alpha_mode: alpha_mode(self.alpha_mode, offered),
             view_formats: self.view_formats.to_vec(),
             color_space,
         }
     }
 
-    fn offscreen(&self) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
+    fn offscreen(&self) -> (wgpu::Texture, wgpu::TextureView) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("canvas (offscreen)"),
             size: wgpu::Extent3d {
                 width: self.width,
@@ -241,7 +310,9 @@ impl Config {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &self.view_formats,
-        })
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (texture, view)
     }
 }
 
@@ -375,7 +446,7 @@ struct Context {
     orphan: Option<Frame>,
     config: Option<Config>,
     configured: Option<Arc<wgpu::Surface<'static>>>,
-    offscreen: Option<wgpu::Texture>,
+    offscreen: Option<(wgpu::Texture, wgpu::TextureView)>,
     offscreen_presented: bool,
     offscreen_acquired: bool,
     frames_stats: FrameStats,
@@ -387,6 +458,12 @@ struct Context {
 }
 
 impl Context {
+    fn clear_offscreen(&mut self) {
+        self.offscreen = None;
+        self.offscreen_presented = false;
+        self.offscreen_acquired = false;
+    }
+
     fn end_frame(&mut self) -> Option<Frame> {
         self.frame.take()
     }
@@ -496,38 +573,65 @@ pub fn set_native(context_id: u32, pointer: usize, width: f64, height: f64, scal
     );
 }
 
+pub fn set_occluded(context_id: u32, occluded: bool) {
+    if let Some(ctx) = contexts().get_mut(&context_id) {
+        ctx.occluded = occluded;
+    }
+}
+
 pub fn surface_attached(context_id: u32) {
     let Some(view) = views::get(context_id) else {
         return;
     };
     let result = guard(|| {
-        let mut all = contexts();
-        let Some(ctx) = all.get_mut(&context_id) else {
-            return Ok(());
+        let (mut config, busy) = {
+            let mut all = contexts();
+            let Some(ctx) = all.get_mut(&context_id) else {
+                return Ok(());
+            };
+            if ctx.frame.is_some() || ctx.busy || ctx.shows(&view.surface) {
+                return Ok(());
+            }
+            let Some(config) = ctx.config.clone() else {
+                return Ok(());
+            };
+            (config, Busy::new(context_id, ctx))
         };
-        if ctx.frame.is_some() || ctx.busy {
-            return Ok(());
-        }
-        if ctx.shows(&view.surface) {
-            return Ok(());
-        }
-        let Some(config) = ctx.config.as_mut() else {
-            return Ok(());
+        let caps = config.fit(&view.surface);
+        let blit = {
+            let mut all = contexts();
+            let still_attached =
+                views::get(context_id).is_some_and(|v| Arc::ptr_eq(&v.surface, &view.surface));
+            let Some(ctx) = all.get_mut(&context_id) else {
+                busy.finish(&mut all);
+                return Ok(());
+            };
+            if !still_attached || ctx.frame.is_some() {
+                busy.finish(&mut all);
+                return Ok(());
+            }
+            let Some(current) = ctx.config.as_mut() else {
+                busy.finish(&mut all);
+                return Ok(());
+            };
+            current.shown = config.shown.clone();
+            ctx.configured = Some(Arc::clone(&view.surface));
+            ctx.offscreen.clone().filter(|_| ctx.offscreen_presented)
         };
-        config.fit(&view.surface);
-        let config = config.clone();
-        let blit = ctx.offscreen.clone().filter(|_| ctx.offscreen_presented);
         let extra = if blit.is_some() {
             wgpu::TextureUsages::COPY_DST
         } else {
             wgpu::TextureUsages::empty()
         };
-        ctx.configured = Some(Arc::clone(&view.surface));
-        let busy = Busy::new(context_id, ctx);
-        drop(all);
-        configure_view(context_id, &view.surface, &config, extra);
-        if let Some(offscreen) = blit {
-            let outcome = blit_and_present(context_id, &view.surface, &config, &offscreen);
+        configure_view(context_id, &view.surface, &config, extra, caps.as_ref());
+        if let Some((offscreen, offscreen_view)) = blit {
+            let outcome = blit_and_present(
+                context_id,
+                &view.surface,
+                &config,
+                &offscreen,
+                &offscreen_view,
+            );
             if outcome.done {
                 shown_frame(context_id, &offscreen, outcome.presented);
             }
@@ -598,62 +702,66 @@ fn expire_frames(context: u32) {
     if ids.is_empty() {
         return;
     }
-    let mut textures = Vec::new();
-    let mut views = Vec::new();
+    let mut groups: FxHashMap<(Id, wgpu::TextureFormat), (Vec<Id>, Vec<Id>)> = FxHashMap::default();
     for id in ids {
-        if let Ok(t) = registry::get::<TextureEntry>(id) {
-            if t.frame_of == Some(context) {
-                let texture = &t.texture;
-                textures.push((
-                    id,
-                    (t.device, texture.size(), texture.format(), texture.usage()),
-                ));
+        match registry::tag_of(id) {
+            TextureEntry::TAG => {
+                if let Ok(Some((device, format))) = registry::with(id, |t: &TextureEntry| {
+                    (t.frame_of == Some(context)).then_some((t.device, t.texture.format()))
+                }) {
+                    groups.entry((device, format)).or_default().0.push(id);
+                }
             }
-        } else if let Ok(v) = registry::get::<TextureViewEntry>(id)
-            && v.frame_of == Some(context)
-        {
-            views.push((id, (v.device, v.view.texture().format())));
+            TextureViewEntry::TAG => {
+                if let Ok(Some((device, format))) = registry::with(id, |v: &TextureViewEntry| {
+                    (v.frame_of == Some(context)).then_some((v.device, v.view.texture().format()))
+                }) {
+                    groups.entry((device, format)).or_default().1.push(id);
+                }
+            }
+            _ => {}
         }
     }
-    for (id, (device, size, format, usage)) in textures {
+    let size = wgpu::Extent3d {
+        width: 1,
+        height: 1,
+        depth_or_array_layers: 1,
+    };
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    for ((device, format), (textures, views)) in groups {
         let Ok(entry) = DeviceEntry::get(device) else {
-            registry::release(id);
+            for id in textures.into_iter().chain(views) {
+                registry::release(id);
+            }
             continue;
         };
         let texture = expired(&entry.device, size, format, usage);
+        let view = (!views.is_empty())
+            .then(|| texture.create_view(&wgpu::TextureViewDescriptor::default()));
         texture.destroy();
-        registry::replace(
-            id,
-            TextureEntry {
-                texture,
-                device,
-                frame_of: None,
-                tracked: None,
-            },
-        );
-    }
-    for (id, (device, format)) in views {
-        let Ok(entry) = DeviceEntry::get(device) else {
-            registry::release(id);
-            continue;
-        };
-        let size = wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        };
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let texture = expired(&entry.device, size, format, usage);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        texture.destroy();
-        registry::replace(
-            id,
-            TextureViewEntry {
-                view,
-                device,
-                frame_of: None,
-            },
-        );
+        for id in textures {
+            registry::replace(
+                id,
+                TextureEntry {
+                    texture: texture.clone(),
+                    device,
+                    frame_of: None,
+                    tracked: None,
+                },
+            );
+        }
+        if let Some(view) = view {
+            for id in views {
+                registry::replace(
+                    id,
+                    TextureViewEntry {
+                        view: view.clone(),
+                        device,
+                        frame_of: None,
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -684,8 +792,9 @@ fn configure_view(
     surface: &Arc<wgpu::Surface<'static>>,
     config: &Config,
     extra: wgpu::TextureUsages,
+    caps: Option<&wgpu::SurfaceCapabilities>,
 ) {
-    reconfigure(context_id, surface, config, extra);
+    reconfigure(context_id, surface, config, extra, caps);
     #[cfg(all(feature = "surfaces", windows))]
     crate::surface::windows::buffer_size(context_id, config.width, config.height);
 }
@@ -695,12 +804,13 @@ fn reconfigure(
     surface: &Arc<wgpu::Surface<'static>>,
     config: &Config,
     extra: wgpu::TextureUsages,
+    caps: Option<&wgpu::SurfaceCapabilities>,
 ) {
     expire_frames(context_id);
     if let Some(before) = views::configured_with(context_id, surface, &config.device) {
         release_swap_chain(surface, &before);
     }
-    surface.configure(&config.device, &config.surface(surface, extra));
+    surface.configure(&config.device, &config.surface(surface, extra, caps));
 }
 
 fn release_swap_chain(surface: &wgpu::Surface<'static>, device: &wgpu::Device) {
@@ -712,7 +822,7 @@ fn release_swap_chain(surface: &wgpu::Surface<'static>, device: &wgpu::Device) {
             // SAFETY: neither is destroyed here.
             let (surface, device) = unsafe { (surface.as_hal::<A>(), device.as_hal::<A>()) };
             if let (Some(surface), Some(device)) = (surface, device) {
-                // SAFETY: the device the surface was configured with; its
+                // SAFETY: the device the surface was configured with; its work is done (the poll below) and its frames expired.
                 unsafe { surface.unconfigure(&device) };
             }
         }
@@ -731,7 +841,7 @@ fn release_swap_chain(surface: &wgpu::Surface<'static>, device: &wgpu::Device) {
 
 fn shown_frame(context_id: u32, offscreen: &wgpu::Texture, presented: Option<(f64, f64)>) {
     if let Some(ctx) = contexts().get_mut(&context_id)
-        && ctx.offscreen.as_ref() == Some(offscreen)
+        && ctx.offscreen.as_ref().map(|(t, _)| t) == Some(offscreen)
         && ctx.frame.is_none()
     {
         ctx.offscreen_presented = false;
@@ -746,7 +856,7 @@ fn show_waiting(context: u32) -> bool {
     let Some(view) = views::get(context) else {
         return false;
     };
-    let (config, offscreen, new, busy) = {
+    let (mut config, offscreen, offscreen_view, new, busy) = {
         let mut all = idle_contexts(context);
         let Some(ctx) = all.get_mut(&context) else {
             return false;
@@ -755,25 +865,55 @@ fn show_waiting(context: u32) -> bool {
             return false;
         }
         let new = !ctx.shows(&view.surface);
-        let (Some(config), Some(offscreen)) = (ctx.config.as_mut(), ctx.offscreen.clone()) else {
+        let (Some(config), Some((offscreen, offscreen_view))) =
+            (ctx.config.clone(), ctx.offscreen.clone())
+        else {
             return false;
         };
-        if new {
-            config.fit(&view.surface);
-            ctx.configured = Some(Arc::clone(&view.surface));
-        }
-        let config = config.clone();
-        (config, offscreen, new, Busy::new(context, ctx))
+        (
+            config,
+            offscreen,
+            offscreen_view,
+            new,
+            Busy::new(context, ctx),
+        )
     };
     if new {
+        let caps = config.fit(&view.surface);
+        {
+            let mut all = contexts();
+            let still_attached =
+                views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, &view.surface));
+            let Some(ctx) = all.get_mut(&context) else {
+                busy.finish(&mut all);
+                return false;
+            };
+            if !still_attached || ctx.frame.is_some() || !ctx.offscreen_presented {
+                busy.finish(&mut all);
+                return false;
+            }
+            let Some(current) = ctx.config.as_mut() else {
+                busy.finish(&mut all);
+                return false;
+            };
+            current.shown = config.shown.clone();
+            ctx.configured = Some(Arc::clone(&view.surface));
+        }
         configure_view(
             context,
             &view.surface,
             &config,
             wgpu::TextureUsages::COPY_DST,
+            caps.as_ref(),
         );
     }
-    let outcome = blit_and_present(context, &view.surface, &config, &offscreen);
+    let outcome = blit_and_present(
+        context,
+        &view.surface,
+        &config,
+        &offscreen,
+        &offscreen_view,
+    );
     if outcome.done {
         shown_frame(context, &offscreen, outcome.presented);
     }
@@ -786,8 +926,14 @@ fn blit_and_present(
     surface: &Arc<wgpu::Surface<'static>>,
     config: &Config,
     offscreen: &wgpu::Texture,
+    offscreen_view: &wgpu::TextureView,
 ) -> Blit {
-    let texture = match acquire(context_id, surface, config) {
+    let texture = match acquire(
+        context_id,
+        surface,
+        config,
+        blit_extra(config.shown.is_some()),
+    ) {
         Ok(texture) => texture,
         Err(missed) => {
             return Blit {
@@ -811,7 +957,11 @@ fn blit_and_present(
         {
             None
         }
-        None => Some(Shown::new(&config.device, texture.texture.format())),
+        None => Some(Shown::cached(
+            config.device_id,
+            &config.device,
+            texture.texture.format(),
+        )),
     };
     let mut encoder = config
         .device
@@ -823,7 +973,7 @@ fn blit_and_present(
             shown,
             &config.device,
             &mut encoder,
-            offscreen,
+            offscreen_view,
             &texture.texture,
         ),
         None => encoder.copy_texture_to_texture(
@@ -846,16 +996,13 @@ fn show(
     shown: &Shown,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    frame: &wgpu::Texture,
+    frame_view: &wgpu::TextureView,
     target: &wgpu::Texture,
 ) {
-    let view = wgpu::TextureViewDescriptor::default();
-    shown.blitter.copy(
-        device,
-        encoder,
-        &frame.create_view(&view),
-        &target.create_view(&view),
-    );
+    let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    shown
+        .blitter
+        .copy(device, encoder, frame_view, &target_view);
 }
 
 fn checked_usage(entry: &DeviceEntry, usage: u32) -> wgpu::TextureUsages {
@@ -1043,26 +1190,45 @@ impl WgpuCanvasContext {
                 let view = views::get(context);
                 let ctx = all.entry(context).or_default();
                 let ended = (ctx.end_frame(), ctx.orphan.take());
-                if let Some(view) = &view {
-                    config.fit(&view.surface);
-                }
-                ctx.offscreen = None;
-                ctx.offscreen_presented = false;
-                ctx.offscreen_acquired = false;
+                ctx.clear_offscreen();
                 ctx.config = Some(config.clone());
                 ctx.configured = view.as_ref().map(|v| Arc::clone(&v.surface));
-                (ended, view, Busy::new(context, ctx))
+                let busy = view.is_some().then(|| Busy::new(context, ctx));
+                (ended, view, busy)
             };
             drop(ended);
-            if let Some(view) = view {
+            if let (Some(view), Some(busy)) = (view, busy) {
+                let caps = config.fit(&view.surface);
+                {
+                    let mut all = contexts();
+                    let still_attached = views::get(context)
+                        .is_some_and(|v| Arc::ptr_eq(&v.surface, &view.surface));
+                    let Some(ctx) = all.get_mut(&context) else {
+                        busy.finish(&mut all);
+                        return Ok(());
+                    };
+                    if !still_attached {
+                        if ctx.shows(&view.surface) {
+                            ctx.configured = None;
+                        }
+                        busy.finish(&mut all);
+                        return Ok(());
+                    }
+                    let Some(current) = ctx.config.as_mut() else {
+                        busy.finish(&mut all);
+                        return Ok(());
+                    };
+                    current.shown = config.shown.clone();
+                }
                 configure_view(
                     context,
                     &view.surface,
                     &config,
                     wgpu::TextureUsages::empty(),
+                    caps.as_ref(),
                 );
+                drop(busy);
             }
-            drop(busy);
             Ok(())
         })
     }
@@ -1073,9 +1239,7 @@ impl WgpuCanvasContext {
                 let mut all = contexts();
                 let ctx = all.entry(context).or_default();
                 ctx.config = None;
-                ctx.offscreen = None;
-                ctx.offscreen_presented = false;
-                ctx.offscreen_acquired = false;
+                ctx.clear_offscreen();
                 ctx.configured = None;
                 (ctx.end_frame(), ctx.orphan.take())
             };
@@ -1086,6 +1250,19 @@ impl WgpuCanvasContext {
 
     pub fn get_current_texture(context: u32, width: u32, height: u32) -> Result<u32, String> {
         guard(|| current_texture(context, width.max(1), height.max(1)))
+    }
+
+    pub fn get_current_texture_with_version(
+        context: u32,
+        width: u32,
+        height: u32,
+        seen: u32,
+    ) -> Result<f64, String> {
+        guard(|| {
+            let id = current_texture(context, width.max(1), height.max(1))?;
+            let changed = natives().get(&context).copied().unwrap_or_default().version != seen;
+            Ok(pack_texture_and_changed(id, changed))
+        })
     }
 
     pub fn present(context: u32) -> Result<bool, String> {
@@ -1105,7 +1282,11 @@ impl WgpuCanvasContext {
                     })
                 ) {
                     ctx.offscreen_presented = true;
-                    offscreen = ctx.offscreen.clone().zip(ctx.config.clone());
+                    offscreen = ctx
+                        .offscreen
+                        .as_ref()
+                        .map(|(t, _)| t.clone())
+                        .zip(ctx.config.clone());
                 }
                 let orphan = ctx.orphan.take();
                 let busy = matches!(
@@ -1181,17 +1362,21 @@ impl WgpuCanvasContext {
     }
 }
 
+fn unconfigured() -> NativeError {
+    NativeError::new(
+        ErrorName::InvalidStateError,
+        "getCurrentTexture() called on a canvas context that is not configured; call context.configure() first",
+    )
+}
+
 fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeError> {
     let orphan;
-    let (config, ended, view, configure_surface, busy) = {
+    let (mut config, ended, view, new_surface, configure_surface, has_offscreen, busy) = {
         let mut all = idle_contexts(context);
         let view = views::get(context);
         let ctx = all.entry(context).or_default();
         let Some(config) = ctx.config.as_mut() else {
-            return Err(NativeError::new(
-                ErrorName::InvalidStateError,
-                "getCurrentTexture() called on a canvas context that is not configured; call context.configure() first",
-            ));
+            return Err(unconfigured());
         };
         let mut ended = None;
         let mut resized = false;
@@ -1200,47 +1385,82 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
             config.height = height;
             resized = true;
             ended = ctx.end_frame();
-            ctx.offscreen = None;
-            ctx.offscreen_presented = false;
-            ctx.offscreen_acquired = false;
+            ctx.clear_offscreen();
         }
         if let Some(frame) = &ctx.frame {
             return Ok(frame.id);
         }
         orphan = ctx.orphan.take();
-        let configure_surface = match &view {
+        let (new_surface, configure_surface) = match &view {
             Some(v) => {
-                let new = !ctx
-                    .configured
-                    .as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(c, &v.surface));
+                let new = !ctx.shows(&v.surface);
                 ctx.configured = Some(Arc::clone(&v.surface));
-                if new && let Some(config) = ctx.config.as_mut() {
-                    config.fit(&v.surface);
-                }
-                new || resized
+                (new, new || resized)
             }
             None => {
                 ctx.configured = None;
-                false
+                (false, false)
             }
         };
         let config = ctx.config.clone().expect("checked above");
+        let has_offscreen = ctx.offscreen.is_some();
         let busy = Busy::new(context, ctx);
-        (config, ended, view, configure_surface, busy)
+        (
+            config,
+            ended,
+            view,
+            new_surface,
+            configure_surface,
+            has_offscreen,
+            busy,
+        )
     };
     drop((ended, orphan));
-    let surface = view.map(|v| v.surface);
-    if let (Some(surface), true) = (&surface, configure_surface) {
-        configure_view(context, surface, &config, wgpu::TextureUsages::empty());
+    let mut surface = view.map(|v| v.surface);
+    let mut surface_gone = false;
+    if let Some(s) = surface.as_ref() {
+        if new_surface {
+            let caps = config.fit(s);
+            let mut all = contexts();
+            let still_attached = views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, s));
+            let Some(ctx) = all.get_mut(&context) else {
+                busy.finish(&mut all);
+                return Err(unconfigured());
+            };
+            let Some(current) = ctx.config.as_mut() else {
+                busy.finish(&mut all);
+                return Err(unconfigured());
+            };
+            if still_attached {
+                current.shown = config.shown.clone();
+            } else {
+                if ctx.shows(s) {
+                    ctx.configured = None;
+                }
+                surface_gone = true;
+            }
+            drop(all);
+            if still_attached && configure_surface {
+                configure_view(
+                    context,
+                    s,
+                    &config,
+                    wgpu::TextureUsages::empty(),
+                    caps.as_ref(),
+                );
+            }
+        } else if configure_surface {
+            configure_view(context, s, &config, wgpu::TextureUsages::empty(), None);
+        }
+    }
+    if surface_gone {
+        surface = None;
     }
     let start = now_ms();
     let mut occluded = false;
     let mut acquire_failed = false;
-    let acquired = surface
-        .as_ref()
-        .filter(|_| config.shown.is_none())
-        .and_then(|s| match acquire(context, s, &config) {
+    let mut acquired = surface.as_ref().filter(|_| config.shown.is_none()).and_then(
+        |s| match acquire(context, s, &config, wgpu::TextureUsages::empty()) {
             Ok(texture) => Some(SurfaceFrame {
                 texture,
                 surface: Arc::clone(s),
@@ -1251,48 +1471,87 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
                 acquire_failed = true;
                 None
             }
-        });
-    let mut all = contexts();
-    let acquired = acquired.filter(|frame| {
-        views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, &frame.surface))
-    });
-    let ctx = all.entry(context).or_default();
-    let (texture, source, acquisition) = match acquired {
-        Some(frame) => (
-            frame.texture.texture.clone(),
-            Source::Surface(frame),
-            Acquisition::Surface,
-        ),
-        None => {
-            let texture = ctx
-                .offscreen
-                .get_or_insert_with(|| config.offscreen())
-                .clone();
-            ctx.offscreen_presented = false;
-            ctx.offscreen_acquired = true;
-            let acquisition = if acquire_failed {
-                Acquisition::SurfaceFailure
-            } else {
-                Acquisition::Offscreen
-            };
-            (texture, Source::Offscreen, acquisition)
+        },
+    );
+    let mut built_offscreen: Option<(wgpu::Texture, wgpu::TextureView)> = None;
+    let mut needs_offscreen = acquired.is_none() && !has_offscreen;
+    let id = loop {
+        if needs_offscreen && built_offscreen.is_none() {
+            built_offscreen = Some(config.offscreen());
         }
+        let mut all = contexts();
+        let matches_attached = acquired
+            .as_ref()
+            .is_some_and(|frame| {
+                views::get(context).is_some_and(|v| Arc::ptr_eq(&v.surface, &frame.surface))
+            });
+        let stale = if matches_attached {
+            None
+        } else {
+            acquired.take()
+        };
+        if all.get(&context).is_none_or(|ctx| ctx.config.is_none()) {
+            busy.finish(&mut all);
+            drop(all);
+            drop(stale);
+            drop(built_offscreen);
+            return Err(unconfigured());
+        }
+        if acquired.is_none()
+            && all.get(&context).is_none_or(|ctx| ctx.offscreen.is_none())
+            && built_offscreen.is_none()
+        {
+            drop(all);
+            drop(stale);
+            needs_offscreen = true;
+            continue;
+        }
+        let valid_acquired = acquired.take();
+        let ctx = all.get_mut(&context).expect("checked above");
+        let (texture, source, acquisition) = match valid_acquired {
+            Some(frame) => (
+                frame.texture.texture.clone(),
+                Source::Surface(frame),
+                Acquisition::Surface,
+            ),
+            None => {
+                let (texture, _view) = match ctx.offscreen.as_ref() {
+                    Some(pair) => pair.clone(),
+                    None => {
+                        let pair = built_offscreen.take().expect("created above");
+                        ctx.offscreen = Some(pair.clone());
+                        pair
+                    }
+                };
+                ctx.offscreen_presented = false;
+                ctx.offscreen_acquired = true;
+                let acquisition = if acquire_failed {
+                    Acquisition::SurfaceFailure
+                } else {
+                    Acquisition::Offscreen
+                };
+                (texture, Source::Offscreen, acquisition)
+            }
+        };
+        ctx.frames_stats.on_acquire(acquisition, now_ms() - start);
+        ctx.occluded = occluded;
+        let frame_of = matches!(source, Source::Surface(_)).then_some(context);
+        let id = registry::insert(TextureEntry {
+            texture,
+            device: config.device_id,
+            frame_of,
+            tracked: None,
+        });
+        if frame_of.is_some() {
+            ctx.track_frame(id);
+        }
+        ctx.frame = Some(Frame { id, source });
+        busy.finish(&mut all);
+        drop(all);
+        drop(stale);
+        break id;
     };
-    ctx.frames_stats.on_acquire(acquisition, now_ms() - start);
-    ctx.occluded = occluded;
-    let frame_of = matches!(source, Source::Surface(_)).then_some(context);
-    let id = registry::insert(TextureEntry {
-        texture,
-        device: config.device_id,
-        frame_of,
-        tracked: None,
-    });
-    if frame_of.is_some() {
-        ctx.track_frame(id);
-    }
-    ctx.frame = Some(Frame { id, source });
-    busy.finish(&mut all);
-    drop(all);
+    drop(built_offscreen);
     Ok(id)
 }
 
@@ -1302,13 +1561,13 @@ enum Missed {
     Other,
 }
 
-fn acquire(
-    context_id: u32,
-    surface: &Arc<wgpu::Surface<'static>>,
-    config: &Config,
+fn acquire_with(
+    extra: wgpu::TextureUsages,
+    mut next: impl FnMut() -> wgpu::CurrentSurfaceTexture,
+    mut on_reconfigure: impl FnMut(wgpu::TextureUsages),
 ) -> Result<wgpu::SurfaceTexture, Missed> {
     for attempt in 0..2 {
-        match surface.get_current_texture() {
+        match next() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 return Ok(t);
@@ -1316,13 +1575,26 @@ fn acquire(
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost
                 if attempt == 0 =>
             {
-                reconfigure(context_id, surface, config, wgpu::TextureUsages::empty());
+                on_reconfigure(extra);
             }
             wgpu::CurrentSurfaceTexture::Occluded => return Err(Missed::Occluded),
             _ => return Err(Missed::Other),
         }
     }
     Err(Missed::Other)
+}
+
+fn acquire(
+    context_id: u32,
+    surface: &Arc<wgpu::Surface<'static>>,
+    config: &Config,
+    extra: wgpu::TextureUsages,
+) -> Result<wgpu::SurfaceTexture, Missed> {
+    acquire_with(
+        extra,
+        || surface.get_current_texture(),
+        |extra| reconfigure(context_id, surface, config, extra, None),
+    )
 }
 
 pub fn teardown_panics() -> usize {
@@ -1411,7 +1683,7 @@ mod tests {
             })],
             ..Default::default()
         }));
-        show(&shown, &device, &mut encoder, &frame, &target);
+        show(&shown, &device, &mut encoder, &view, &target);
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -1600,11 +1872,12 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        let offscreen_view = offscreen.create_view(&wgpu::TextureViewDescriptor::default());
         let id = WgpuCanvasContext::allocate_context_id();
         contexts().insert(
             id,
             Context {
-                offscreen: Some(offscreen.clone()),
+                offscreen: Some((offscreen.clone(), offscreen_view)),
                 offscreen_presented: true,
                 ..Context::default()
             },
@@ -1736,5 +2009,329 @@ mod tests {
 
         WgpuCanvasContext::release(id);
         assert!(!contexts().contains_key(&id));
+    }
+
+    #[test]
+    fn acquire_preserves_extra_usage_on_reconfigure() {
+        use super::{Missed, acquire_usage, acquire_with, blit_extra};
+        use wgpu::TextureUsages as U;
+
+        assert_eq!(blit_extra(false), U::COPY_DST);
+        assert_eq!(blit_extra(true), U::empty());
+        assert_eq!(
+            acquire_usage(U::RENDER_ATTACHMENT, U::COPY_DST, None),
+            U::RENDER_ATTACHMENT | U::COPY_DST
+        );
+        assert_eq!(
+            acquire_usage(
+                U::RENDER_ATTACHMENT,
+                U::COPY_DST,
+                Some(U::RENDER_ATTACHMENT | U::COPY_SRC)
+            ),
+            U::RENDER_ATTACHMENT
+        );
+        assert_eq!(
+            acquire_usage(
+                U::RENDER_ATTACHMENT,
+                U::COPY_DST,
+                Some(U::RENDER_ATTACHMENT | U::COPY_DST)
+            ),
+            U::RENDER_ATTACHMENT | U::COPY_DST
+        );
+
+        for (kind, extra) in [
+            ("outdated", U::COPY_DST),
+            ("lost", U::COPY_DST),
+            ("outdated", U::empty()),
+        ] {
+            let mut calls = 0;
+            let mut reconfigured = Vec::new();
+            let outcome = acquire_with(
+                extra,
+                || {
+                    calls += 1;
+                    if calls == 1 {
+                        if kind == "outdated" {
+                            wgpu::CurrentSurfaceTexture::Outdated
+                        } else {
+                            wgpu::CurrentSurfaceTexture::Lost
+                        }
+                    } else {
+                        wgpu::CurrentSurfaceTexture::Occluded
+                    }
+                },
+                |usage| reconfigured.push(usage),
+            );
+            assert!(matches!(outcome, Err(Missed::Occluded)));
+            assert_eq!(calls, 2);
+            assert_eq!(reconfigured, vec![extra]);
+        }
+    }
+
+    #[test]
+    fn shown_is_cached_by_device_id_and_format() {
+        use super::cached_shown;
+        use parking_lot::Mutex;
+        use rustc_hash::{FxBuildHasher, FxHashMap};
+        use std::sync::Arc;
+        use wgpu::TextureFormat as F;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let cache = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
+        let first = cached_shown(&cache, 1, &device, F::Rgba8Unorm);
+        let second = cached_shown(&cache, 1, &device, F::Rgba8Unorm);
+        assert!(Arc::ptr_eq(&first.blitter, &second.blitter));
+        assert_eq!(cache.lock().len(), 1);
+
+        let other_format = cached_shown(&cache, 1, &device, F::Bgra8Unorm);
+        assert!(!Arc::ptr_eq(&first.blitter, &other_format.blitter));
+        assert_eq!(cache.lock().len(), 2);
+
+        let other_device = cached_shown(&cache, 2, &device, F::Rgba8Unorm);
+        assert!(!Arc::ptr_eq(&first.blitter, &other_device.blitter));
+        assert_eq!(cache.lock().len(), 3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn offscreen_view_is_reused_until_resized_or_unconfigured() {
+        use super::contexts;
+        use serde_json::json;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let dev = crate::interop::register_external_device(device, queue, None);
+        let id = WgpuCanvasContext::allocate_context_id();
+        WgpuCanvasContext::make(id).unwrap();
+        WgpuCanvasContext::configure(
+            id,
+            json!({ "device": dev, "format": "rgba8unorm", "width": 8, "height": 8 }),
+        )
+        .unwrap();
+        let f1 = WgpuCanvasContext::get_current_texture(id, 8, 8).unwrap();
+        let (tex1, view1) = contexts()
+            .get(&id)
+            .and_then(|ctx| ctx.offscreen.clone())
+            .expect("cached offscreen");
+        WgpuCanvasContext::present(id).unwrap();
+        let f2 = WgpuCanvasContext::get_current_texture(id, 8, 8).unwrap();
+        let (tex2, view2) = contexts()
+            .get(&id)
+            .and_then(|ctx| ctx.offscreen.clone())
+            .expect("reused offscreen");
+        assert_eq!(tex1, tex2);
+        assert_eq!(view1, view2);
+
+        let f3 = WgpuCanvasContext::get_current_texture(id, 16, 8).unwrap();
+        let (tex3, view3) = contexts()
+            .get(&id)
+            .and_then(|ctx| ctx.offscreen.clone())
+            .expect("resized offscreen");
+        assert_ne!(tex1, tex3);
+        assert_ne!(view1, view3);
+
+        WgpuCanvasContext::unconfigure(id).unwrap();
+        assert!(
+            contexts()
+                .get(&id)
+                .is_some_and(|ctx| ctx.offscreen.is_none())
+        );
+
+        for frame in [f1, f2, f3] {
+            crate::registry::release(frame);
+        }
+        WgpuCanvasContext::destroy_context(id);
+        WgpuCanvasContext::release(id);
+        crate::registry::release(dev);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn expire_frames_reuses_one_dummy_texture_and_view_per_device_and_format() {
+        use super::{Context, contexts, expire_frames};
+        use wgpu::{TextureFormat as F, TextureUsages as U};
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let make_tex = |format, width| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let dev = crate::interop::register_external_device(device.clone(), queue, None);
+        let context = WgpuCanvasContext::allocate_context_id();
+
+        let t1_src = make_tex(F::Rgba8Unorm, 16);
+        let t2_src = make_tex(F::Rgba8Unorm, 32);
+        let t3_src = make_tex(F::Bgra8Unorm, 16);
+        let v1_src = t1_src.create_view(&wgpu::TextureViewDescriptor::default());
+        let v2_src = t2_src.create_view(&wgpu::TextureViewDescriptor::default());
+        let v3_src = t3_src.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let t1 = crate::registry::insert(super::TextureEntry {
+            texture: t1_src,
+            device: dev,
+            frame_of: Some(context),
+            tracked: None,
+        });
+        let t2 = crate::registry::insert(super::TextureEntry {
+            texture: t2_src,
+            device: dev,
+            frame_of: Some(context),
+            tracked: None,
+        });
+        let t3 = crate::registry::insert(super::TextureEntry {
+            texture: t3_src,
+            device: dev,
+            frame_of: Some(context),
+            tracked: None,
+        });
+        let v1 = crate::registry::insert(super::TextureViewEntry {
+            view: v1_src,
+            device: dev,
+            frame_of: Some(context),
+        });
+        let v2 = crate::registry::insert(super::TextureViewEntry {
+            view: v2_src,
+            device: dev,
+            frame_of: Some(context),
+        });
+        let v3 = crate::registry::insert(super::TextureViewEntry {
+            view: v3_src,
+            device: dev,
+            frame_of: Some(context),
+        });
+
+        contexts().insert(
+            context,
+            Context {
+                frames: vec![t1, t2, t3, v1, v2, v3],
+                ..Context::default()
+            },
+        );
+        expire_frames(context);
+
+        let et1 = crate::registry::get::<super::TextureEntry>(t1).unwrap();
+        let et2 = crate::registry::get::<super::TextureEntry>(t2).unwrap();
+        let et3 = crate::registry::get::<super::TextureEntry>(t3).unwrap();
+        let ev1 = crate::registry::get::<super::TextureViewEntry>(v1).unwrap();
+        let ev2 = crate::registry::get::<super::TextureViewEntry>(v2).unwrap();
+        let ev3 = crate::registry::get::<super::TextureViewEntry>(v3).unwrap();
+
+        let one = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        assert_eq!(et1.texture.size(), one);
+        assert_eq!(et2.texture.size(), one);
+        assert_eq!(et3.texture.size(), one);
+        assert_eq!(et1.texture, et2.texture);
+        assert_ne!(et1.texture, et3.texture);
+        assert_eq!(ev1.view, ev2.view);
+        assert_eq!(ev1.view.texture(), et1.texture);
+        assert_ne!(ev1.view, ev3.view);
+        assert_eq!(ev3.view.texture(), et3.texture);
+        assert_eq!(et1.frame_of, None);
+        assert_eq!(ev1.frame_of, None);
+
+        for id in [t1, t2, t3, v1, v2, v3, dev] {
+            crate::registry::release(id);
+        }
+        contexts().remove(&context);
+    }
+
+    #[test]
+    fn set_occluded_updates_existing_context_and_ignores_missing_id() {
+        use super::{Context, context_count, contexts, set_occluded};
+
+        let missing = WgpuCanvasContext::allocate_context_id();
+        let before = context_count();
+        set_occluded(missing, true);
+        assert_eq!(context_count(), before);
+        assert!(!contexts().contains_key(&missing));
+
+        let id = WgpuCanvasContext::allocate_context_id();
+        contexts().insert(id, Context::default());
+        assert!(!contexts().get(&id).unwrap().occluded);
+        set_occluded(id, true);
+        assert!(contexts().get(&id).unwrap().occluded);
+        set_occluded(id, false);
+        assert!(!contexts().get(&id).unwrap().occluded);
+        contexts().remove(&id);
+    }
+
+    #[test]
+    fn pack_texture_and_changed_sets_bit_32_without_truncating_high_ids() {
+        use super::{VERSION_CHANGED_BIT, pack_texture_and_changed};
+
+        for id in [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+            let unchanged = pack_texture_and_changed(id, false);
+            assert!(unchanged < VERSION_CHANGED_BIT);
+            assert_eq!(unchanged, f64::from(id));
+
+            let changed = pack_texture_and_changed(id, true);
+            assert!(changed >= VERSION_CHANGED_BIT);
+            assert_eq!(changed - VERSION_CHANGED_BIT, f64::from(id));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn get_current_texture_with_version_reports_version_changes() {
+        use super::VERSION_CHANGED_BIT;
+        use serde_json::json;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("a device");
+        let dev = crate::interop::register_external_device(device, queue, None);
+        let id = WgpuCanvasContext::allocate_context_id();
+        WgpuCanvasContext::make(id).unwrap();
+        WgpuCanvasContext::configure(
+            id,
+            json!({ "device": dev, "format": "rgba8unorm", "width": 8, "height": 8 }),
+        )
+        .unwrap();
+
+        set_native(id, 1, 30.0, 20.0, 2.0);
+        let v1 = natives().get(&id).copied().unwrap().version;
+        let unchanged = WgpuCanvasContext::get_current_texture_with_version(id, 8, 8, v1).unwrap();
+        assert!(unchanged < VERSION_CHANGED_BIT);
+        let texture_id = unchanged as u32;
+
+        set_native(id, 1, 40.0, 20.0, 2.0);
+        let v2 = natives().get(&id).copied().unwrap().version;
+        let changed = WgpuCanvasContext::get_current_texture_with_version(id, 8, 8, v1).unwrap();
+        assert_eq!(changed, f64::from(texture_id) + VERSION_CHANGED_BIT);
+
+        let resynced = WgpuCanvasContext::get_current_texture_with_version(id, 8, 8, v2).unwrap();
+        assert_eq!(resynced, f64::from(texture_id));
+
+        crate::registry::release(texture_id);
+        natives().remove(&id);
+        WgpuCanvasContext::destroy_context(id);
+        WgpuCanvasContext::release(id);
+        crate::registry::release(dev);
     }
 }
