@@ -271,6 +271,7 @@ mod tests {
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: features,
+            required_limits: crate::instance::default_limits(&adapter),
             ..Default::default()
         }))
         .ok()?;

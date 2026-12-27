@@ -227,8 +227,7 @@ mod tests {
 
     fn convert_texel(texel: [f64; 4], convert: Convert) -> Vec<f32> {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let make = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,

@@ -1815,9 +1815,7 @@ mod tests {
         );
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let texture = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -2041,9 +2039,7 @@ mod tests {
         use super::{Context, contexts, now_ms, shown_frame};
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, _queue) = crate::instance::test_device(&adapter);
         let offscreen = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -2118,9 +2114,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         let empty = WgpuCanvasContext::get_canvas_stats(id);
@@ -2263,9 +2257,7 @@ mod tests {
         use wgpu::TextureFormat as F;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, _queue) = crate::instance::test_device(&adapter);
         let cache = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
         let first = cached_shown(&cache, 1, &device, F::Rgba8Unorm);
@@ -2289,9 +2281,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         WgpuCanvasContext::make(id).unwrap();
@@ -2344,9 +2334,7 @@ mod tests {
         use wgpu::{TextureFormat as F, TextureUsages as U};
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let make_tex = |format, width| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -2488,9 +2476,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         WgpuCanvasContext::make(id).unwrap();
@@ -2538,9 +2524,7 @@ mod tests {
         };
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         WgpuCanvasContext::make(id).unwrap();

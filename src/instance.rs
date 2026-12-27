@@ -80,6 +80,20 @@ pub fn instance() -> &'static wgpu::Instance {
     &INSTANCE
 }
 
+#[doc(hidden)]
+pub fn default_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    wgpu::Limits::default().or_worse_values_from(&adapter.limits())
+}
+
+#[cfg(test)]
+pub(crate) fn test_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: default_limits(adapter),
+        ..Default::default()
+    }))
+    .expect("a device")
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn cache_entry(adapters: Vec<wgpu::Adapter>) -> CachedAdapters {
     let types = adapters

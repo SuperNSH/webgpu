@@ -718,8 +718,7 @@ mod tests {
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let backend = adapter.get_info().backend;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device = DeviceEntry::register(device, queue, Some(adapter));
 
         let read = |id| WgpuDevice::get_gpu_memory(id).unwrap();
@@ -795,8 +794,7 @@ mod tests {
     #[test]
     fn a_registered_device_without_an_adapter_still_describes_it() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let with = crate::interop::register_external_device(
             device.clone(),
             queue.clone(),
@@ -817,8 +815,7 @@ mod tests {
     #[test]
     fn an_error_or_loss_on_another_thread_wakes_the_listener() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let id = DeviceEntry::register(device.clone(), queue, None);
         let entry = DeviceEntry::get(id).unwrap();
         let (errors, lost) = (Arc::clone(&entry.errors), Arc::clone(&entry.lost));
@@ -857,8 +854,7 @@ mod tests {
         use crate::error::GpuErrorKind;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let id = DeviceEntry::register(device, queue, Some(adapter));
 
         assert_eq!(WgpuDevice::drain(id).unwrap(), None);

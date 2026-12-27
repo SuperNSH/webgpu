@@ -247,7 +247,7 @@ impl WgpuAdapter {
             .into());
         }
         let offered = entry.adapter.limits();
-        let base = wgpu::Limits::default().or_worse_values_from(&offered);
+        let base = crate::instance::default_limits(&entry.adapter);
         let mut required_limits =
             limits::apply(base, &desc.required_limits).map_err(String::from)?;
         if entry
@@ -389,6 +389,63 @@ mod tests {
                     properties: 1,
                 },
             ]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adapter_offering(limits: wgpu::Limits) -> u32 {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    limits: Some(limits),
+                    features: Some(wgpu::Features::empty()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::NOOP))
+            .pop()
+            .expect("a noop adapter");
+        registry::insert(AdapterEntry {
+            adapter,
+            fallback: false,
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_adapter_below_a_default_limit_gives_a_device_and_refuses_more_only_when_asked() {
+        use crate::api::device::WgpuDevice;
+
+        let offered = wgpu::Limits {
+            max_inter_stage_shader_variables: 15,
+            ..wgpu::Limits::default()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime");
+        let request = |descriptor| {
+            let adapter = adapter_offering(offered.clone());
+            let device = runtime.block_on(WgpuAdapter::request_device(adapter, descriptor));
+            registry::release(adapter);
+            device
+        };
+        let device = request(json!({})).expect("a device with the adapter's own limit");
+        assert_eq!(
+            WgpuDevice::limits(device).unwrap()["maxInterStageShaderVariables"].as_f64(),
+            Some(15.0)
+        );
+        registry::release(device);
+        let error = request(json!({ "requiredLimits": { "maxInterStageShaderVariables": 16 } }))
+            .expect_err("a limit the adapter cannot give");
+        assert!(error.starts_with("OperationError"), "{error}");
+        assert!(
+            error.contains("max_inter_stage_shader_variables"),
+            "{error}"
         );
     }
 

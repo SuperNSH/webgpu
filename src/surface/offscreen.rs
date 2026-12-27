@@ -1313,9 +1313,7 @@ mod tests {
 
     fn device() -> (crate::registry::Id, DeviceEntry) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let id = DeviceEntry::register(device, queue, Some(adapter));
         (id, DeviceEntry::get(id).expect("the device"))
     }

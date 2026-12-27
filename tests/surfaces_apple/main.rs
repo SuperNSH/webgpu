@@ -570,7 +570,10 @@ fn swap_chain_support() -> Result<(), String> {
     let surface = composition_surface();
     let adapter = nsh_webgpu::instance::request_adapter(&Default::default()).expect("an adapter");
     let (device, _queue) = runtime()
-        .block_on(adapter.request_device(&Default::default()))
+        .block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: nsh_webgpu::instance::default_limits(&adapter),
+            ..Default::default()
+        }))
         .expect("a device");
     let config = surface
         .get_default_config(&adapter, 64, 64)

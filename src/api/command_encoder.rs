@@ -1057,9 +1057,7 @@ mod tests {
         use crate::api::device::WgpuDevice;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let make = |format, sample_count| {
             registry::insert(TextureEntry {
@@ -1114,9 +1112,7 @@ mod tests {
     #[test]
     fn multi_attachment_begin_render_pass_takes_one_texture_view_read_lock() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let make_view = |format| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {

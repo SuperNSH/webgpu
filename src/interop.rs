@@ -189,9 +189,7 @@ mod tests {
 
     fn external() -> (wgpu::Device, wgpu::Queue, wgpu::Adapter) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         (device, queue, adapter)
     }
 

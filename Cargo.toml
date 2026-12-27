@@ -87,6 +87,7 @@ required-features = ["surfaces"]
 [dev-dependencies]
 tokio.workspace = true
 image.workspace = true
+wgpu = { workspace = true, features = ["noop"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_Security"] }

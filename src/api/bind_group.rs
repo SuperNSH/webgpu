@@ -389,9 +389,7 @@ mod tests {
     #[test]
     fn a_bound_object_is_found_by_its_tag_and_a_wrong_one_is_named() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let sampler = registry::insert(SamplerEntry {
             sampler: device.create_sampler(&wgpu::SamplerDescriptor::default()),
@@ -434,9 +432,7 @@ mod tests {
     #[test]
     fn batched_lookup_takes_one_read_lock_per_resource_tag() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let sampler_a = registry::insert(SamplerEntry {
             sampler: device.create_sampler(&wgpu::SamplerDescriptor::default()),

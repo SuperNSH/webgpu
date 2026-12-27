@@ -1273,9 +1273,7 @@ mod tests {
     #[test]
     fn a_batch_naming_its_own_pass_as_a_resource_is_a_type_error() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device, queue, Some(adapter));
         let pass = registry::insert(RenderPassEntry::new(
             device_id,
@@ -1310,9 +1308,7 @@ mod tests {
     #[test]
     fn a_command_batch_records_under_one_lock_without_allocating() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -1372,9 +1368,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device, queue, Some(adapter));
         let buffer_id = crate::api::buffer::WgpuBuffer::create(
             device_id,
@@ -1540,9 +1534,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: None,

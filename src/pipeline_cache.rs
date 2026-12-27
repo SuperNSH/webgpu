@@ -219,6 +219,7 @@ mod tests {
     ) -> (wgpu::Device, wgpu::Queue, DevicePipelineCache) {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: wgpu::Features::PIPELINE_CACHE,
+            required_limits: crate::instance::default_limits(adapter),
             ..Default::default()
         }))
         .expect("device with pipeline cache");
@@ -420,6 +421,7 @@ mod tests {
             let (device, _queue) =
                 pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                     required_features: wgpu::Features::PIPELINE_CACHE,
+                    required_limits: crate::instance::default_limits(&adapter),
                     ..Default::default()
                 }))
                 .expect("device with pipeline cache");

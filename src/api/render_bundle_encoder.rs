@@ -395,9 +395,7 @@ mod tests {
     #[test]
     fn unbalanced_debug_groups_fail_finish() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let finish = |calls: &[bool]| {
             let encoder =
@@ -433,9 +431,7 @@ mod tests {
     #[test]
     fn finish_plain_creates_bundle_and_reports_already_finished() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let encoder =
             WgpuRenderBundleEncoder::create(dev, json!({ "colorFormats": ["rgba8unorm"] }))
