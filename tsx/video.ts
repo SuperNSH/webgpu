@@ -138,13 +138,18 @@ export const createNativeBufferFromPointer = (
   pointer: bigint,
   options?: CreateNativeBufferFromPointerOptions,
 ): NativeBuffer => {
-  void options;
   const made = call(() => WgpuNativeBuffer.hold(pointer.toString())) as {
     width: number;
     height: number;
     pixelFormat: NativeBufferPixelFormat;
   };
-  return new HeldNativeBuffer(pointer, made.width, made.height, made.pixelFormat);
+  const buffer = new HeldNativeBuffer(pointer, made.width, made.height, made.pixelFormat);
+  const { primaries, transfer } = options?.colorSpace ?? {};
+  if (primaries === "display-p3" || primaries === "rec2020" || transfer === "hlg" || transfer === "pq") {
+    buffer.release();
+    throw unsupportedError("createNativeBufferFromPointer with a wide-gamut or HDR colorSpace: frames are read as sRGB");
+  }
+  return buffer;
 };
 
 export const createTestVideoFrame = (width: number, height: number): NativeBuffer =>

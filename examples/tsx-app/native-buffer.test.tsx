@@ -46,6 +46,17 @@ describe("native buffer references", () => {
     Probe.releasePixelBuffer(pointer);
   });
 
+  test("a wide-gamut colorSpace is refused and leaves no reference behind", () => {
+    if (!Probe.hasPixelBuffers()) return;
+    const pointer = Probe.pixelBuffer();
+    const base = Probe.retainCount(pointer);
+    expect(() => createNativeBufferFromPointer(BigInt(pointer), { colorSpace: { primaries: "display-p3" } })).toThrow(
+      "ERR_WEBGPU_UNSUPPORTED",
+    );
+    expect(Probe.retainCount(pointer)).toBe(base);
+    Probe.releasePixelBuffer(pointer);
+  });
+
   test("NativeBufferView holds a presented frame until it is drawn, replaced or unmounted", async () => {
     if (!Probe.hasPixelBuffers()) return;
     const app = await open("./native-buffer.app.tsx", { platform: "macos" });
