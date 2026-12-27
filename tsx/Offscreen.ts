@@ -7,6 +7,15 @@ interface GPUOffscreenCanvasImageData {
 
 const ROW_ALIGNMENT = 256;
 
+function bytesPerPixel(format: GPUTextureFormat): number {
+  if (/^(rgba32)/.test(format)) return 16;
+  if (/^(rg32|rgba16)/.test(format)) return 8;
+  if (/^(rgba8|bgra8|rg16|r32|rgb10a2|rg11b10|rgb9e5)/.test(format)) return 4;
+  if (/^(rg8|r16)/.test(format)) return 2;
+  if (/^r8/.test(format)) return 1;
+  throw new TypeError(`getImageData() cannot read a ${format} canvas`);
+}
+
 export class GPUOffscreenCanvas {
   width: number;
   height: number;
@@ -28,18 +37,19 @@ export class GPUOffscreenCanvas {
 
   getImageData(): Promise<GPUOffscreenCanvasImageData> {
     const device = this.context.getDevice();
-    const texture = this.context.getTexture();
-    const commandEncoder = device.createCommandEncoder();
-    const bytesPerRow = this.width * 4;
+    const texture = this.context.getCurrentTexture();
+    const { width, height, format } = texture;
+    const bytesPerRow = width * bytesPerPixel(format);
     const paddedBytesPerRow = Math.ceil(bytesPerRow / ROW_ALIGNMENT) * ROW_ALIGNMENT;
     const buffer = device.createBuffer({
-      size: paddedBytesPerRow * this.height,
+      size: paddedBytesPerRow * height,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
+    const commandEncoder = device.createCommandEncoder();
     commandEncoder.copyTextureToBuffer(
-      { texture: texture },
-      { buffer: buffer, bytesPerRow: paddedBytesPerRow },
-      [this.width, this.height],
+      { texture },
+      { buffer, bytesPerRow: paddedBytesPerRow },
+      [width, height],
     );
     device.queue.submit([commandEncoder.finish()]);
 
@@ -47,10 +57,10 @@ export class GPUOffscreenCanvas {
       const mapped = new Uint8Array(buffer.getMappedRange());
       let packed: Uint8Array;
       if (paddedBytesPerRow === bytesPerRow) {
-        packed = mapped.slice(0, bytesPerRow * this.height);
+        packed = mapped.slice(0, bytesPerRow * height);
       } else {
-        packed = new Uint8Array(bytesPerRow * this.height);
-        for (let y = 0; y < this.height; y++) {
+        packed = new Uint8Array(bytesPerRow * height);
+        for (let y = 0; y < height; y++) {
           const row = y * paddedBytesPerRow;
           packed.set(mapped.subarray(row, row + bytesPerRow), y * bytesPerRow);
         }
@@ -58,12 +68,7 @@ export class GPUOffscreenCanvas {
       const data: number[] = Array.from(packed);
       buffer.unmap();
       buffer.destroy();
-      return {
-        data,
-        width: this.width,
-        height: this.height,
-        format: navigator.gpu.getPreferredCanvasFormat(),
-      };
+      return { data, width, height, format };
     });
   }
 }
@@ -71,56 +76,72 @@ export class GPUOffscreenCanvas {
 class GPUOffscreenCanvasContext implements GPUCanvasContext {
   readonly __brand = "GPUCanvasContext" as const;
 
-  private textureFormat: GPUTextureFormat;
+  private configuration: GPUCanvasConfigurationOut | null = null;
   private texture: GPUTexture | null = null;
-  private device: GPUDevice | null = null;
 
-  constructor(readonly canvas: GPUOffscreenCanvas) {
-    this.textureFormat = navigator.gpu.getPreferredCanvasFormat();
-  }
+  constructor(readonly canvas: GPUOffscreenCanvas) {}
 
   getConfiguration(): GPUCanvasConfigurationOut | null {
-    throw new Error("Method not implemented.");
+    const configuration = this.configuration;
+    if (!configuration) return null;
+    return {
+      ...configuration,
+      viewFormats: [...configuration.viewFormats],
+      toneMapping: { ...configuration.toneMapping },
+    };
   }
 
   present(): void {}
 
   getDevice(): GPUDevice {
-    if (!this.device) {
+    if (!this.configuration) {
       throw new Error("Device is not configured.");
     }
-    return this.device;
-  }
-
-  getTexture(): GPUTexture {
-    if (!this.texture) {
-      throw new Error("Texture is not configured");
-    }
-    return this.texture;
+    return this.configuration.device;
   }
 
   configure(config: GPUCanvasConfiguration): undefined {
-    this.device = config.device;
-    this.texture = config.device.createTexture({
-      size: [this.canvas.width, this.canvas.height],
-      format: this.textureFormat,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
-    });
+    const configuration: GPUCanvasConfigurationOut = {
+      device: config.device,
+      format: config.format,
+      usage: config.usage ?? GPUTextureUsage.RENDER_ATTACHMENT,
+      viewFormats: Array.from(config.viewFormats ?? []),
+      colorSpace: config.colorSpace ?? "srgb",
+      toneMapping: { mode: config.toneMapping?.mode ?? "standard" },
+      alphaMode: config.alphaMode ?? "opaque",
+    };
+    const texture = this.createTexture(configuration);
+    this.texture?.destroy();
+    this.texture = texture;
+    this.configuration = configuration;
     return undefined;
   }
 
   unconfigure(): undefined {
-    if (this.texture) {
-      this.texture.destroy();
-    }
+    this.texture?.destroy();
+    this.texture = null;
+    this.configuration = null;
     return undefined;
   }
 
   getCurrentTexture(): GPUTexture {
-    if (!this.texture) {
+    const configuration = this.configuration;
+    if (!configuration || !this.texture) {
       throw new Error("Texture is not configured");
+    }
+    if (this.texture.width !== this.canvas.width || this.texture.height !== this.canvas.height) {
+      this.texture.destroy();
+      this.texture = this.createTexture(configuration);
     }
     return this.texture;
   }
-}
 
+  private createTexture(configuration: GPUCanvasConfigurationOut): GPUTexture {
+    return configuration.device.createTexture({
+      size: [this.canvas.width, this.canvas.height],
+      format: configuration.format,
+      usage: configuration.usage | GPUTextureUsage.COPY_SRC,
+      viewFormats: configuration.viewFormats,
+    });
+  }
+}
