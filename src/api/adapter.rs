@@ -428,41 +428,44 @@ mod tests {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let module = device_.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(
-                "var<immediate> value: vec4u;
+        crate::error::in_pipeline_scopes(&device_, || {
+            let module = device_.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    "var<immediate> value: vec4u;
                  @group(0) @binding(0) var<storage, read_write> o: vec4u;
                  @compute @workgroup_size(1) fn main() { o = value; }"
-                    .into(),
-            ),
-        });
-        let pipeline = device_.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: None,
-            layout: None,
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let group = device_.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: out.as_entire_binding(),
-            }],
-        });
-        let mut encoder = device_.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.set_immediates(0, bytemuck::cast_slice(&[1u32, 2, 3, 4]));
-            pass.dispatch_workgroups(1, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
-        queue.submit([encoder.finish()]);
+                        .into(),
+                ),
+            });
+            let pipeline = device_.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let group = device_.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: out.as_entire_binding(),
+                }],
+            });
+            let mut encoder = device_.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_immediates(0, bytemuck::cast_slice(&[1u32, 2, 3, 4]));
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
+            queue.submit([encoder.finish()]);
+        })
+        .expect("a dispatch with immediates");
         read.slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device_.poll(wgpu::PollType::wait_indefinitely()).unwrap();
