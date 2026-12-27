@@ -44,9 +44,12 @@ import {
 
 type UncapturedErrorHandler = SpecGPUDevice["onuncapturederror"];
 
+const wrappers = new Map<number, { deref(): GPUDevice | undefined }>();
+
 const deviceFinalizer =
   typeof FinalizationRegistry === "function"
     ? new FinalizationRegistry<number>((id) => {
+        if (!wrappers.get(id)?.deref()) wrappers.delete(id);
         try {
           WgpuDevice.release(id);
         } catch {
@@ -56,8 +59,6 @@ const deviceFinalizer =
 
 const weakly = <T extends object>(target: T): { deref(): T | undefined } =>
   typeof WeakRef === "function" ? new WeakRef(target) : { deref: () => target };
-
-const wrappers = new Map<number, { deref(): GPUDevice | undefined }>();
 
 export function deviceFor(id: number, create: () => GPUDevice): GPUDevice {
   return wrappers.get(id)?.deref() ?? create();
