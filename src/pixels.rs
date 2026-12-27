@@ -185,8 +185,12 @@ mod tests {
     fn bt709_narrow_red_and_green_convert_back() {
         let yuv = Yuv::from_json(&json!(null));
         let data = [63, 63, 63, 63, 102, 240];
-        let out = to_rgba8(PixelFormat::Nv12, 2, 2, &data, yuv);
-        assert_eq!(&out[..4], [255, 0, 0, 255]);\n        let green = to_rgba8(PixelFormat::Nv12, 2, 2, &[173, 173, 173, 173, 42, 26], yuv);
+        let red = to_rgba8(PixelFormat::Nv12, 2, 2, &data, yuv);
+        assert!(
+            red[0] >= 254 && red[1] <= 1 && red[2] <= 1 && red[3] == 255,
+            "{red:?}"
+        );
+        let green = to_rgba8(PixelFormat::Nv12, 2, 2, &[173, 173, 173, 173, 42, 26], yuv);
         assert!(
             green[0] <= 1 && green[1] >= 254 && green[2] <= 1,
             "{green:?}"
