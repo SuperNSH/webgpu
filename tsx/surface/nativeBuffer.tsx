@@ -75,19 +75,7 @@ export function uploadOf(frame: unknown): Upload {
     return { make: (device) => importHandle(device, held.value), drop: () => held.release() };
   }
   if (frame instanceof ImageBitmap) {
-    const { width, height } = frame;
-    return {
-      make(device) {
-        const texture = device.createTexture({
-          size: [width, height],
-          format: "rgba8unorm",
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-        });
-        device.queue.copyExternalImageToTexture({ source: frame }, { texture }, [width, height]);
-        return texture;
-      },
-      drop() {},
-    };
+    return pixelUpload(ImageBitmap.straightPixelsOf(frame, "NativeBufferView.present"), frame.width, frame.height);
   }
   return unsupported("NativeBufferView.present of this source (a NativeBuffer or an ImageBitmap)");
 }
