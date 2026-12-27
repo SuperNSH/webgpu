@@ -4,7 +4,7 @@ use crate::{
     api::{command_encoder::label, device::DeviceEntry, texture::TextureEntry},
     convert::{Dict, FromJson, invalid, read},
     emulate,
-    error::{NativeError, guard},
+    error::{NativeError, guard, in_pipeline_scopes},
     registry::{self, Id},
 };
 
@@ -170,7 +170,12 @@ impl WgpuExternalTexture {
                 }
             };
             if !emulate::has_external_textures(&entry.device) {
-                let copy = emulate::snapshot(&entry, &texture, (w, h), load_transform, p3);
+                let copy = in_pipeline_scopes(&entry.device, || {
+                    emulate::snapshot(&entry, &texture, (w, h), load_transform, p3)
+                })
+                .map_err(|e| {
+                    NativeError::operation(format!("importExternalTexture: {}", e.message))
+                })?;
                 let view = copy.create_view(&wgpu::TextureViewDescriptor::default());
                 return Ok(registry::insert(ExternalTextureEntry {
                     source: ExternalSource::Copied(copy, view),
