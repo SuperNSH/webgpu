@@ -347,6 +347,21 @@ impl WgpuDevice {
         guard(|| Ok(features::names(DeviceEntry::get(device)?.device.features())))
     }
 
+    pub fn adapter_info(device: u32) -> Result<JsonValue, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let info = match &entry.adapter {
+                Some(adapter) => adapter.get_info(),
+                None => entry.device.adapter_info(),
+            };
+            Ok(crate::api::adapter::describe(
+                &info,
+                entry.adapter.as_ref(),
+                false,
+            ))
+        })
+    }
+
     pub fn limits(device: u32) -> Result<JsonValue, String> {
         guard(|| {
             Ok(json!(limits::to_map(
@@ -773,6 +788,27 @@ mod tests {
         assert_eq!(destroyed["buffers"], 0);
 
         WgpuDevice::release(device).unwrap();
+    }
+
+    #[test]
+    fn a_registered_device_without_an_adapter_still_describes_it() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let with = crate::interop::register_external_device(
+            device.clone(),
+            queue.clone(),
+            Some(adapter.clone()),
+        );
+        let without = crate::interop::register_external_device(device, queue, None);
+        let described = super::WgpuDevice::adapter_info(without).unwrap();
+        assert_eq!(
+            described["backend"],
+            super::WgpuDevice::adapter_info(with).unwrap()["backend"]
+        );
+        assert!(!described["backend"].as_str().unwrap().is_empty());
+        super::WgpuDevice::release(with).unwrap();
+        super::WgpuDevice::release(without).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

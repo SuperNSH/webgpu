@@ -6,6 +6,15 @@ pub struct Probe;
 
 #[module]
 impl Probe {
+    pub fn share(device: u32) -> Result<u32, String> {
+        let info = interop::device_info(device).map_err(|e| e.to_string())?;
+        Ok(interop::register_external_device(
+            info.device,
+            info.queue,
+            info.adapter,
+        ))
+    }
+
     pub fn fail_off_thread(device: u32) -> Result<(), String> {
         let device = interop::device_info(device)
             .map_err(|e| e.to_string())?

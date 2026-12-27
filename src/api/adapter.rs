@@ -28,6 +28,27 @@ fn architecture(adapter: &wgpu::Adapter) -> String {
     String::new()
 }
 
+pub(crate) fn describe(
+    info: &wgpu::AdapterInfo,
+    adapter: Option<&wgpu::Adapter>,
+    fallback: bool,
+) -> JsonValue {
+    let (vk_driver_version, memory_heaps) = adapter.map_or_else(Default::default, vulkan_details);
+    json!({
+        "vendor": vendor_name(info),
+        "architecture": adapter.map(architecture).unwrap_or_default(),
+        "device": if info.device == 0 { String::new() } else { format!("0x{:x}", info.device) },
+        "description": info.name,
+        "subgroupMinSize": info.subgroup_min_size,
+        "subgroupMaxSize": info.subgroup_max_size,
+        "isFallbackAdapter": fallback || info.device_type == wgpu::DeviceType::Cpu,
+        "backend": backend_name(info.backend),
+        "type": type_name(info.device_type),
+        "vkDriverVersion": vk_driver_version,
+        "memoryHeaps": memory_heaps,
+    })
+}
+
 #[derive(Clone)]
 pub struct AdapterEntry {
     pub adapter: wgpu::Adapter,
@@ -189,21 +210,11 @@ impl WgpuAdapter {
     pub fn info(adapter: u32) -> Result<JsonValue, String> {
         guard(|| {
             let entry = registry::get::<AdapterEntry>(adapter)?;
-            let info = entry.adapter.get_info();
-            let (vk_driver_version, memory_heaps) = vulkan_details(&entry.adapter);
-            Ok(json!({
-                "vendor": vendor_name(&info),
-                "architecture": architecture(&entry.adapter),
-                "device": if info.device == 0 { String::new() } else { format!("0x{:x}", info.device) },
-                "description": info.name,
-                "subgroupMinSize": info.subgroup_min_size,
-                "subgroupMaxSize": info.subgroup_max_size,
-                "isFallbackAdapter": entry.fallback || info.device_type == wgpu::DeviceType::Cpu,
-                "backend": backend_name(info.backend),
-                "type": type_name(info.device_type),
-                "vkDriverVersion": vk_driver_version,
-                "memoryHeaps": memory_heaps,
-            }))
+            Ok(describe(
+                &entry.adapter.get_info(),
+                Some(&entry.adapter),
+                entry.fallback,
+            ))
         })
     }
 

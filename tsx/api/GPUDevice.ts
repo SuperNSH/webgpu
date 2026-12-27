@@ -56,6 +56,12 @@ const deviceFinalizer =
 const weakly = <T extends object>(target: T): { deref(): T | undefined } =>
   typeof WeakRef === "function" ? new WeakRef(target) : { deref: () => target };
 
+const wrappers = new Map<number, { deref(): GPUDevice | undefined }>();
+
+export function deviceFor(id: number, create: () => GPUDevice): GPUDevice {
+  return wrappers.get(id)?.deref() ?? create();
+}
+
 export class GPUDevice extends EventTarget implements SpecGPUDevice {
   declare readonly __brand: "GPUDevice";
   label: string;
@@ -71,10 +77,17 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   #listeners = new Map<EventListenerOrEventListenerObject, Map<boolean, AddEventListenerOptions>>();
   #destroyed = false;
 
-  constructor(token: unknown, id: number, adapterInfo: GPUAdapterInfo, descriptor: GPUDeviceDescriptor) {
+  constructor(
+    token: unknown,
+    id: number,
+    adapterInfo: GPUAdapterInfo,
+    descriptor: GPUDeviceDescriptor,
+    owned = true,
+  ) {
     super();
     internal(token);
     this[HANDLE] = id;
+    wrappers.set(id, weakly(this));
     this.label = descriptor.label ?? "";
     this.#adapterInfo = adapterInfo;
     this.#features = new GPUSupportedFeatures(INTERNAL, call(() => WgpuDevice.features(id)));
@@ -95,7 +108,7 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
       const device = self.deref();
       if (device) device.#lose(reason, message);
     });
-    deviceFinalizer?.register(this, id);
+    if (owned) deviceFinalizer?.register(this, id);
   }
 
   get features(): GPUSupportedFeatures {

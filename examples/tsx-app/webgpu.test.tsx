@@ -1,5 +1,6 @@
 import { describe, expect, test } from "nsh/test";
 import {
+  deviceFromId,
   GPUAdapter,
   GPUBindGroupLayout,
   GPUBuffer,
@@ -274,6 +275,26 @@ describe("GPUDevice", () => {
     });
     Probe.failOffThread((d as unknown as Record<symbol, number>)[Symbol.for("nsh-webgpu.handle")]);
     expect((await caught).length > 0).toBe(true);
+  });
+
+  test("deviceFromId() wraps a device that Rust registered", async () => {
+    const d = await device();
+    const handle = Symbol.for("nsh-webgpu.handle");
+    const id = Probe.share((d as unknown as Record<symbol, number>)[handle]);
+    const shared = deviceFromId(id) as unknown as GPUDevice;
+    expect((shared as unknown as object) instanceof GPUDevice).toBe(true);
+    expect(deviceFromId(id) as unknown).toBe(shared);
+    expect(shared.limits.maxTextureDimension2D).toBe(d.limits.maxTextureDimension2D);
+    expect(shared.adapterInfo.backend).toBe(d.adapterInfo.backend);
+    const source = shared.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+    const read = shared.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    shared.queue.writeBuffer(source, 0, new Uint32Array([7]));
+    const encoder = shared.createCommandEncoder();
+    encoder.copyBufferToBuffer(source, 0, read, 0, 4);
+    shared.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    expect(new Uint32Array(read.getMappedRange())[0]).toBe(7);
+    expect(() => deviceFromId(0)).toThrow("is not a device id");
   });
 
   test("a render pass takes a GPUTexture as view, resolveTarget and depth-stencil view", async () => {
