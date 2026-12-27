@@ -1,0 +1,118 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "webgpu",
+  "name": "nsh-webgpu",
+  "shortName": "WebGPU",
+  "tagline": "The WebGPU API and a Canvas for Native Shell TSX apps, ported from react-native-webgpu onto wgpu.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-webgpu",
+    "rust": "cargo add nsh-webgpu wgpu@30"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux",
+    "Web"
+  ],
+  "features": [
+    {
+      "title": "The react-native-webgpu API",
+      "body": "navigator.gpu, the GPU classes, Canvas, hooks and GPUDeviceProvider keep the reference's names."
+    },
+    {
+      "title": "Six platforms",
+      "body": "wgpu draws on Metal, DX12, Vulkan and GL, and web builds use the browser's WebGPU."
+    },
+    {
+      "title": "Offscreen and headless",
+      "body": "GPUOffscreenCanvas renders and reads pixels back without a view, and nsh test runs the real module."
+    },
+    {
+      "title": "Clear unsupported errors",
+      "body": "Exports wgpu cannot back throw ERR_WEBGPU_UNSUPPORTED instead of failing silently."
+    },
+    {
+      "title": "Rust interop",
+      "body": "Rust code can register its own wgpu device and import IOSurface, DMA-BUF or D3D12 textures on the matching platform."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/screens/webgpu.tsx",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/webgpu.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/canvas-and-hooks",
+          "file": "guides/canvas-and-hooks.md",
+          "title": "Canvas, Hooks & Render Loop",
+          "lang": "tsx"
+        },
+        {
+          "slug": "guides/offscreen-and-images",
+          "file": "guides/offscreen-and-images.md",
+          "title": "Offscreen Rendering & Images",
+          "lang": "tsx"
+        },
+        {
+          "slug": "guides/rust-interop",
+          "file": "guides/rust-interop.md",
+          "title": "Rust Interop",
+          "lang": "rust"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Hello Triangle",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "TSX & Rust API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
