@@ -17,6 +17,8 @@ use crate::{
     registry::{self, Id},
 };
 
+const SPEC_IMMEDIATE_SIZE: u32 = 64;
+
 #[derive(Clone)]
 pub struct AdapterEntry {
     pub adapter: wgpu::Adapter,
@@ -224,8 +226,19 @@ impl WgpuAdapter {
             ))
             .into());
         }
-        let base = wgpu::Limits::default().or_worse_values_from(&entry.adapter.limits());
-        let required_limits = limits::apply(base, &desc.required_limits).map_err(String::from)?;
+        let offered = entry.adapter.limits();
+        let base = wgpu::Limits::default().or_worse_values_from(&offered);
+        let mut required_limits =
+            limits::apply(base, &desc.required_limits).map_err(String::from)?;
+        if entry
+            .adapter
+            .features()
+            .contains(wgpu::Features::IMMEDIATES)
+        {
+            required_limits.max_immediate_size = required_limits
+                .max_immediate_size
+                .max(SPEC_IMMEDIATE_SIZE.min(offered.max_immediate_size));
+        }
         if !CONSUMED.lock().insert(adapter) {
             return Err(NativeError::operation(
                 "requestDevice: this adapter already gave its device (it is consumed)",
@@ -237,7 +250,9 @@ impl WgpuAdapter {
         let adapter_kept = entry.adapter.clone();
         let required_features = required_features
             | (adapter_handle.features()
-                & (wgpu::Features::EXTERNAL_TEXTURE | wgpu::Features::PIPELINE_CACHE));
+                & (wgpu::Features::EXTERNAL_TEXTURE
+                    | wgpu::Features::PIPELINE_CACHE
+                    | wgpu::Features::IMMEDIATES));
         // why: nsh_core::cache_dir() reads the engine-thread context, so resolve before blocking().
         let cache_dir = crate::pipeline_cache::cache_dir();
         let (device, queue, pipeline_cache) = blocking(move || {
@@ -355,6 +370,86 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_requested_device_runs_a_shader_that_reads_immediates() {
+        use crate::api::device::WgpuDevice;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        if !adapter.features().contains(wgpu::Features::IMMEDIATES) {
+            eprintln!("skipped: the adapter has no immediates");
+            return;
+        }
+        let id = registry::insert(AdapterEntry {
+            adapter,
+            fallback: false,
+        });
+        let device = pollster::block_on(WgpuAdapter::request_device(id, json!({}))).unwrap();
+        registry::release(id);
+        assert!(WgpuDevice::limits(device).unwrap()["maxImmediateSize"].as_f64() >= Some(64.0));
+        let entry = DeviceEntry::get(device).unwrap();
+        let (device_, queue) = (entry.device.clone(), entry.queue.clone());
+        let out = device_.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device_.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let module = device_.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "var<immediate> value: vec4u;
+                 @group(0) @binding(0) var<storage, read_write> o: vec4u;
+                 @compute @workgroup_size(1) fn main() { o = value; }"
+                    .into(),
+            ),
+        });
+        let pipeline = device_.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let group = device_.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device_.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_immediates(0, bytemuck::cast_slice(&[1u32, 2, 3, 4]));
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device_.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let words: Vec<u32> = read
+            .slice(..)
+            .get_mapped_range()
+            .expect("a read mapping")
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, [1, 2, 3, 4]);
+        WgpuDevice::release(device).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
