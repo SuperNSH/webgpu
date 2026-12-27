@@ -14,6 +14,7 @@ import {
   GPUValidationError,
 } from "nsh-webgpu";
 import { Wgpu, WgpuDevice } from "nsh-webgpu/native";
+import { Probe } from "headless/native";
 
 async function device(): Promise<GPUDevice> {
   const adapter = await navigator.gpu.requestAdapter();
@@ -154,6 +155,26 @@ describe("GPUDevice", () => {
     d.destroy();
     const info = await d.lost;
     expect(info.reason).toBe("destroyed");
+  });
+
+  test("forceLossForTesting() loses the device on another thread and lost settles", async () => {
+    const d = await device();
+    (d as unknown as { forceLossForTesting(): void }).forceLossForTesting();
+    const info = await d.lost;
+    expect(info.reason).toBe("unknown");
+    expect(info.message).toBe("forceLossForTesting");
+  });
+
+  test("an error raised on another thread reaches uncapturederror without another call", async () => {
+    const d = await device();
+    const caught = new Promise<string>((resolve) => {
+      d.onuncapturederror = (event) => {
+        event.preventDefault();
+        resolve((event as unknown as { error: { message: string } }).error.message);
+      };
+    });
+    Probe.failOffThread((d as unknown as Record<symbol, number>)[Symbol.for("nsh-webgpu.handle")]);
+    expect((await caught).length > 0).toBe(true);
   });
 
   test("destroy() releases the native device; its objects still behave as a lost device's", async () => {

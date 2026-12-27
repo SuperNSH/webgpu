@@ -1,10 +1,10 @@
 use std::{
-    cell::RefCell,
     ops::Deref,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use nsh_core::{JsonValue, prelude::*};
@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::{
     api::{features, limits},
-    error::{ErrorSink, GpuError, GpuErrorKind, guard},
+    error::{ErrorSink, GpuError, GpuErrorKind, NativeError, guard, post_lost},
     pipeline_cache::DevicePipelineCache,
     pump,
     registry::{self, Id},
@@ -221,11 +221,7 @@ fn retired() -> MutexGuard<'static, FxHashMap<Id, DeviceEntry>> {
     RETIRED.lock()
 }
 
-thread_local! {
-    #[allow(clippy::missing_const_for_thread_local)]
-    static LOST: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
-        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
-}
+const FORCED_LOSS: &str = "forceLossForTesting";
 
 impl DeviceEntry {
     #[cfg(test)]
@@ -268,7 +264,7 @@ impl DeviceEntry {
             let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
             if install_callbacks {
                 errors.install(&device);
-                Self::forward_lost(&device, id, Arc::clone(&lost));
+                Self::forward_lost(&device, Arc::clone(&errors), Arc::clone(&lost));
             }
             DeviceEntry(Arc::new(DeviceInner {
                 id,
@@ -288,19 +284,25 @@ impl DeviceEntry {
         })
     }
 
-    fn forward_lost(device: &wgpu::Device, id: Id, lost_slot: Arc<Mutex<Option<LostInfo>>>) {
+    fn forward_lost(
+        device: &wgpu::Device,
+        errors: Arc<ErrorSink>,
+        lost_slot: Arc<Mutex<Option<LostInfo>>>,
+    ) {
         device.set_device_lost_callback(move |reason, message| {
-            let reason = match reason {
-                wgpu::DeviceLostReason::Destroyed => "destroyed",
-                _ => "unknown",
+            let info = if errors.forced_loss() {
+                ("unknown".to_owned(), FORCED_LOSS.to_owned())
+            } else {
+                let reason = match reason {
+                    wgpu::DeviceLostReason::Destroyed => "destroyed",
+                    _ => "unknown",
+                };
+                (reason.to_owned(), message)
             };
-            let info = (reason.to_owned(), message);
-            lost_slot.lock().get_or_insert(info.clone());
-            let _ = LOST.try_with(|l| {
-                if let Some(listener) = l.borrow_mut().remove(&id) {
-                    listener.post(info);
-                }
-            });
+            let info = lost_slot.lock().get_or_insert(info).clone();
+            if !post_lost(errors.device(), info) {
+                errors.wake();
+            }
         });
     }
 
@@ -375,6 +377,7 @@ impl WgpuDevice {
         #[args(kind, message)] listener: Callback<(String, String)>,
     ) {
         ErrorSink::listen(device, listener);
+        watch(device);
     }
 
     pub fn take_uncaptured_errors(device: u32) -> Result<Vec<JsonValue>, String> {
@@ -389,7 +392,36 @@ impl WgpuDevice {
     }
 
     pub fn on_lost(device: u32, #[args(reason, message)] listener: Callback<(String, String)>) {
-        LOST.with(|l| l.borrow_mut().insert(device, listener));
+        ErrorSink::listen_lost(device, listener);
+        watch(device);
+    }
+
+    pub fn force_loss(device: u32) -> Result<(), String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            if entry.lost.lock().is_some() {
+                return Ok(());
+            }
+            entry.errors.force_loss();
+            entry.memory.lock().clear();
+            let lost = Arc::clone(&entry.lost);
+            let errors = Arc::clone(&entry.errors);
+            let device = entry.device.clone();
+            std::thread::Builder::new()
+                .name("nsh-webgpu loss".into())
+                .spawn(move || {
+                    device.destroy();
+                    let _ = device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(Duration::from_secs(5)),
+                    });
+                    lost.lock()
+                        .get_or_insert_with(|| ("unknown".into(), FORCED_LOSS.into()));
+                    errors.wake();
+                })
+                .map_err(|e| NativeError::operation(format!("forceLossForTesting: {e}")))?;
+            Ok(())
+        })
     }
 
     pub fn lost_info(device: u32) -> Result<JsonValue, String> {
@@ -464,7 +496,8 @@ impl WgpuDevice {
                 .lock()
                 .get_or_insert_with(|| ("destroyed".into(), String::new()));
             entry.errors.silence();
-            forget_listeners(device);
+            entry.errors.close();
+            ErrorSink::forget(device);
             crate::api::canvas_context::forget_shown(device);
             if let Some(entry) = registry::take::<DeviceEntry>(device) {
                 retired().insert(device, entry);
@@ -474,9 +507,12 @@ impl WgpuDevice {
     }
 
     pub fn release(device: u32) -> Result<(), String> {
-        forget_listeners(device);
+        ErrorSink::forget(device);
         crate::api::canvas_context::forget_shown(device);
         guard(|| {
+            if let Ok(entry) = DeviceEntry::get(device) {
+                entry.errors.close();
+            }
             let entry = retired().remove(&device);
             drop(entry);
             registry::release(device);
@@ -490,13 +526,10 @@ impl WgpuDevice {
     }
 }
 
-fn forget_listeners(device: Id) {
-    ErrorSink::forget(device);
-    let listener = LOST
-        .try_with(|l| l.borrow_mut().remove(&device))
-        .ok()
-        .flatten();
-    drop(listener);
+fn watch(device: Id) {
+    if let Ok(entry) = DeviceEntry::get(device) {
+        entry.errors.watch(Arc::clone(&entry.lost));
+    }
 }
 
 #[cfg(test)]
@@ -730,6 +763,41 @@ mod tests {
         assert_eq!(destroyed["buffers"], 0);
 
         WgpuDevice::release(device).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_error_or_loss_on_another_thread_wakes_the_listener() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let id = DeviceEntry::register(device.clone(), queue, None);
+        let entry = DeviceEntry::get(id).unwrap();
+        let (errors, lost) = (Arc::clone(&entry.errors), Arc::clone(&entry.lost));
+        drop(entry);
+        let wait = || pollster::block_on(std::future::poll_fn(|cx| errors.poll_events(&lost, cx)));
+        let failing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: false,
+            });
+        });
+        let (got, lost_now) = wait().expect("the device is open");
+        failing.join().unwrap();
+        assert_eq!(got[0].kind, crate::error::GpuErrorKind::Validation);
+        assert_eq!(lost_now, None);
+        super::WgpuDevice::force_loss(id).unwrap();
+        let (got, lost_now) = wait().expect("the device is open");
+        assert!(got.is_empty());
+        assert_eq!(
+            lost_now,
+            Some(("unknown".into(), "forceLossForTesting".into()))
+        );
+        super::WgpuDevice::release(id).unwrap();
+        assert_eq!(wait(), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

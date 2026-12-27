@@ -1,11 +1,13 @@
 use std::{
     cell::RefCell,
     fmt,
+    future::poll_fn,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    task::{Context, Poll, Waker},
 };
 
 use nsh_core::prelude::*;
@@ -156,12 +158,33 @@ pub(crate) struct ErrorSink {
     scopes: Mutex<Vec<Scope>>,
     pending: Mutex<Vec<GpuError>>,
     silenced: AtomicBool,
+    waiting: Mutex<Vec<Waker>>,
+    closed: AtomicBool,
+    lost_sent: AtomicBool,
+    watcher: AtomicU64,
+    forced_loss: AtomicBool,
 }
+
+pub(crate) type Events = (Vec<GpuError>, Option<(String, String)>);
 
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
     static UNCAPTURED: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
         const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static LOST: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
+        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
+}
+
+pub(crate) fn post_lost(device: Id, info: (String, String)) -> bool {
+    LOST.try_with(|l| {
+        l.borrow_mut()
+            .remove(&device)
+            .map(|listener| listener.post(info))
+    })
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 impl ErrorSink {
@@ -171,6 +194,11 @@ impl ErrorSink {
             scopes: Mutex::new(Vec::new()),
             pending: Mutex::new(Vec::new()),
             silenced: AtomicBool::new(false),
+            waiting: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
+            lost_sent: AtomicBool::new(false),
+            watcher: AtomicU64::new(0),
+            forced_loss: AtomicBool::new(false),
         })
     }
 
@@ -196,6 +224,53 @@ impl ErrorSink {
             .is_some();
         if !delivered {
             self.pending.lock().push(error);
+            self.wake();
+        }
+    }
+
+    pub(crate) fn device(&self) -> Id {
+        self.device
+    }
+
+    pub(crate) fn force_loss(&self) {
+        self.forced_loss.store(true, Ordering::SeqCst);
+        self.silence();
+    }
+
+    pub(crate) fn forced_loss(&self) -> bool {
+        self.forced_loss.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn wake(&self) {
+        let waiting = std::mem::take(&mut *self.waiting.lock());
+        waiting.into_iter().for_each(Waker::wake);
+    }
+
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    pub(crate) fn poll_events(
+        &self,
+        lost: &Mutex<Option<(String, String)>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Events>> {
+        let mut waiting = self.waiting.lock();
+        let errors = self.take_pending();
+        let lost = lost
+            .lock()
+            .clone()
+            .filter(|_| !self.lost_sent.swap(true, Ordering::SeqCst));
+        if !errors.is_empty() || lost.is_some() {
+            Poll::Ready(Some((errors, lost)))
+        } else if self.closed.load(Ordering::SeqCst) {
+            Poll::Ready(None)
+        } else {
+            if !waiting.iter().any(|w| w.will_wake(cx.waker())) {
+                waiting.push(cx.waker().clone());
+            }
+            Poll::Pending
         }
     }
 
@@ -228,6 +303,48 @@ impl ErrorSink {
             .ok()
             .flatten();
         drop(listener);
+        let listener = LOST
+            .try_with(|l| l.borrow_mut().remove(&device))
+            .ok()
+            .flatten();
+        drop(listener);
+    }
+
+    pub(crate) fn watch(self: &Arc<Self>, lost: Arc<Mutex<Option<(String, String)>>>) {
+        let watcher = self.watcher.fetch_add(1, Ordering::SeqCst) + 1;
+        self.wake();
+        let sink = Arc::clone(self);
+        Owner::detached().run(|| {
+            spawn(async move {
+                let next = |cx: &mut Context<'_>| {
+                    if sink.watcher.load(Ordering::SeqCst) == watcher {
+                        sink.poll_events(&lost, cx)
+                    } else {
+                        Poll::Ready(None)
+                    }
+                };
+                while let Some((errors, lost_now)) = poll_fn(next).await {
+                    sink.deliver(errors, lost_now);
+                }
+            });
+        });
+    }
+
+    fn deliver(&self, errors: Vec<GpuError>, lost: Option<(String, String)>) {
+        UNCAPTURED.with(|listeners| {
+            if let Some(listener) = listeners.borrow().get(&self.device) {
+                for error in errors {
+                    listener.post((error.kind.as_str().to_owned(), error.message));
+                }
+            }
+        });
+        if let Some(info) = lost {
+            post_lost(self.device, info);
+        }
+    }
+
+    pub(crate) fn listen_lost(device: Id, listener: Callback<(String, String)>) {
+        LOST.with(|l| l.borrow_mut().insert(device, listener));
     }
 
     pub(crate) fn silence(&self) {

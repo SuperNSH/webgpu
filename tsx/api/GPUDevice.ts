@@ -153,7 +153,8 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   }
 
   forceLossForTesting(): undefined {
-    return unsupported("GPUDevice.forceLossForTesting (wgpu cannot lose a device on request)");
+    call(() => WgpuDevice.forceLoss(this[HANDLE]));
+    return undefined;
   }
 
   createBindGroupLayout(descriptor: GPUBindGroupLayoutDescriptor): GPUBindGroupLayout {
