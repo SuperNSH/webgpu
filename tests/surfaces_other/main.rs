@@ -35,6 +35,12 @@ fn device() -> u32 {
     block(WgpuAdapter::request_device(adapter, json!({}))).expect("requestDevice")
 }
 
+// why: WARP on Windows 11 arm64 (d3d10warp.dll 10.0.26100.4343) faulted with these tests drawing at once.
+fn alone() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    cfg!(windows).then(|| ALONE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 const GRADIENT_WGSL: &str = "
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -94,6 +100,7 @@ fn close(actual: &[u8], expected: &[u8]) -> bool {
 
 #[test]
 fn reads_back_a_texture_whose_rows_need_padding() {
+    let _alone = alone();
     let device = device();
     let texture = WgpuTexture::create(
         device,
@@ -115,6 +122,7 @@ fn reads_back_a_texture_whose_rows_need_padding() {
 
 #[test]
 fn reads_back_bgra_in_its_own_byte_order_and_swizzles_on_request() {
+    let _alone = alone();
     let device = device();
     let texture = WgpuTexture::create(
         device,
@@ -139,6 +147,7 @@ fn reads_back_bgra_in_its_own_byte_order_and_swizzles_on_request() {
 
 #[test]
 fn reads_a_texture_synchronously_into_a_reused_buffer() {
+    let _alone = alone();
     let device = device();
     let mut pixels = Vec::new();
     for (width, height) in [(13, 7), (64, 2), (13, 7)] {
@@ -156,6 +165,7 @@ fn reads_a_texture_synchronously_into_a_reused_buffer() {
 
 #[test]
 fn refuses_to_read_a_texture_without_copy_src() {
+    let _alone = alone();
     let device = device();
     let texture = WgpuTexture::create(
         device,
@@ -171,6 +181,7 @@ fn refuses_to_read_a_texture_without_copy_src() {
 
 #[test]
 fn an_offscreen_context_keeps_its_texture_for_a_frame() {
+    let _alone = alone();
     let device = device();
     let context = 9_001;
     let err = WgpuOffscreenCanvas::current_texture(context).unwrap_err();
@@ -201,6 +212,7 @@ fn an_offscreen_context_keeps_its_texture_for_a_frame() {
 
 #[test]
 fn a_presenting_view_gets_each_presented_frame_at_its_size() {
+    let _alone = alone();
     let device = device();
     let context = 9_002;
     let (tx, rx) = mpsc::channel::<Frame>();
@@ -246,6 +258,7 @@ fn a_presenting_view_gets_each_presented_frame_at_its_size() {
 
 #[test]
 fn a_canvas_context_without_a_surface_presents_to_its_presenting_view() {
+    let _alone = alone();
     let device = device();
     let context = WgpuCanvasContext::allocate_context_id();
     let (tx, rx) = mpsc::channel::<Frame>();
