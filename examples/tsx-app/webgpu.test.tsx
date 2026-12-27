@@ -177,6 +177,31 @@ describe("GPUDevice", () => {
     expect((await caught).length > 0).toBe(true);
   });
 
+  test("a render pass takes a GPUTexture as view, resolveTarget and depth-stencil view", async () => {
+    const d = await device();
+    const target = (format: GPUTextureFormat, usage: number, sampleCount = 1) =>
+      d.createTexture({ size: [64, 1], format, usage, sampleCount });
+    const color = target("rgba8unorm", GPUTextureUsage.RENDER_ATTACHMENT, 4);
+    const resolve = target("rgba8unorm", GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
+    const depth = target("depth24plus", GPUTextureUsage.RENDER_ATTACHMENT, 4);
+    const read = d.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    d.pushErrorScope("validation");
+    const encoder = d.createCommandEncoder();
+    encoder
+      .beginRenderPass({
+        colorAttachments: [
+          { view: color, resolveTarget: resolve, clearValue: [1, 0, 0, 1], loadOp: "clear", storeOp: "discard" },
+        ],
+        depthStencilAttachment: { view: depth, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
+      })
+      .end();
+    encoder.copyTextureToBuffer({ texture: resolve }, { buffer: read, bytesPerRow: 256 }, [64, 1]);
+    d.queue.submit([encoder.finish()]);
+    expect(await d.popErrorScope()).toBe(null);
+    await read.mapAsync(GPUMapMode.READ);
+    expect(Array.from(new Uint8Array(read.getMappedRange()).slice(0, 4))).toEqual([255, 0, 0, 255]);
+  });
+
   test("destroy() releases the native device; its objects still behave as a lost device's", async () => {
     const handle = Symbol.for("nsh-webgpu.handle");
     const idOf = (d: GPUDevice) => (d as unknown as Record<symbol, number>)[handle];
