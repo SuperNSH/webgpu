@@ -13,7 +13,7 @@ use crate::{
         pipeline_layout::PipelineLayoutEntry, shader_module::ShaderModuleEntry,
     },
     convert::{de, parse},
-    error::{NativeError, guard, in_pipeline_scopes},
+    error::{NativeError, explaining_internal_errors, guard, in_pipeline_scopes},
     registry::{self, Id},
 };
 
@@ -454,7 +454,10 @@ impl WgpuRenderPipeline {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
             let prepared = prepare(&entry, descriptor)?;
-            let pipeline = prepared.build();
+            let (pipeline, error) = explaining_internal_errors(&entry.device, || prepared.build());
+            if let Some((kind, message)) = error {
+                entry.report(kind, message);
+            }
             if let Some(cache) = &entry.pipeline_cache {
                 cache.mark_dirty();
             }

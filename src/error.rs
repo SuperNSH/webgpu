@@ -370,6 +370,38 @@ impl PipelineError {
     }
 }
 
+// why: naga's HLSL writer cannot emit a var<immediate> that is not a struct (gfx-rs/wgpu#5683).
+fn explain_internal(message: String) -> (GpuErrorKind, String) {
+    if message.contains("has non-struct type") {
+        let message = format!(
+            "Direct3D 12 needs a struct type for var<immediate>; wrap the type, as in struct Immediates {{ value: vec4u }} ({message})"
+        );
+        (GpuErrorKind::Validation, message)
+    } else {
+        (GpuErrorKind::Internal, message)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn explaining_internal_errors<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> (T, Option<(GpuErrorKind, String)>) {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let made = f();
+    let error = pollster::block_on(internal.pop())
+        .map(|error| explain_internal(GpuError::from(error).message));
+    (made, error)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn explaining_internal_errors<T>(
+    _device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> (T, Option<(GpuErrorKind, String)>) {
+    (f(), None)
+}
+
 pub(crate) fn in_pipeline_scopes<T>(
     device: &wgpu::Device,
     f: impl FnOnce() -> T,
@@ -396,7 +428,7 @@ pub(crate) fn in_pipeline_scopes<T>(
     if let Some(error) = internal {
         return Err(PipelineError {
             reason: "internal",
-            message: GpuError::from(error).message,
+            message: explain_internal(GpuError::from(error).message).1,
         });
     }
     Ok(made)
