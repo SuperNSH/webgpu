@@ -126,6 +126,26 @@ describe("GPUDevice", () => {
     }
   });
 
+  test("a render bundle with unbalanced debug groups is invalid", async () => {
+    const d = await device();
+    const finish = async (record: (encoder: GPURenderBundleEncoder) => void) => {
+      d.pushErrorScope("validation");
+      const encoder = d.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] });
+      record(encoder as unknown as GPURenderBundleEncoder);
+      encoder.finish();
+      return (await d.popErrorScope())?.message ?? null;
+    };
+    expect(
+      await finish((e) => {
+        e.pushDebugGroup("frame");
+        e.insertDebugMarker("here");
+        e.popDebugGroup();
+      }),
+    ).toBe(null);
+    expect(await finish((e) => e.pushDebugGroup("frame"))).toBe("finish: a debug group is still open");
+    expect(await finish((e) => e.popDebugGroup())).toBe("finish: popDebugGroup: no debug group is open");
+  });
+
   test("createRenderPipelineAsync rejects with a GPUPipelineError", async () => {
     const d = await device();
     const module = d.createShaderModule({ code: "@vertex fn main() -> @builtin(position) vec4f { return vec4f(); }" });
