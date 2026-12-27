@@ -13,7 +13,7 @@ use crate::{
     api::{device::DeviceEntry, texture::TextureEntry, texture_view::TextureViewEntry},
     color::{self, Convert, Converter, Show},
     convert::{de, parse, texture_format_name},
-    error::{ErrorName, GpuErrorKind, NativeError, guard},
+    error::{ErrorName, GpuError, GpuErrorKind, NativeError, guard},
     registry::{self, Entry, Id},
     surface::{offscreen, views},
 };
@@ -685,7 +685,7 @@ pub fn surface_attached(context_id: u32) {
         } else {
             wgpu::TextureUsages::empty()
         };
-        configure_view(context_id, &view.surface, &config, extra, caps.as_ref());
+        configure_view(context_id, &view.surface, &config, extra, caps.as_ref())?;
         if let Some((offscreen, offscreen_view)) = blit {
             let outcome = blit_and_present(
                 context_id,
@@ -886,10 +886,11 @@ fn configure_view(
     config: &Config,
     extra: wgpu::TextureUsages,
     caps: Option<&wgpu::SurfaceCapabilities>,
-) {
-    reconfigure(context_id, surface, config, extra, caps);
+) -> Result<(), NativeError> {
+    reconfigure(context_id, surface, config, extra, caps)?;
     #[cfg(all(feature = "surfaces", windows))]
     crate::surface::windows::buffer_size(context_id, config.width, config.height);
+    Ok(())
 }
 
 fn reconfigure(
@@ -898,12 +899,35 @@ fn reconfigure(
     config: &Config,
     extra: wgpu::TextureUsages,
     caps: Option<&wgpu::SurfaceCapabilities>,
-) {
+) -> Result<(), NativeError> {
     expire_frames(context_id);
     if let Some(before) = views::configured_with(context_id, surface, &config.device) {
         release_swap_chain(surface, &before);
     }
-    surface.configure(&config.device, &config.surface(surface, extra, caps));
+    let wanted = config.surface(surface, extra, caps);
+    let scopes = [
+        wgpu::ErrorFilter::Validation,
+        wgpu::ErrorFilter::Internal,
+        wgpu::ErrorFilter::OutOfMemory,
+    ]
+    .map(|filter| config.device.push_error_scope(filter));
+    surface.configure(&config.device, &wanted);
+    let failed = scopes.into_iter().rev().fold(None, |failed, scope| {
+        pollster::block_on(scope.pop()).or(failed)
+    });
+    let Some(error) = failed else {
+        return Ok(());
+    };
+    // why: wgpu panics in get_current_texture on a surface that no configure ever succeeded on.
+    if let Some(ctx) = contexts().get_mut(&context_id)
+        && ctx.shows(surface)
+    {
+        ctx.configured = None;
+    }
+    Err(NativeError::operation(format!(
+        "the canvas surface cannot be configured: {}",
+        GpuError::from(error).message
+    )))
 }
 
 fn release_swap_chain(surface: &wgpu::Surface<'static>, device: &wgpu::Device) {
@@ -992,13 +1016,16 @@ fn show_waiting(context: u32) -> bool {
             current.shown = config.shown.clone();
             ctx.configured = Some(Arc::clone(&view.surface));
         }
-        configure_view(
+        if let Err(error) = configure_view(
             context,
             &view.surface,
             &config,
             wgpu::TextureUsages::COPY_DST,
             caps.as_ref(),
-        );
+        ) {
+            log_error(context, &String::from(error));
+            return false;
+        }
     }
     let outcome = blit_and_present(context, &view.surface, &config, &offscreen, &offscreen_view);
     if outcome.done {
@@ -1373,7 +1400,7 @@ impl WgpuCanvasContext {
                     };
                     current.shown = config.shown.clone();
                 }
-                configure_view(
+                let configured = configure_view(
                     context,
                     &view.surface,
                     &config,
@@ -1381,6 +1408,7 @@ impl WgpuCanvasContext {
                     caps.as_ref(),
                 );
                 drop(busy);
+                configured?;
             }
             Ok(())
         })
@@ -1602,10 +1630,10 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
                     &config,
                     wgpu::TextureUsages::empty(),
                     caps.as_ref(),
-                );
+                )?;
             }
         } else if configure_surface {
-            configure_view(context, s, &config, wgpu::TextureUsages::empty(), None);
+            configure_view(context, s, &config, wgpu::TextureUsages::empty(), None)?;
         }
     }
     if surface_gone {
@@ -1747,7 +1775,11 @@ fn acquire(
     acquire_with(
         extra,
         || surface.get_current_texture(),
-        |extra| reconfigure(context_id, surface, config, extra, None),
+        |extra| {
+            if let Err(error) = reconfigure(context_id, surface, config, extra, None) {
+                log_error(context_id, &String::from(error));
+            }
+        },
     )
 }
 
