@@ -1,6 +1,7 @@
 use std::{io::Cursor, sync::Arc};
 
 use image::{ImageDecoder, metadata::Orientation};
+use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 use nsh_core::{JsonValue, prelude::*};
 use serde::Deserialize;
 use serde_json::json;
@@ -85,7 +86,6 @@ struct Options {
     #[serde(default)]
     resize_quality: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
     color_space_conversion: Option<String>,
 }
 
@@ -305,7 +305,38 @@ fn finish(
     })
 }
 
-fn load(bytes: &[u8], oriented: bool) -> image::ImageResult<image::DynamicImage> {
+fn to_srgb(rgba: &mut [u8], icc: &[u8]) {
+    let Ok(profile) = ColorProfile::new_from_slice(icc) else {
+        return;
+    };
+    let gray: Vec<u8>;
+    let (layout, source) = match profile.color_space {
+        DataColorSpace::Rgb => (Layout::Rgba, &*rgba),
+        DataColorSpace::Gray => {
+            gray = rgba.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
+            (Layout::GrayAlpha, gray.as_slice())
+        }
+        _ => return,
+    };
+    let mut converted = vec![0; rgba.len()];
+    let done = profile
+        .create_transform_8bit(
+            layout,
+            &ColorProfile::new_srgb(),
+            Layout::Rgba,
+            TransformOptions::default(),
+        )
+        .and_then(|transform| transform.transform(source, &mut converted));
+    if done.is_ok() {
+        rgba.copy_from_slice(&converted);
+    }
+}
+
+fn load(
+    bytes: &[u8],
+    oriented: bool,
+    managed: bool,
+) -> image::ImageResult<(image::DynamicImage, Option<Vec<u8>>)> {
     let mut decoder = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()?
         .into_decoder()?;
@@ -315,21 +346,28 @@ fn load(bytes: &[u8], oriented: bool) -> image::ImageResult<image::DynamicImage>
         .then(|| decoder.orientation().ok())
         .flatten()
         .unwrap_or(Orientation::NoTransforms);
+    let icc = managed
+        .then(|| decoder.icc_profile().ok().flatten())
+        .flatten();
     let mut decoded = image::DynamicImage::from_decoder(decoder)?;
     decoded.apply_orientation(orientation);
-    Ok(decoded)
+    Ok((decoded, icc))
 }
 
 pub fn decode_bitmap(bytes: &[u8], options: JsonValue) -> Result<ImageBitmapEntry, NativeError> {
     let options: Options = parse("ImageBitmapOptions", options)?;
-    let from_image = options.image_orientation.as_deref() == Some("from-image");
-    let decoded = load(bytes, from_image).map_err(|e| {
+    let oriented = options.image_orientation.as_deref() != Some("none");
+    let managed = options.color_space_conversion.as_deref() != Some("none");
+    let (decoded, icc) = load(bytes, oriented, managed).map_err(|e| {
         invalid_state(format!(
             "createImageBitmap: the source image could not be decoded ({e})"
         ))
     })?;
     let has_alpha = decoded.color().has_alpha();
-    let rgba = decoded.to_rgba8();
+    let mut rgba = decoded.to_rgba8();
+    if let Some(icc) = icc {
+        to_srgb(&mut rgba, &icc);
+    }
     let (width, height) = rgba.dimensions();
     finish(
         Image {
@@ -573,6 +611,42 @@ mod tests {
                     .map_or(0, |v| v.min(255) as u8);
                 assert_eq!(unpremultiply(value, alpha), divided, "{value} / {alpha}");
             }
+        }
+    }
+
+    #[test]
+    fn an_embedded_profile_is_converted_to_srgb_unless_turned_off() {
+        use image::ImageEncoder;
+
+        let icc = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder
+            .write_image(&[200, 100, 50, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let managed = decode_bitmap(&png, serde_json::json!(null)).unwrap();
+        assert!(managed.pixels[0] > 205, "{:?}", managed.pixels);
+        assert!(managed.pixels[2] < 47, "{:?}", managed.pixels);
+        let raw =
+            decode_bitmap(&png, serde_json::json!({ "colorSpaceConversion": "none" })).unwrap();
+        assert_eq!(*raw.pixels, [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn gif_and_bmp_decode() {
+        for format in [image::ImageFormat::Gif, image::ImageFormat::Bmp] {
+            let mut bytes = Vec::new();
+            image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+                .unwrap()
+                .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+                .unwrap();
+            let bitmap = decode_bitmap(&bytes, serde_json::json!(null)).unwrap();
+            assert_eq!(
+                *bitmap.pixels,
+                [255, 0, 0, 255, 0, 0, 255, 255],
+                "{format:?}"
+            );
         }
     }
 

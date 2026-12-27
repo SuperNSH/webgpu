@@ -458,7 +458,7 @@ fn jpeg_with_orientation(orientation: u8) -> Vec<u8> {
 }
 
 #[test]
-fn from_image_applies_the_exif_orientation() {
+fn the_exif_orientation_applies_unless_it_is_none() {
     let bytes = jpeg_with_orientation(6);
     let made = |options: Value| {
         let bitmap = block(WgpuImageBitmap::decode(Bytes(bytes.clone()), options)).unwrap();
@@ -471,15 +471,15 @@ fn from_image_applies_the_exif_orientation() {
     };
     let is_red = |pixels: &[u8], at: usize| pixels[at * 4] > 200 && pixels[at * 4 + 2] < 55;
 
-    let ((w, h), pixels) = made(json!({ "imageOrientation": "from-image" }));
-    assert_eq!((w, h), (16, 32));
-    assert!(is_red(&pixels, 4 * w + 12), "the top, once turned");
-    assert!(!is_red(&pixels, 28 * w + 4), "the bottom, once turned");
-
-    for as_stored in [json!(null), json!({ "imageOrientation": "none" })] {
-        let ((w, h), pixels) = made(as_stored);
-        assert_eq!((w, h), (32, 16));
-        assert!(is_red(&pixels, 12 * w + 4), "the left");
-        assert!(!is_red(&pixels, 4 * w + 28), "the right");
+    for turned in [json!(null), json!({ "imageOrientation": "from-image" })] {
+        let ((w, h), pixels) = made(turned);
+        assert_eq!((w, h), (16, 32));
+        assert!(is_red(&pixels, 4 * w + 12), "the top, once turned");
+        assert!(!is_red(&pixels, 28 * w + 4), "the bottom, once turned");
     }
+
+    let ((w, h), pixels) = made(json!({ "imageOrientation": "none" }));
+    assert_eq!((w, h), (32, 16));
+    assert!(is_red(&pixels, 12 * w + 4), "the left");
+    assert!(!is_red(&pixels, 4 * w + 28), "the right");
 }

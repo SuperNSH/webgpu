@@ -1878,6 +1878,7 @@ dependencies = [
  "bytemuck",
  "image",
  "log",
+ "moxcms",
  "nsh-core",
  "nsh-platform-android",
  "nsh-platform-ios",
