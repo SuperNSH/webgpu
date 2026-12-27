@@ -466,11 +466,7 @@ impl WgpuDevice {
                 memory.depth_stencil_textures,
             );
             drop(memory);
-            // why: wgpu 30's generate_allocator_report returns None on Metal and GL.
-            let (allocated, used) = match entry.device.generate_allocator_report() {
-                Some(report) => (report.total_reserved_bytes, report.total_allocated_bytes),
-                None => (0, 0),
-            };
+            let (allocated, used) = allocator_bytes(&entry.device);
             Ok(json!({
                 "textures": textures,
                 "buffers": buffers,
@@ -524,6 +520,18 @@ impl WgpuDevice {
         let destroyed = retired().len();
         (registry::count::<DeviceEntry>() + destroyed) as u32
     }
+}
+
+fn allocator_bytes(device: &wgpu::Device) -> (u64, u64) {
+    // why: wgpu 30's generate_allocator_report returns None on Metal and GL, and GL has no memory query.
+    if let Some(report) = device.generate_allocator_report() {
+        return (report.total_reserved_bytes, report.total_allocated_bytes);
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(bytes) = crate::interop::apple::allocated_bytes(device) {
+        return (bytes, bytes);
+    }
+    (0, 0)
 }
 
 fn watch(device: Id) {
@@ -736,7 +744,9 @@ mod tests {
         );
         assert!(during["buffers"].as_u64().unwrap() - before["buffers"].as_u64().unwrap() >= 4096);
         assert!(during["allocated"].as_u64().unwrap() >= during["used"].as_u64().unwrap());
-        if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+        if backend == wgpu::Backend::Metal {
+            assert!(during["allocated"].as_u64().unwrap() > 0);
+        } else if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
             assert_eq!(during["allocated"], 0);
             assert_eq!(during["used"], 0);
         }

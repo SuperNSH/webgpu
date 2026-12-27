@@ -63,6 +63,18 @@ pub(crate) enum DrawCommand {
     SetImmediates(u32, Box<[u8]>),
 }
 
+impl DrawCommand {
+    pub(crate) fn is_draw(&self) -> bool {
+        matches!(
+            self,
+            DrawCommand::Draw(..)
+                | DrawCommand::DrawIndexed(..)
+                | DrawCommand::DrawIndirect(..)
+                | DrawCommand::DrawIndexedIndirect(..)
+        )
+    }
+}
+
 impl Command for DrawCommand {
     fn bind_offsets(&mut self) -> Option<&mut Offsets> {
         match self {
@@ -80,10 +92,28 @@ pub(crate) enum RenderCommand {
     SetStencilReference(u32),
     BeginOcclusionQuery(u32),
     EndOcclusionQuery,
-    ExecuteBundles(Box<[wgpu::RenderBundle]>),
+    ExecuteBundles(Box<[wgpu::RenderBundle]>, u64),
     PushDebugGroup(Box<str>),
     PopDebugGroup,
     InsertDebugMarker(Box<str>),
+}
+
+impl RenderCommand {
+    fn draws(&self) -> u64 {
+        match self {
+            RenderCommand::Draw(draw) => u64::from(draw.is_draw()),
+            RenderCommand::ExecuteBundles(_, draws) => *draws,
+            _ => 0,
+        }
+    }
+}
+
+fn over_draw_count<'a>(
+    commands: impl Iterator<Item = &'a RenderCommand>,
+    max: u64,
+) -> Option<String> {
+    let draws: u64 = commands.map(RenderCommand::draws).sum();
+    (draws > max).then(|| format!("end: {draws} draws are more than maxDrawCount {max}"))
 }
 
 impl Command for RenderCommand {
@@ -142,7 +172,7 @@ fn replay_command(pass: &mut wgpu::RenderPass<'_>, command: &RenderCommand, offs
         RenderCommand::SetStencilReference(r) => pass.set_stencil_reference(*r),
         RenderCommand::BeginOcclusionQuery(i) => pass.begin_occlusion_query(*i),
         RenderCommand::EndOcclusionQuery => pass.end_occlusion_query(),
-        RenderCommand::ExecuteBundles(b) => pass.execute_bundles(b.iter()),
+        RenderCommand::ExecuteBundles(b, _) => pass.execute_bundles(b.iter()),
         RenderCommand::PushDebugGroup(l) => pass.push_debug_group(l),
         RenderCommand::PopDebugGroup => pass.pop_debug_group(),
         RenderCommand::InsertDebugMarker(l) => pass.insert_debug_marker(l),
@@ -235,12 +265,19 @@ impl EndedPass {
         } = self;
         match commands {
             EndedCommands::Recorded(commands, offsets) => {
+                let error =
+                    error.or_else(|| over_draw_count(commands.iter(), target.max_draw_count));
                 command_encoder::unlock(encoder, error, |e| {
                     target.run(e, |p| replay(p, &commands, &offsets));
                 })
             }
             EndedCommands::Direct(mut decoded) => {
                 finalize_decoded(&mut error, &mut decoded.commands);
+                let made = decoded
+                    .commands
+                    .iter()
+                    .filter_map(|(_, made, _)| made.as_ref().ok());
+                let error = error.or_else(|| over_draw_count(made, target.max_draw_count));
                 command_encoder::unlock(encoder, error, |e| {
                     target.run(e, |p| {
                         for (_, made, _) in &decoded.commands {
@@ -700,12 +737,12 @@ impl RenderTables {
         Err(registry::missing::<BufferEntry>(id))
     }
 
-    fn bundle(&mut self, id: Id) -> Result<Option<wgpu::RenderBundle>, NativeError> {
+    fn bundle(&mut self, id: Id) -> Result<Option<(wgpu::RenderBundle, u64)>, NativeError> {
         let table = self
             .bundles
             .get_or_insert_with(registry::read_table::<RenderBundleEntry>);
         if let Some(entry) = table.get(id) {
-            return Ok(entry.bundle.clone());
+            return Ok(entry.bundle.clone().map(|b| (b, entry.draws)));
         }
         self.clear();
         Err(registry::missing::<RenderBundleEntry>(id))
@@ -901,12 +938,14 @@ fn decode(
             }
             let mut out = Vec::with_capacity(count);
             let mut invalid = None;
+            let mut draws = 0;
             for _ in 0..count {
                 let id = batch.u32()?;
                 match tables.bundle(id)? {
-                    Some(b) => {
+                    Some((b, bundle_draws)) => {
                         if invalid.is_none() {
                             out.push(b);
+                            draws += bundle_draws;
                         }
                     }
                     None => {
@@ -916,7 +955,7 @@ fn decode(
             }
             let made = match invalid {
                 Some(id) => Err(format!("render bundle {id} is invalid")),
-                None => Ok(RenderCommand::ExecuteBundles(out.into_boxed_slice())),
+                None => Ok(RenderCommand::ExecuteBundles(out.into_boxed_slice(), draws)),
             };
             ("executeBundles", made, 0..0)
         }
@@ -1172,13 +1211,19 @@ impl WgpuRenderPassEncoder {
     pub fn execute_bundles(pass: u32, bundles: Vec<u32>) -> Result<(), String> {
         rec(pass, "executeBundles", || {
             let mut out = Vec::with_capacity(bundles.len());
+            let mut draws = 0;
             for id in bundles {
-                match registry::get::<RenderBundleEntry>(id)?.bundle {
+                let entry = registry::get::<RenderBundleEntry>(id)?;
+                match entry.bundle {
                     Some(b) => out.push(b),
                     None => return Ok(Err(format!("render bundle {id} is invalid"))),
                 }
+                draws += entry.draws;
             }
-            Ok(Ok(RenderCommand::ExecuteBundles(out.into_boxed_slice())))
+            Ok(Ok(RenderCommand::ExecuteBundles(
+                out.into_boxed_slice(),
+                draws,
+            )))
         })
     }
 
@@ -1524,10 +1569,12 @@ mod tests {
         let bundle_id = registry::insert(RenderBundleEntry {
             bundle: Some(bundle),
             device: device_id,
+            draws: 0,
         });
         let invalid_bundle = registry::insert(RenderBundleEntry {
             bundle: None,
             device: device_id,
+            draws: 0,
         });
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -1583,7 +1630,7 @@ mod tests {
                 RenderCommand::BeginOcclusionQuery(0)
             ));
             assert!(matches!(p.commands[2], RenderCommand::EndOcclusionQuery));
-            assert!(matches!(&p.commands[3], RenderCommand::ExecuteBundles(b) if b.len() == 1));
+            assert!(matches!(&p.commands[3], RenderCommand::ExecuteBundles(b, _) if b.len() == 1));
             assert!(matches!(p.commands[4], RenderCommand::PopDebugGroup));
         })
         .unwrap();

@@ -17,6 +17,38 @@ pub(super) fn texture_ptr(texture: &wgpu::Texture) -> Option<*mut c_void> {
     Some(raw.cast_mut().cast())
 }
 
+pub(crate) fn allocated_bytes(device: &wgpu::Device) -> Option<u64> {
+    // SAFETY: the raw device is only queried, and it lives as long as `device`.
+    let hal = unsafe { device.as_hal::<Metal>() }?;
+    Some(hal.raw_device().currentAllocatedSize() as u64)
+}
+
+pub(crate) fn architecture(adapter: &wgpu::Adapter) -> Option<String> {
+    use objc2_metal::MTLGPUFamily as Family;
+
+    // SAFETY: the raw device is only queried, and it lives as long as `adapter`.
+    let hal = unsafe { adapter.as_hal::<Metal>() }?;
+    let device = hal.raw_device();
+    let apple = [
+        Family::Apple10,
+        Family::Apple9,
+        Family::Apple8,
+        Family::Apple7,
+        Family::Apple6,
+        Family::Apple5,
+        Family::Apple4,
+        Family::Apple3,
+        Family::Apple2,
+        Family::Apple1,
+    ];
+    match apple.into_iter().find(|f| device.supportsFamily(*f)) {
+        Some(family) => Some(format!("apple-{}", family.0 - 1000)),
+        None => device
+            .supportsFamily(Family::Mac2)
+            .then(|| "mac-2".to_owned()),
+    }
+}
+
 fn pixel_format(format: wgpu::TextureFormat) -> Option<MTLPixelFormat> {
     use wgpu::TextureFormat as F;
     Some(match format {

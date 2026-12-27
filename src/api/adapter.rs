@@ -19,6 +19,15 @@ use crate::{
 
 const SPEC_IMMEDIATE_SIZE: u32 = 64;
 
+fn architecture(adapter: &wgpu::Adapter) -> String {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(architecture) = crate::interop::apple::architecture(adapter) {
+        return architecture;
+    }
+    let _ = adapter;
+    String::new()
+}
+
 #[derive(Clone)]
 pub struct AdapterEntry {
     pub adapter: wgpu::Adapter,
@@ -184,7 +193,7 @@ impl WgpuAdapter {
             let (vk_driver_version, memory_heaps) = vulkan_details(&entry.adapter);
             Ok(json!({
                 "vendor": vendor_name(&info),
-                "architecture": "",
+                "architecture": architecture(&entry.adapter),
                 "device": if info.device == 0 { String::new() } else { format!("0x{:x}", info.device) },
                 "description": info.name,
                 "subgroupMinSize": info.subgroup_min_size,

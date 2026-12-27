@@ -38,7 +38,10 @@ describe("getGpuMemory", () => {
     expect(during.depthStencilTextures - before.depthStencilTextures).toBe(depthBytes);
     expect(during.buffers - before.buffers).toBeGreaterThanOrEqual(4096);
     expect(during.allocated).toBeGreaterThanOrEqual(during.used);
-    if (adapter.info.backend !== "vulkan" && adapter.info.backend !== "D3D12") {
+    if (adapter.info.backend === "metal") {
+      expect(during.allocated).toBeGreaterThan(0);
+      expect(during.used).toBe(during.allocated);
+    } else if (adapter.info.backend !== "vulkan" && adapter.info.backend !== "D3D12") {
       expect(during.allocated).toBe(0);
       expect(during.used).toBe(0);
     }

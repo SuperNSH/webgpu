@@ -60,3 +60,11 @@ describe("GPUAdapterInfo", () => {
     expect(describe(device.adapterInfo)).toEqual(fromAdapter);
   });
 });
+
+describe("architecture", () => {
+  test("names the GPU family on Metal and is empty elsewhere", async () => {
+    const adapter = (await navigator.gpu.requestAdapter())!;
+    if (adapter.info.backend === "metal") expect(adapter.info.architecture).toMatch(/^(apple-\d+|mac-2)$/);
+    else expect(adapter.info.architecture).toBe("");
+  });
+});

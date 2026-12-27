@@ -40,6 +40,7 @@ struct TextureViewDescriptor {
     #[serde(default)]
     base_array_layer: u32,
     array_layer_count: Option<u32>,
+    swizzle: Option<String>,
 }
 
 impl TextureViewEntry {
@@ -79,7 +80,19 @@ fn create_view(entry: &TextureEntry, desc: TextureViewDescriptor) -> Result<u32,
             "aspect: planes are not a valid GPUTextureAspect",
         ));
     }
-    let usage = if desc.usage & !SPEC_USAGE != 0 {
+    let swizzle = desc.swizzle.as_deref().unwrap_or("rgba");
+    if swizzle.len() != 4 || !swizzle.chars().all(|c| "rgba01".contains(c)) {
+        return Err(NativeError::type_error(format!(
+            "swizzle: '{swizzle}' is not four of r, g, b, a, 0 and 1"
+        )));
+    }
+    let usage = if swizzle != "rgba" {
+        DeviceEntry::get(entry.device)?.report(
+            GpuErrorKind::Validation,
+            format!("createView: swizzle '{swizzle}' needs texture-component-swizzle"),
+        );
+        Some(wgpu::TextureUsages::empty())
+    } else if desc.usage & !SPEC_USAGE != 0 {
         DeviceEntry::get(entry.device)?.report(
             GpuErrorKind::Validation,
             format!(

@@ -241,13 +241,15 @@ struct RenderPassDescriptor<'a> {
     depth_stencil_attachment: Option<DepthStencilAttachment>,
     occlusion_query_set: Option<Id>,
     timestamp_writes: Option<TimestampWrites>,
+    max_draw_count: Option<u64>,
 }
 
 impl<'a> FromJson<'a> for RenderPassDescriptor<'a> {
     fn from_json(value: &'a JsonValue) -> Result<Self, String> {
         let d = Dict::from_json(value)?;
-        let _: Option<f64> = d.opt("maxDrawCount")?;
+        let max_draw_count: Option<f64> = d.opt("maxDrawCount")?;
         Ok(Self {
+            max_draw_count: max_draw_count.map(|n| n as u64),
             label: d.or("label", "")?,
             color_attachments: d.req("colorAttachments")?,
             depth_stencil_attachment: d.opt("depthStencilAttachment")?,
@@ -285,8 +287,11 @@ pub(crate) struct OwnedDepthStencil {
     stencil_ops: Option<wgpu::Operations<u32>>,
 }
 
+const DEFAULT_MAX_DRAW_COUNT: u64 = 50_000_000;
+
 pub(crate) struct OwnedRenderPass {
     label: String,
+    pub(crate) max_draw_count: u64,
     colors: SmallVec<[Option<OwnedColorAttachment>; 4]>,
     depth_stencil: Option<OwnedDepthStencil>,
     pub(crate) occlusion: Option<QuerySetEntry>,
@@ -297,6 +302,7 @@ impl OwnedRenderPass {
     pub(crate) fn empty() -> Self {
         Self {
             label: String::new(),
+            max_draw_count: DEFAULT_MAX_DRAW_COUNT,
             colors: SmallVec::new(),
             depth_stencil: None,
             occlusion: None,
@@ -566,6 +572,7 @@ impl RenderPassDescriptor<'_> {
         Ok((
             OwnedRenderPass {
                 label: self.label.to_owned(),
+                max_draw_count: self.max_draw_count.unwrap_or(DEFAULT_MAX_DRAW_COUNT),
                 colors,
                 depth_stencil,
                 occlusion,
@@ -1032,6 +1039,7 @@ mod tests {
             depth_stencil_attachment: None,
             occlusion_query_set: None,
             timestamp_writes: None,
+            max_draw_count: None,
         }
         .resolve()
         .unwrap();

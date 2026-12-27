@@ -146,6 +146,56 @@ describe("GPUDevice", () => {
     expect(await finish((e) => e.popDebugGroup())).toBe("finish: popDebugGroup: no debug group is open");
   });
 
+  test("maxDrawCount counts the draws of the pass and of its bundles", async () => {
+    const d = await device();
+    const module = d.createShaderModule({
+      code: `@vertex fn vs() -> @builtin(position) vec4f { return vec4f(); }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(); }`,
+    });
+    const pipeline = d.createRenderPipeline({
+      layout: "auto",
+      vertex: { module },
+      fragment: { module, targets: [{ format: "rgba8unorm" }] },
+    });
+    const view = d
+      .createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      .createView();
+    const bundler = d.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] });
+    bundler.setPipeline(pipeline);
+    bundler.draw(3);
+    bundler.draw(3);
+    const bundle = bundler.finish();
+    const finish = async (maxDrawCount: number) => {
+      d.pushErrorScope("validation");
+      const encoder = d.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view, loadOp: "clear", storeOp: "store" }],
+        maxDrawCount,
+      });
+      pass.executeBundles([bundle]);
+      pass.setPipeline(pipeline);
+      pass.draw(3);
+      pass.end();
+      encoder.finish();
+      return (await d.popErrorScope())?.message ?? null;
+    };
+    expect(await finish(3)).toBe(null);
+    expect((await finish(2))?.includes("maxDrawCount 2")).toBe(true);
+  });
+
+  test("a swizzled texture view is refused without texture-component-swizzle", async () => {
+    const d = await device();
+    const texture = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING });
+    const view = (swizzle: string) => () => texture.createView({ swizzle } as GPUTextureViewDescriptor);
+    d.pushErrorScope("validation");
+    view("rgba")();
+    expect(await d.popErrorScope()).toBe(null);
+    d.pushErrorScope("validation");
+    view("bgr1")();
+    expect((await d.popErrorScope())?.message.includes("texture-component-swizzle")).toBe(true);
+    expect(view("xyzw")).toThrow(TypeError);
+  });
+
   test("createRenderPipelineAsync rejects with a GPUPipelineError", async () => {
     const d = await device();
     const module = d.createShaderModule({ code: "@vertex fn main() -> @builtin(position) vec4f { return vec4f(); }" });

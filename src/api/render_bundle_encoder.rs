@@ -337,6 +337,7 @@ fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> 
                 e.descriptor.clone(),
             )
         })?;
+    let draws = commands.iter().filter(|c| c.is_draw()).count() as u64;
     let entry = DeviceEntry::get(device)?;
     let problem = if finished {
         Some("finish: the render bundle encoder is already finished".to_owned())
@@ -379,7 +380,11 @@ fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> 
             }
         }
     };
-    Ok(registry::insert(RenderBundleEntry { bundle, device }))
+    Ok(registry::insert(RenderBundleEntry {
+        bundle,
+        device,
+        draws,
+    }))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
