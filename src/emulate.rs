@@ -155,8 +155,8 @@ fn encode(c: vec3f) -> vec3f {
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let at = floor(position.xy);
-    let from = params.basis.xy * at.x + params.basis.zw * at.y + params.offset;
-    var texel = textureLoad(source, vec2i(round(from)), 0);
+    let texel_at = params.basis.xy * at.x + params.basis.zw * at.y + params.offset;
+    var texel = textureLoad(source, vec2i(round(texel_at)), 0);
     if params.p3 != 0u {
         let light = mat3x3f(
             vec3f(0.8224621, 0.0331942, 0.0170827),
@@ -276,7 +276,19 @@ pub(crate) fn snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::without_external_textures;
+    use super::{COPY, without_external_textures};
+
+    #[test]
+    fn the_copy_shader_parses_and_validates() {
+        let module = naga::front::wgsl::parse_str(COPY)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(COPY)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("a valid copy shader");
+    }
 
     #[test]
     fn external_textures_become_2d_textures_with_a_level() {
