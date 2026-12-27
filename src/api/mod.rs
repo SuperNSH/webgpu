@@ -13,6 +13,7 @@ pub(crate) mod features;
 pub mod gpu;
 pub mod image_bitmap;
 pub(crate) mod limits;
+pub mod native_buffer;
 pub mod pipeline_layout;
 pub mod query_set;
 pub mod queue;

@@ -18,6 +18,9 @@ import {
   GPURenderBundleEncoder as RenderBundleEncoderClass,
   GPURenderPassEncoder as RenderPassClass,
   GPUTextureUsage,
+  createNativeBuffer,
+  createTestVideoFrame,
+  type NativeBuffer,
 } from "nsh-webgpu";
 
 async function device(): Promise<GPUDevice> {
@@ -550,5 +553,74 @@ describe("pass command batching", () => {
     pass.draw(3);
     errors.push((await d.popErrorScope())?.message ?? "none");
     expect(errors).toEqual(["draw: the render pass has ended"]);
+  });
+});
+
+describe("native buffers", () => {
+  type Mapped = NativeBuffer & { plane(index?: number): Uint8Array };
+  const made = (format: "rgba8unorm" | "bgra8unorm") => createNativeBuffer(2, 1, { format }) as Mapped;
+
+  test("shared texture memory renders into a buffer between beginAccess and endAccess", async () => {
+    const d = await device();
+    const buffer = made("rgba8unorm");
+    const memory = d.importSharedTextureMemory({ source: buffer });
+    const texture = memory.createTexture();
+    expect(() => memory.endAccess(texture)).toThrow("beginAccess was not called");
+    memory.beginAccess(texture, false);
+    const encoder = d.createCommandEncoder();
+    encoder
+      .beginRenderPass({
+        colorAttachments: [{ view: texture.createView(), clearValue: [1, 0, 0, 1], loadOp: "clear", storeOp: "store" }],
+      })
+      .end();
+    d.queue.submit([encoder.finish()]);
+    expect(memory.endAccess(texture)).toEqual({ initialized: true, fences: [] });
+    expect(Array.from(buffer.plane(0))).toEqual([255, 0, 0, 255, 255, 0, 0, 255]);
+    buffer.plane(0).set([0, 0, 255, 255, 0, 255, 0, 255]);
+    memory.beginAccess(texture, true);
+    expect(await readTexture(d, texture, 2, 1)).toEqual([0, 0, 255, 255, 0, 255, 0, 255]);
+    memory.destroy();
+    expect(() => memory.createTexture()).toThrow("destroyed");
+  });
+
+  test("a native buffer copies into a texture, turned and mirrored", async () => {
+    const d = await device();
+    const buffer = made("bgra8unorm");
+    buffer.plane(0).set([0, 0, 255, 255, 0, 255, 0, 255]);
+    const usage = GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT;
+    const flat = d.createTexture({ size: [2, 1], format: "rgba8unorm", usage });
+    d.queue.copyExternalImageToTexture({ source: buffer, mirrored: true }, { texture: flat }, [2, 1]);
+    expect(await readTexture(d, flat, 2, 1)).toEqual([0, 255, 0, 255, 255, 0, 0, 255]);
+    const tall = d.createTexture({ size: [1, 2], format: "rgba8unorm", usage });
+    d.queue.copyExternalImageToTexture({ source: buffer, rotation: 90 }, { texture: tall }, [1, 2]);
+    expect(await readTexture(d, tall, 1, 2)).toEqual([255, 0, 0, 255, 0, 255, 0, 255]);
+  });
+
+  test("a native buffer imports as an external texture", async () => {
+    const d = await device();
+    const frame = createTestVideoFrame(4, 4);
+    const external = d.importExternalTexture({ source: frame as never });
+    const module = d.createShaderModule({
+      code: `@group(0) @binding(0) var frame: texture_external;
+        @group(0) @binding(1) var<storage, read_write> out: array<u32, 1>;
+        @compute @workgroup_size(1) fn main() { out[0] = pack4x8unorm(textureLoad(frame, vec2u(0, 0))); }`,
+    });
+    const pipeline = d.createComputePipeline({ layout: "auto", compute: { module } });
+    const out = d.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const group = d.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: external },
+        { binding: 1, resource: { buffer: out } },
+      ],
+    });
+    const encoder = d.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    d.queue.submit([encoder.finish()]);
+    expect(Array.from(await readBack(d, out, 4))).toEqual([0, 0, 30, 255]);
   });
 });

@@ -41,7 +41,7 @@ test("the reference's extensions wgpu cannot back throw ERR_WEBGPU_UNSUPPORTED",
       return (error as { code?: string }).code;
     }
   };
-  expect(code(() => device.importSharedTextureMemory({ handle: 1n }))).toBe("ERR_WEBGPU_UNSUPPORTED");
+  expect(() => device.importSharedTextureMemory({ handle: 0n })).toThrow(TypeError);
   expect(code(() => device.importSharedFence({ type: "sync-fd", handle: 1n }))).toBe("ERR_WEBGPU_UNSUPPORTED");
   const texture = device.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
   const frame = { pointer: 1n, width: 4, height: 4, pixelFormat: "bgra8" as const, release() {} };

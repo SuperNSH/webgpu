@@ -133,9 +133,9 @@ describe("useNativeBufferSize", () => {
     expect(app.texts()).toContain("size: 300x90");
   });
 
-  test("NativeBufferView throws ERR_WEBGPU_UNSUPPORTED", async () => {
-    const app = await scenario("buffersize");
-    expect(app.texts()).toContain("view: ERR_WEBGPU_UNSUPPORTED");
+  test("NativeBufferView gives its ref and takes a frame off the web", async () => {
+    const app = await scenario("bufferview");
+    await app.waitFor("text:view: presented", GPU_WAIT);
   });
 });
 
@@ -185,8 +185,9 @@ describe("extensions", () => {
     expect(thrown(() => importDevice(1n))).toMatchObject(unsupported);
     expect(thrown(() => adoptTexture(1n))).toMatchObject(unsupported);
     expect(thrown(() => createTestVideoPlayer("file:///v.mp4", { pixelFormat: "nv12" }))).toMatchObject(unsupported);
-    expect(thrown(() => createNativeBufferFromPointer(1n, { colorSpace: { primaries: "display-p3" } }))).toMatchObject(unsupported);
-    expect(thrown(() => createNativeBuffer(4, 4))).toMatchObject(unsupported);
+    expect(() => createNativeBufferFromPointer(0n, { colorSpace: { primaries: "display-p3" } })).toThrow(TypeError);
+    const buffer = createNativeBuffer(4, 4);
+    expect([buffer.handle, buffer.width, buffer.height, buffer.pixelFormat]).toEqual([0n, 4, 4, "bgra8"]);
     expect(() => importDevice(1n)).toThrow("importDevice is unavailable");
   });
 

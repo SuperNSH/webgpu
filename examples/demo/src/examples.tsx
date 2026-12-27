@@ -142,16 +142,15 @@ export const examples: Entry[] = [
   skip(
     "SharedTextureMemory",
     "🎞️ Shared Texture Memory",
-    "Decodes video (AVPlayer) or a test frame into Dawn's shared texture memory and samples it. wgpu has no shared " +
-      "texture memory (importing an IOSurface or AHardwareBuffer needs wgpu-hal interop), so createTestVideoPlayer and " +
-      "createNativeBuffer throw ERR_WEBGPU_UNSUPPORTED.",
+    "Decodes video (AVPlayer) or a test frame into Dawn's shared texture memory and samples it. nsh-webgpu has no " +
+      "video decoder, and its shared texture memory has no shared fences, so this demo is not ported.",
   ),
   demo("ImportExternalTexture", "🎬 Import External Texture", ImportExternalTexture),
   skip(
     "VisionCamera",
     "📷 VisionCamera integration",
     "Live camera frames through react-native-vision-camera and its worklets: a React Native camera SDK with no NSH " +
-      "equivalent, and zero-copy frame import that wgpu cannot do.",
+      "equivalent.",
   ),
   demo("SixteenBitTextures", "🎨 16bits Textures", SixteenBitTextures),
   skip(
@@ -163,15 +162,14 @@ export const examples: Entry[] = [
   skip(
     "NativeBufferView",
     "🖼️ Native Buffer View",
-    "Renders into native buffers (IOSurface, AHardwareBuffer) presented by a NativeBufferView. wgpu cannot render " +
-      "into an imported platform buffer, and NSH has no view that displays one: NativeBufferView throws " +
-      "ERR_WEBGPU_UNSUPPORTED.",
+    "Renders through shared fences into native buffers presented by a NativeBufferView. NativeBufferView and shared " +
+      "texture memory work here, but shared fences do not, so this demo is not ported.",
   ),
   skip(
     "IconBenchmark",
     "⏱️ 200 Icons: Skia Canvas vs NativeBufferView",
-    "Compares react-native-skia's Canvas with NativeBufferView. Neither exists here: Skia is a React Native library, " +
-      "and NativeBufferView is unsupported (see Native Buffer View).",
+    "Compares react-native-skia's Canvas with NativeBufferView. Skia is a React Native library, so there is nothing " +
+      "to compare here.",
   ),
 ];
 

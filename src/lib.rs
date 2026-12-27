@@ -11,6 +11,7 @@ pub mod instance;
 pub mod interop;
 pub mod pending;
 mod pipeline_cache;
+mod pixels;
 #[cfg_attr(target_arch = "wasm32", path = "pump_web.rs")]
 pub(crate) mod pump;
 pub mod registry;
@@ -28,11 +29,12 @@ fn native(registry: &mut Registry) {
         buffer::WgpuBuffer, canvas_context::WgpuCanvasContext, command_encoder::WgpuCommandEncoder,
         compute_pass_encoder::WgpuComputePassEncoder, compute_pipeline::WgpuComputePipeline,
         device::WgpuDevice, external_texture::WgpuExternalTexture, gpu::Wgpu,
-        image_bitmap::WgpuImageBitmap, pipeline_layout::WgpuPipelineLayout,
-        query_set::WgpuQuerySet, queue::WgpuQueue, render_bundle::WgpuRenderBundle,
-        render_bundle_encoder::WgpuRenderBundleEncoder, render_pass_encoder::WgpuRenderPassEncoder,
-        render_pipeline::WgpuRenderPipeline, sampler::WgpuSampler, shader_module::WgpuShaderModule,
-        texture::WgpuTexture, texture_view::WgpuTextureView,
+        image_bitmap::WgpuImageBitmap, native_buffer::WgpuNativeBuffer,
+        pipeline_layout::WgpuPipelineLayout, query_set::WgpuQuerySet, queue::WgpuQueue,
+        render_bundle::WgpuRenderBundle, render_bundle_encoder::WgpuRenderBundleEncoder,
+        render_pass_encoder::WgpuRenderPassEncoder, render_pipeline::WgpuRenderPipeline,
+        sampler::WgpuSampler, shader_module::WgpuShaderModule, texture::WgpuTexture,
+        texture_view::WgpuTextureView,
     };
     use crate::surface::offscreen::WgpuOffscreenCanvas;
     registry
@@ -58,6 +60,7 @@ fn native(registry: &mut Registry) {
         .module::<WgpuQuerySet>()
         .module::<WgpuExternalTexture>()
         .module::<WgpuImageBitmap>()
+        .module::<WgpuNativeBuffer>()
         .module::<WgpuCanvasContext>()
         .module::<WgpuOffscreenCanvas>();
 }

@@ -9,6 +9,7 @@ import {
   WgpuImageBitmap,
   WgpuQueue,
 } from "../internal/native";
+import { isNativeBuffer } from "../internal/frames";
 import { HANDLE, handleOf, internal } from "../internal/object";
 import { enforceRange, U64_MAX } from "../internal/range";
 import { wire } from "../internal/wire";
@@ -21,6 +22,7 @@ import type {
 import type { GPUBuffer } from "./GPUBuffer";
 import type { GPUCommandBuffer } from "./GPUCommandBuffer";
 import type { GPUDevice } from "./GPUDevice";
+import { framePixels } from "./GPUSharedTextureMemory";
 
 const HAS_SAB = typeof SharedArrayBuffer === "function";
 
@@ -170,8 +172,16 @@ export class GPUQueue implements SpecGPUQueue {
       ) as { id: number };
       bitmap = made.id;
       temporary = true;
+    } else if (isNativeBuffer(image)) {
+      const { rotation, mirrored } = source as GPUCopyExternalNativeFrameSourceInfo;
+      const frame = framePixels(this.#device, image, { rotation, mirrored });
+      const made = call(() =>
+        WgpuImageBitmap.fromPixels(frame.data, frame.width, frame.height, { premultiplyAlpha: "none" }),
+      ) as { id: number };
+      bitmap = made.id;
+      temporary = true;
     } else {
-      return unsupported("copyExternalImageToTexture from this source (only ImageBitmap and ImageData)");
+      return unsupported("copyExternalImageToTexture from this source (only ImageBitmap, ImageData and NativeBuffer)");
     }
     try {
       const info = { origin: source.origin, flipY: source.flipY, bitmap };

@@ -27,6 +27,7 @@ import {
   type GPURenderPipeline,
 } from "./GPURenderPipeline";
 import { createSampler, type GPUSampler } from "./GPUSampler";
+import { importSharedTextureMemory } from "./GPUSharedTextureMemory";
 import { createShaderModule, type GPUShaderModule } from "./GPUShaderModule";
 import { createTexture, type GPUTexture } from "./GPUTexture";
 import type { GPUAdapterInfo } from "./GPUAdapterInfo";
@@ -157,8 +158,8 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
     return importExternalTexture(this, descriptor);
   }
 
-  importSharedTextureMemory(_descriptor: GPUSharedTextureMemoryDescriptor): GPUSharedTextureMemory {
-    return unsupported("GPUDevice.importSharedTextureMemory (wgpu has no shared texture memory)");
+  importSharedTextureMemory(descriptor: GPUSharedTextureMemoryDescriptor): GPUSharedTextureMemory {
+    return importSharedTextureMemory(this, descriptor);
   }
 
   importSharedFence(_descriptor: GPUSharedFenceDescriptor): GPUSharedFence {
