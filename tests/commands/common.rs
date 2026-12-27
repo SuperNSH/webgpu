@@ -174,7 +174,7 @@ impl Canvas {
 }
 
 pub(crate) fn snapshot_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(option_env!("NSH_WEBGPU_TEST_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")))
         .join("examples/tsx-app/snapshots/commands")
         .join(name)
 }

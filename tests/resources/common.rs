@@ -65,7 +65,7 @@ pub(crate) fn submit(device: u32, record: impl FnOnce(&mut wgpu::CommandEncoder)
 }
 
 pub(crate) fn snapshot(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(option_env!("NSH_WEBGPU_TEST_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")))
         .join("examples/tsx-app/snapshots/resources")
         .join(name)
 }
