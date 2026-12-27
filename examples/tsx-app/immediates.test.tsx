@@ -1,10 +1,10 @@
 import { describe, expect, test } from "nsh/test";
-import { GPUBufferUsage, GPUMapMode, GPUTextureUsage, type GPUDevice } from "nsh-webgpu";
+import { GPUBufferUsage, GPUMapMode, GPUTextureUsage } from "nsh-webgpu";
 
 async function device(): Promise<GPUDevice | null> {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error("No adapter");
-  const device = (await adapter.requestDevice()) as unknown as GPUDevice;
+  const device = await adapter.requestDevice();
   return device.limits.maxImmediateSize > 0 ? device : null;
 }
 
