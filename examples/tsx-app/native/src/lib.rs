@@ -51,6 +51,7 @@ impl Probe {
 mod pixel_buffers {
     use std::ffi::c_void;
 
+    #[allow(non_upper_case_globals)]
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFTypeDictionaryKeyCallBacks: u8;
@@ -67,6 +68,7 @@ mod pixel_buffers {
         fn CFRelease(object: *const c_void);
     }
 
+    #[allow(non_upper_case_globals)]
     #[link(name = "CoreVideo", kind = "framework")]
     unsafe extern "C" {
         static kCVPixelBufferIOSurfacePropertiesKey: *const c_void;
