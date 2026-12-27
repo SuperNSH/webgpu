@@ -5,6 +5,7 @@ use serde_json::json;
 use crate::{
     api::device::DeviceEntry,
     convert::parse,
+    emulate,
     error::guard,
     registry::{self, Id},
 };
@@ -67,11 +68,14 @@ impl WgpuShaderModule {
             let entry = DeviceEntry::get(device)?;
             let desc: ShaderModuleDescriptor = parse("GPUShaderModuleDescriptor", descriptor)?;
             let code: std::sync::Arc<str> = desc.code.into();
+            let rewritten = (!emulate::has_external_textures(&entry.device))
+                .then(|| emulate::without_external_textures(&code))
+                .flatten();
             let module = entry
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(desc.label.as_str()).filter(|l| !l.is_empty()),
-                    source: wgpu::ShaderSource::Wgsl(code.as_ref().into()),
+                    source: wgpu::ShaderSource::Wgsl(rewritten.as_deref().unwrap_or(&code).into()),
                 });
             Ok(registry::insert(ShaderModuleEntry {
                 module,

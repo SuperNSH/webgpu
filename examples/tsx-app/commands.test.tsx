@@ -376,6 +376,39 @@ describe("GPUExternalTexture", () => {
       "ERR_WEBGPU_UNSUPPORTED",
     );
   });
+
+  test("a shader reads an imported texture on every adapter", async () => {
+    const d = await device();
+    const texture = d.createTexture({
+      size: [2, 1],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    d.queue.writeTexture({ texture }, new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255]), { bytesPerRow: 8 }, [2, 1]);
+    const external = d.importExternalTexture({ source: texture, mirrored: true });
+    const module = d.createShaderModule({
+      code: `@group(0) @binding(0) var frame: texture_external;
+        @group(0) @binding(1) var<storage, read_write> out: array<u32, 1>;
+        @compute @workgroup_size(1) fn main() { out[0] = pack4x8unorm(textureLoad(frame, vec2u(0, 0))); }`,
+    });
+    const pipeline = d.createComputePipeline({ layout: "auto", compute: { module } });
+    const out = d.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const group = d.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: external },
+        { binding: 1, resource: { buffer: out } },
+      ],
+    });
+    const encoder = d.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    d.queue.submit([encoder.finish()]);
+    expect(Array.from(await readBack(d, out, 4))).toEqual([0, 255, 0, 255]);
+  });
 });
 
 test("hundreds of maps and onSubmittedWorkDone() in flight at once all settle", async () => {

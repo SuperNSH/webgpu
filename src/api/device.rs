@@ -193,6 +193,7 @@ pub struct DeviceInner {
     pub(crate) pipeline_cache: Option<DevicePipelineCache>,
     #[cfg(target_os = "linux")]
     pub(crate) dmabuf_fd_device: OnceLock<Option<ash::khr::external_memory_fd::Device>>,
+    pub(crate) external_copy: OnceLock<wgpu::RenderPipeline>,
 }
 
 impl Drop for DeviceInner {
@@ -280,6 +281,7 @@ impl DeviceEntry {
                 pipeline_cache,
                 #[cfg(target_os = "linux")]
                 dmabuf_fd_device: OnceLock::new(),
+                external_copy: OnceLock::new(),
             }))
         })
     }

@@ -4,6 +4,7 @@ pub mod api;
 pub mod bytes;
 mod color;
 pub mod convert;
+mod emulate;
 pub mod error;
 pub mod instance;
 #[cfg(not(target_arch = "wasm32"))]

@@ -5,8 +5,12 @@ use smallvec::SmallVec;
 
 use crate::{
     api::{
-        bind_group_layout::BindGroupLayoutEntry, buffer::BufferEntry, device::DeviceEntry,
-        external_texture::ExternalTextureEntry, sampler::SamplerEntry, texture::TextureEntry,
+        bind_group_layout::BindGroupLayoutEntry,
+        buffer::BufferEntry,
+        device::DeviceEntry,
+        external_texture::{ExternalSource, ExternalTextureEntry},
+        sampler::SamplerEntry,
+        texture::TextureEntry,
         texture_view::TextureViewEntry,
     },
     convert::{Dict, FromJson, invalid, read},
@@ -237,7 +241,10 @@ impl Bound {
         }
         if need_external {
             resolve_tag::<ExternalTextureEntry>(entries, &mut pending, &mut first_error, |e| {
-                Pending::Bound(Bound::External(e.external_texture.clone()))
+                Pending::Bound(match &e.source {
+                    ExternalSource::Native(external) => Bound::External(external.clone()),
+                    ExternalSource::Copied(_, view) => Bound::View(view.clone()),
+                })
             });
         }
         if let Some((_, error)) = first_error {
