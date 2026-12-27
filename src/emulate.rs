@@ -56,14 +56,64 @@ fn loads(module: &naga::Module) -> Vec<Range<usize>> {
     found
 }
 
+fn without_comments(code: &str) -> Vec<u8> {
+    let line_end = |byte: u8| matches!(byte, b'\n' | b'\r' | 0x0b | 0x0c);
+    let mut out = code.as_bytes().to_vec();
+    let (mut at, mut depth) = (0, 0usize);
+    while at < out.len() {
+        match (depth, out[at], out.get(at + 1)) {
+            (_, b'/', Some(b'*')) => {
+                depth += 1;
+                out[at..at + 2].fill(b' ');
+                at += 2;
+            }
+            (1.., b'*', Some(b'/')) => {
+                depth -= 1;
+                out[at..at + 2].fill(b' ');
+                at += 2;
+            }
+            (0, b'/', Some(b'/')) => {
+                while at < out.len() && !line_end(out[at]) {
+                    out[at] = b' ';
+                    at += 1;
+                }
+            }
+            (0, ..) => at += 1,
+            _ => {
+                out[at] = b' ';
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+fn closing_parenthesis(code: &[u8], from: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in code.iter().enumerate().skip(from) {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(crate) fn without_external_textures(code: &str) -> Option<String> {
     words(code).next()?;
     let module = naga::front::wgsl::parse_str(code).ok()?;
     let mut edits: Vec<(Range<usize>, &str)> =
         words(code).map(|word| (word, "texture_2d<f32>")).collect();
-    for span in loads(&module) {
-        let close = span.start + code.get(span)?.rfind(')')?;
-        let level = if code[..close].trim_end().ends_with(',') {
+    let bare = without_comments(code);
+    for name in loads(&module) {
+        let close = closing_parenthesis(&bare, name.end)?;
+        let level = if bare[..close].trim_ascii_end().ends_with(b",") {
             " 0"
         } else {
             ", 0"
@@ -247,6 +297,18 @@ fn pick(x: texture_external) -> vec4f { return textureLoad(x, vec2u(min(1u, 2u))
             "{out}"
         );
         assert!(out.contains("textureLoad(t, vec2i(0, 0),  0)"), "{out}");
+        let commented = "@group(0) @binding(0) var t: texture_external;
+@fragment fn main() -> @location(0) vec4f {
+  return textureLoad /* ) */ (
+    t, // (
+    vec2u(0), /* a /* nested ) */ one */
+  ) + textureLoad(t, vec2u(1) // )
+  );
+}";
+        let rewritten = without_external_textures(commented).unwrap();
+        assert!(rewritten.contains("one */\n   0)"), "{rewritten}");
+        assert!(rewritten.contains("// )\n  , 0)"), "{rewritten}");
+        naga::front::wgsl::parse_str(&rewritten).expect("the commented shader still parses");
         assert!(
             out.contains("let my_texture_external = textureLoad(img, vec2u(0));"),
             "{out}"
