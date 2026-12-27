@@ -117,7 +117,7 @@ objc2-ui-kit = { optional = true, version = "0.3.2", default-features = false, f
 wgpu = { workspace = true, features = ["dx12", "vulkan", "gles"] }
 nsh-platform-windows = { version = "0.11.1", default-features = false, optional = true }
 log = { version = "0.4", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_System_Threading"] }
 windows-numerics = { version = "0.3", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]

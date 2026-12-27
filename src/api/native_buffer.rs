@@ -155,6 +155,10 @@ impl WgpuNativeBuffer {
         })
     }
 
+    pub fn retain(handle: String) -> Result<String, String> {
+        guard(|| Ok(platform::retain(pointer(&handle)?)?.to_string()))
+    }
+
     pub fn unhold(handle: String) -> Result<(), String> {
         guard(|| {
             platform::unhold(pointer(&handle)?);
@@ -247,8 +251,13 @@ mod platform {
         Ok((size_of(&surface), format))
     }
 
+    pub(super) fn retain(pointer: u64) -> Result<u64, NativeError> {
+        hold(pointer)?;
+        Ok(pointer)
+    }
+
     pub(super) fn unhold(pointer: u64) {
-        // SAFETY: TSX calls this once for each successful hold() of this object.
+        // SAFETY: TSX calls this once for each successful hold() or retain() of this object.
         unsafe { apple::release_object(pointer as *const c_void) };
     }
 
@@ -281,7 +290,46 @@ mod platform {
         ))
     }
 
+    #[cfg(not(windows))]
+    pub(super) fn retain(pointer: u64) -> Result<u64, NativeError> {
+        Ok(pointer)
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn unhold(_pointer: u64) {}
+
+    #[cfg(windows)]
+    pub(super) fn retain(pointer: u64) -> Result<u64, NativeError> {
+        use windows::Win32::{
+            Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE},
+            System::Threading::GetCurrentProcess,
+        };
+
+        let mut copy = HANDLE::default();
+        // SAFETY: Windows checks the handle and writes the copy to a live local.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                HANDLE(pointer as usize as *mut core::ffi::c_void),
+                GetCurrentProcess(),
+                &mut copy,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+        }
+        .map_err(|e| NativeError::type_error(format!("'{pointer}' is not a shared handle: {e}")))?;
+        Ok(copy.0 as usize as u64)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn unhold(pointer: u64) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+        // SAFETY: TSX calls this once for each handle retain() made.
+        let closed = unsafe { CloseHandle(HANDLE(pointer as usize as *mut core::ffi::c_void)) };
+        debug_assert!(closed.is_ok(), "{closed:?}");
+    }
 
     #[cfg(windows)]
     pub(super) fn import(
@@ -343,5 +391,29 @@ mod tests {
         assert!(e.starts_with("TypeError:"), "{e}");
         let e = WgpuNativeBuffer::hold("0".into()).unwrap_err();
         assert!(e.starts_with("TypeError:"), "{e}");
+        let e = WgpuNativeBuffer::retain("0".into()).unwrap_err();
+        assert!(e.starts_with("TypeError:"), "{e}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_retained_shared_handle_outlives_the_one_it_was_made_from() {
+        use windows::{
+            Win32::{
+                Foundation::{CloseHandle, HANDLE},
+                System::Threading::{CreateEventW, SetEvent},
+            },
+            core::PCWSTR,
+        };
+
+        // SAFETY: an unnamed event with default security.
+        let original = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.expect("an event");
+        let held = WgpuNativeBuffer::retain((original.0 as usize).to_string()).unwrap();
+        // SAFETY: the handle is this test's own.
+        unsafe { CloseHandle(original) }.expect("closed");
+        let copy = HANDLE(held.parse::<usize>().unwrap() as *mut core::ffi::c_void);
+        // SAFETY: the copy is open until unhold.
+        unsafe { SetEvent(copy) }.expect("the retained handle is still open");
+        WgpuNativeBuffer::unhold(held).unwrap();
     }
 }

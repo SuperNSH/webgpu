@@ -1,7 +1,7 @@
 import { cleanup, effect, type JSX, pixelRatio, split } from "nsh";
 import { Canvas } from "../Canvas";
 import { ImageBitmap } from "../imageBitmap";
-import { isMemoryFrame, isNativeBuffer, memoryPixels } from "../internal/frames";
+import { HeldHandle, isMemoryFrame, isNativeBuffer, memoryPixels } from "../internal/frames";
 import { unsupported } from "../internal/native";
 import type { GPUDevice } from "../api/GPUDevice";
 import { importHandle } from "../api/GPUSharedTextureMemory";
@@ -40,13 +40,14 @@ export function placement(
   return [(frame.width * scale) / view.width, (frame.height * scale) / view.height, 0, 0];
 }
 
-type Upload = (device: GPUDevice) => GPUTexture;
+interface Upload {
+  make(device: GPUDevice): GPUTexture;
+  drop(): void;
+}
 
-export function uploadOf(frame: unknown): Upload {
-  if (isNativeBuffer(frame)) {
-    if (!isMemoryFrame(frame)) return (device) => importHandle(device, frame.handle);
-    const { data, width, height } = memoryPixels(frame);
-    return (device) => {
+function pixelUpload(data: Uint8Array, width: number, height: number): Upload {
+  return {
+    make(device) {
       const texture = device.createTexture({
         size: [width, height],
         format: "rgba8unorm",
@@ -59,18 +60,33 @@ export function uploadOf(frame: unknown): Upload {
         [width, height],
       );
       return texture;
-    };
+    },
+    drop() {},
+  };
+}
+
+export function uploadOf(frame: unknown): Upload {
+  if (isNativeBuffer(frame)) {
+    if (isMemoryFrame(frame)) {
+      const { data, width, height } = memoryPixels(frame);
+      return pixelUpload(data, width, height);
+    }
+    const held = HeldHandle.retain(frame.handle);
+    return { make: (device) => importHandle(device, held.value), drop: () => held.release() };
   }
   if (frame instanceof ImageBitmap) {
     const { width, height } = frame;
-    return (device) => {
-      const texture = device.createTexture({
-        size: [width, height],
-        format: "rgba8unorm",
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-      });
-      device.queue.copyExternalImageToTexture({ source: frame }, { texture }, [width, height]);
-      return texture;
+    return {
+      make(device) {
+        const texture = device.createTexture({
+          size: [width, height],
+          format: "rgba8unorm",
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        device.queue.copyExternalImageToTexture({ source: frame }, { texture }, [width, height]);
+        return texture;
+      },
+      drop() {},
     };
   }
   return unsupported("NativeBufferView.present of this source (a NativeBuffer or an ImageBitmap)");
@@ -113,8 +129,13 @@ export function NativeBufferCanvas(props: NativeBufferViewProps): JSX.Element {
     frame = null;
     if (gone || !device) return;
     if (pending) {
-      latest = pending(device);
+      const upload = pending;
       pending = null;
+      try {
+        latest = upload.make(device);
+      } finally {
+        upload.drop();
+      }
     }
     if (!canvas || !latest) return;
     const format = navigator.gpu.getPreferredCanvasFormat();
@@ -174,7 +195,10 @@ export function NativeBufferCanvas(props: NativeBufferViewProps): JSX.Element {
     viewId,
     present(source, done) {
       if (done && done.fences.length > 0) return unsupported("NativeBufferView.present with shared fences");
-      pending = uploadOf(source);
+      if (gone) return;
+      const next = uploadOf(source);
+      pending?.drop();
+      pending = next;
       schedule();
     },
   };
@@ -193,6 +217,7 @@ export function NativeBufferCanvas(props: NativeBufferViewProps): JSX.Element {
 
   cleanup(() => {
     gone = true;
+    pending?.drop();
     pending = null;
     latest = null;
     if (frame !== null) globalThis.cancelAnimationFrame(frame);

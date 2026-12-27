@@ -18,6 +18,48 @@ export interface Pixels {
   height: number;
 }
 
+function unhold(handle: bigint): void {
+  call(() => WgpuNativeBuffer.unhold(handle.toString()));
+}
+
+const forgotten =
+  typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry<bigint>((handle) => {
+        try {
+          unhold(handle);
+        } catch {
+        }
+      })
+    : undefined;
+
+export class HeldHandle {
+  #handle: bigint | null;
+
+  constructor(held: bigint) {
+    this.#handle = held;
+    forgotten?.register(this, held, this);
+  }
+
+  static retain(handle: bigint): HeldHandle {
+    return new HeldHandle(BigInt(call(() => WgpuNativeBuffer.retain(handle.toString())) as string));
+  }
+
+  get value(): bigint {
+    if (this.#handle === null) {
+      throw new Error("NativeBuffer: the frame was released");
+    }
+    return this.#handle;
+  }
+
+  release(): void {
+    const handle = this.#handle;
+    if (handle === null) return;
+    this.#handle = null;
+    forgotten?.unregister(this);
+    unhold(handle);
+  }
+}
+
 export function isNativeBuffer(value: unknown): value is NativeBuffer {
   if (typeof value !== "object" || value === null) return false;
   const buffer = value as Partial<NativeBuffer>;

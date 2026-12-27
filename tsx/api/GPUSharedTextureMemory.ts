@@ -1,4 +1,12 @@
-import { frameBytes, isMemoryFrame, type FrameOptions, memoryPixels, type MemoryFrame, type Pixels, rgbaPixels } from "../internal/frames";
+import {
+  type FrameOptions,
+  HeldHandle,
+  isMemoryFrame,
+  type MemoryFrame,
+  memoryPixels,
+  type Pixels,
+  rgbaPixels,
+} from "../internal/frames";
 import { call, unsupported, WgpuNativeBuffer } from "../internal/native";
 import { HANDLE } from "../internal/object";
 import { wire } from "../internal/wire";
@@ -78,15 +86,17 @@ class SharedTextureMemory implements GPUSharedTextureMemory {
   label: string;
   readonly #device: GPUDevice;
   readonly #frame: MemoryFrame | null;
-  readonly #handle: bigint;
+  readonly #reference: HeldHandle | null;
+  #pixels: Uint8Array | null;
   readonly #textures = new Set<GPUTexture>();
   readonly #open = new Set<GPUTexture>();
   #destroyed = false;
 
-  constructor(device: GPUDevice, frame: MemoryFrame | null, handle: bigint, label: string) {
+  constructor(device: GPUDevice, frame: MemoryFrame | null, reference: HeldHandle | null, label: string) {
     this.#device = device;
     this.#frame = frame;
-    this.#handle = handle;
+    this.#reference = reference;
+    this.#pixels = frame !== null && MEMORY_FORMATS[frame.pixelFormat] !== undefined ? frame.plane(0) : null;
     this.label = label;
   }
 
@@ -94,7 +104,10 @@ class SharedTextureMemory implements GPUSharedTextureMemory {
     if (this.#destroyed) {
       throw new DOMException("createTexture: the shared texture memory is destroyed", "OperationError");
     }
-    const texture = this.#frame === null ? importHandle(this.#device, this.#handle, descriptor) : this.#copied(descriptor);
+    const texture =
+      this.#reference === null
+        ? this.#copied(descriptor)
+        : importHandle(this.#device, this.#reference.value, descriptor);
     this.#textures.add(texture);
     return texture;
   }
@@ -124,11 +137,12 @@ class SharedTextureMemory implements GPUSharedTextureMemory {
       throw new DOMException("beginAccess: the texture is already being accessed", "OperationError");
     }
     const frame = this.#frame;
-    if (initialized && frame !== null) {
+    const pixels = this.#pixels;
+    if (initialized && frame !== null && pixels !== null) {
       this.#device.queue.writeTexture(
         { texture },
-        frameBytes(frame) as Uint8Array<ArrayBuffer>,
-        { bytesPerRow: frameBytes(frame).length / frame.height },
+        pixels as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: pixels.length / frame.height },
         [frame.width, frame.height],
       );
     }
@@ -140,9 +154,9 @@ class SharedTextureMemory implements GPUSharedTextureMemory {
     if (!this.#open.delete(texture)) {
       throw new DOMException("endAccess: beginAccess was not called for this texture", "OperationError");
     }
-    if (this.#frame !== null) {
+    if (this.#pixels !== null) {
       const bytes = call(() => WgpuNativeBuffer.read(this.#device[HANDLE], texture[HANDLE]));
-      this.#frame.plane(0).set(new Uint8Array(bytes as ArrayBuffer));
+      this.#pixels.set(new Uint8Array(bytes as ArrayBuffer));
     }
     return { initialized: true, fences: [] };
   }
@@ -152,6 +166,8 @@ class SharedTextureMemory implements GPUSharedTextureMemory {
     for (const texture of this.#textures) texture.destroy();
     this.#textures.clear();
     this.#open.clear();
+    this.#pixels = null;
+    this.#reference?.release();
   }
 
   get [Symbol.toStringTag](): string {
@@ -165,7 +181,7 @@ export function importSharedTextureMemory(
 ): GPUSharedTextureMemory {
   const source = descriptor.source;
   const label = descriptor.label ?? "";
-  if (source !== undefined && isMemoryFrame(source)) return new SharedTextureMemory(device, source, 0n, label);
+  if (source !== undefined && isMemoryFrame(source)) return new SharedTextureMemory(device, source, null, label);
   const handle = descriptor.handle ?? source?.handle;
   if (handle === undefined || handle === 0n) {
     throw new TypeError("importSharedTextureMemory: a NativeBuffer or a native handle is required");
@@ -173,5 +189,5 @@ export function importSharedTextureMemory(
   if (!call(() => WgpuNativeBuffer.supportsHandles())) {
     return unsupported("importSharedTextureMemory from a native handle on this platform");
   }
-  return new SharedTextureMemory(device, null, handle, label);
+  return new SharedTextureMemory(device, null, HeldHandle.retain(handle), label);
 }

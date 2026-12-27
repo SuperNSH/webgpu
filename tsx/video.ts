@@ -1,3 +1,4 @@
+import { HeldHandle } from "./internal/frames";
 import { call, unsupportedError, WgpuNativeBuffer } from "./internal/native";
 import type {
   CreateNativeBufferFromPointerOptions,
@@ -22,24 +23,25 @@ const GREEN_CB = 42;
 const GREEN_CR = 26;
 
 class HeldNativeBuffer implements NativeBuffer {
-  readonly handle: bigint;
+  readonly #reference: HeldHandle;
   readonly width: number;
   readonly height: number;
   readonly pixelFormat: NativeBufferPixelFormat;
   readonly acquireFenceFd: bigint | null = null;
-  #released = false;
 
-  constructor(handle: bigint, width: number, height: number, pixelFormat: NativeBufferPixelFormat) {
-    this.handle = handle;
+  constructor(held: bigint, width: number, height: number, pixelFormat: NativeBufferPixelFormat) {
+    this.#reference = new HeldHandle(held);
     this.width = width;
     this.height = height;
     this.pixelFormat = pixelFormat;
   }
 
+  get handle(): bigint {
+    return this.#reference.value;
+  }
+
   release(): void {
-    if (this.#released) return;
-    this.#released = true;
-    call(() => WgpuNativeBuffer.unhold(this.handle.toString()));
+    this.#reference.release();
   }
 
   get [Symbol.toStringTag](): string {
