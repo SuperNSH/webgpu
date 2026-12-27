@@ -68,7 +68,7 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   #resolveLost: ((info: GPUDeviceLostInfo) => void) | undefined;
   #handler: UncapturedErrorHandler = null;
   #handlerListener: ((event: Event) => void) | undefined;
-  #listeners = 0;
+  #listeners = new Map<EventListenerOrEventListenerObject, Map<boolean, AddEventListenerOptions>>();
   #destroyed = false;
 
   constructor(token: unknown, id: number, adapterInfo: GPUAdapterInfo, descriptor: GPUDeviceDescriptor) {
@@ -239,7 +239,12 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
     listener: EventListenerOrEventListenerObject | null,
     options?: AddEventListenerOptions | boolean,
   ): void {
-    if (type === "uncapturederror" && listener) this.#listeners++;
+    if (type === "uncapturederror" && listener) {
+      const { capture = false, ...rest } = typeof options === "object" ? options : { capture: options };
+      const registered = this.#listeners.get(listener) ?? new Map<boolean, AddEventListenerOptions>();
+      if (!registered.has(capture) || registered.get(capture)?.signal?.aborted) registered.set(capture, rest);
+      this.#listeners.set(listener, registered);
+    }
     super.addEventListener(type, listener, options);
   }
 
@@ -248,8 +253,28 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
     listener: EventListenerOrEventListenerObject | null,
     options?: { capture?: boolean } | boolean,
   ): void {
-    if (type === "uncapturederror" && listener) this.#listeners = Math.max(0, this.#listeners - 1);
+    if (type === "uncapturederror" && listener) {
+      const capture = typeof options === "object" ? (options.capture ?? false) : (options ?? false);
+      this.#forget(listener, capture);
+    }
     super.removeEventListener(type, listener, options);
+  }
+
+  #forget(listener: EventListenerOrEventListenerObject, capture: boolean): void {
+    const registered = this.#listeners.get(listener);
+    registered?.delete(capture);
+    if (registered?.size === 0) this.#listeners.delete(listener);
+  }
+
+  #hearing(): boolean {
+    let hearing = this.#handler !== null;
+    for (const [listener, registered] of this.#listeners) {
+      for (const [capture, { once, signal }] of registered) {
+        if (!signal?.aborted) hearing = true;
+        if (once || signal?.aborted) this.#forget(listener, capture);
+      }
+    }
+    return hearing;
   }
 
   drainErrors(): void {
@@ -276,8 +301,9 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   #uncaptured(kind: string, message: string): void {
     const error = gpuError(kind, message);
     const event = new GPUUncapturedErrorEvent("uncapturederror", { error, cancelable: true });
+    const hearing = this.#hearing();
     this.dispatchEvent(event);
-    if (this.#listeners === 0 && !this.#handler) {
+    if (!hearing) {
       console.warn(`[nsh-webgpu] uncaptured ${kind} error: ${message}`);
     }
   }

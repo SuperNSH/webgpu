@@ -97,6 +97,35 @@ describe("GPUDevice", () => {
     expect(handled).toBe(1);
   });
 
+  test("an uncaptured error warns once no listener is left to hear it", async () => {
+    const d = await device();
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (message: string) => void warned.push(message);
+    const settle = async (done: () => boolean) => {
+      for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 1));
+    };
+    try {
+      const listener = () => {};
+      d.addEventListener("uncapturederror", listener);
+      d.addEventListener("uncapturederror", listener);
+      d.removeEventListener("uncapturederror", listener);
+      d.createBuffer({ size: 4, usage: 0 });
+      await settle(() => warned.length === 1);
+      expect(warned.length).toBe(1);
+      let heard = 0;
+      d.addEventListener("uncapturederror", () => heard++, { once: true });
+      d.createBuffer({ size: 4, usage: 0 });
+      await settle(() => heard === 1);
+      expect([heard, warned.length]).toEqual([1, 1]);
+      d.createBuffer({ size: 4, usage: 0 });
+      await settle(() => warned.length === 2);
+      expect([heard, warned.length]).toEqual([1, 2]);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
   test("createRenderPipelineAsync rejects with a GPUPipelineError", async () => {
     const d = await device();
     const module = d.createShaderModule({ code: "@vertex fn main() -> @builtin(position) vec4f { return vec4f(); }" });
