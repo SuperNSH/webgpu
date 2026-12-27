@@ -2,6 +2,7 @@
 mod alloc_count;
 pub mod api;
 pub mod bytes;
+mod color;
 pub mod convert;
 pub mod error;
 pub mod instance;

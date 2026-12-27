@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::{
     api::{device::DeviceEntry, texture::TextureEntry, texture_view::TextureViewEntry},
+    color::{self, Convert, Converter, Show},
     convert::{de, parse, texture_format_name},
     error::{ErrorName, GpuErrorKind, NativeError, guard},
     registry::{self, Entry, Id},
@@ -80,13 +81,19 @@ struct Config {
 #[derive(Clone)]
 struct Shown {
     format: wgpu::TextureFormat,
-    blitter: Arc<wgpu::util::TextureBlitter>,
+    blitter: Arc<Show>,
 }
 
 static SHOWN: Mutex<FxHashMap<(Id, wgpu::TextureFormat), Shown>> =
     Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
+type ConvertedKey = (Id, wgpu::TextureFormat, Convert);
+
+static CONVERTED: Mutex<FxHashMap<ConvertedKey, Shown>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
 pub(crate) fn forget_shown(device_id: Id) {
+    CONVERTED.lock().retain(|key, _| key.0 != device_id);
     let mut removed = Vec::new();
     let mut cache = SHOWN.lock();
     cache.retain(|&(id, _), shown| {
@@ -122,7 +129,34 @@ impl Shown {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         Self {
             format,
-            blitter: Arc::new(wgpu::util::TextureBlitter::new(device, format)),
+            blitter: Arc::new(Show::Copy(wgpu::util::TextureBlitter::new(device, format))),
+        }
+    }
+
+    fn converting(
+        device_id: Id,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        space: wgpu::SurfaceColorSpace,
+        convert: Convert,
+    ) -> Self {
+        CONVERTED
+            .lock()
+            .entry((device_id, format, convert))
+            .or_insert_with(|| Self {
+                format,
+                blitter: Arc::new(Show::Convert(
+                    Converter::new(device, format, convert),
+                    space,
+                )),
+            })
+            .clone()
+    }
+
+    fn space(&self) -> Option<wgpu::SurfaceColorSpace> {
+        match &*self.blitter {
+            Show::Copy(_) => None,
+            Show::Convert(_, space) => Some(*space),
         }
     }
 
@@ -226,6 +260,30 @@ fn acquire_usage(
 impl Config {
     fn fit(&mut self, surface: &wgpu::Surface<'static>) -> Option<wgpu::SurfaceCapabilities> {
         let opaque = self.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        if let Some(adapter) = self.adapter.as_ref() {
+            let caps = surface.get_capabilities(adapter);
+            let default = shown_as(self.format, self.alpha_mode).unwrap_or_else(|| {
+                if caps.formats.contains(&self.format) {
+                    self.format
+                } else {
+                    wgpu::TextureFormat::Bgra8Unorm
+                }
+            });
+            if let Some((format, space, convert)) =
+                color::converted(self.color_space, self.format, default, !opaque, |format| {
+                    caps.color_spaces(format)
+                })
+            {
+                self.shown = Some(Shown::converting(
+                    self.device_id,
+                    &self.device,
+                    format,
+                    space,
+                    convert,
+                ));
+                return Some(caps);
+            }
+        }
         let mut caps = None;
         let format = shown_as(self.format, self.alpha_mode).or_else(|| {
             let adapter = self.adapter.as_ref()?;
@@ -265,8 +323,11 @@ impl Config {
         };
         let offered = caps.map_or(&[][..], |c| c.alpha_modes.as_slice());
         let target = self.shown.as_ref().map_or(self.format, |s| s.format);
-        let color_space = caps.map_or(wgpu::SurfaceColorSpace::Auto, |c| {
-            color_space(self.color_space, c.color_spaces(target))
+        let converted = self.shown.as_ref().and_then(Shown::space);
+        let color_space = converted.unwrap_or_else(|| {
+            caps.map_or(wgpu::SurfaceColorSpace::Auto, |c| {
+                color_space(self.color_space, c.color_spaces(target))
+            })
         });
         if let Some(shown) = &self.shown {
             return wgpu::SurfaceConfiguration {
@@ -667,7 +728,7 @@ pub fn offscreen_shown(context_id: u32) {
     if offscreen::deliver(
         context_id,
         &device,
-        &texture,
+        &deliverable(&config, &texture),
         config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
     )
     .is_ok_and(|delivered| delivered)
@@ -1026,9 +1087,75 @@ fn show(
     target: &wgpu::Texture,
 ) {
     let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    shown
-        .blitter
-        .copy(device, encoder, frame_view, &target_view);
+    match &*shown.blitter {
+        Show::Copy(blitter) => blitter.copy(device, encoder, frame_view, &target_view),
+        Show::Convert(converter, _) => converter.draw(device, encoder, frame_view, &target_view),
+    }
+}
+
+#[cfg(all(feature = "surfaces", target_os = "linux"))]
+fn linux_tags_color() -> bool {
+    crate::surface::linux::tags_color()
+}
+
+#[cfg(not(all(feature = "surfaces", target_os = "linux")))]
+fn linux_tags_color() -> bool {
+    false
+}
+
+fn display_p3(space: wgpu::SurfaceColorSpace) -> bool {
+    matches!(
+        space,
+        wgpu::SurfaceColorSpace::DisplayP3 | wgpu::SurfaceColorSpace::ExtendedDisplayP3
+    )
+}
+
+#[cfg(all(feature = "surfaces", target_os = "linux"))]
+pub(crate) fn wants_display_p3(context_id: u32) -> bool {
+    contexts()
+        .get(&context_id)
+        .and_then(|ctx| ctx.config.as_ref())
+        .is_some_and(|config| display_p3(config.color_space))
+}
+
+fn deliverable(config: &Config, texture: &wgpu::Texture) -> wgpu::Texture {
+    if !cfg!(target_os = "linux") || !display_p3(config.color_space) || linux_tags_color() {
+        return texture.clone();
+    }
+    let converted = config.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("canvas color"),
+        size: texture.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: texture.format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let shown = Shown::converting(
+        config.device_id,
+        &config.device,
+        texture.format(),
+        wgpu::SurfaceColorSpace::Srgb,
+        Convert {
+            p3: true,
+            linear: false,
+            clamp: true,
+            premultiplied: config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
+        },
+    );
+    let mut encoder = config.device.create_command_encoder(&Default::default());
+    show(
+        &shown,
+        &config.device,
+        &mut encoder,
+        &texture.create_view(&Default::default()),
+        &converted,
+    );
+    config.queue.submit([encoder.finish()]);
+    converted
 }
 
 fn checked_usage(entry: &DeviceEntry, usage: u32) -> wgpu::TextureUsages {
@@ -1371,7 +1498,7 @@ impl WgpuCanvasContext {
                 if offscreen::deliver(
                     context,
                     &device,
-                    &texture,
+                    &deliverable(&config, &texture),
                     config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
                 )? {
                     shown_frame(context, &texture, None);
