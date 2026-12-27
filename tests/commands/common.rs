@@ -217,6 +217,21 @@ pub(crate) fn pop_error(device: u32) -> Option<String> {
     e["message"].as_str().map(str::to_owned)
 }
 
+pub(crate) fn indirect_supported() -> bool {
+    nsh_webgpu::instance::request_adapter(&Default::default())
+        .expect("an adapter on this machine")
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+}
+
+pub(crate) fn assert_indirect_is_refused(device: u32) {
+    WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
+    buffer_with(device, usage::INDIRECT, &u32s(&[3, 9, 0, 0]));
+    let error = pop_error(device).expect("an indirect buffer is a validation error here");
+    assert!(error.contains("INDIRECT_EXECUTION"), "{error}");
+}
+
 pub(crate) const TRIANGLE_VERT_WGSL: &str = "@vertex
 fn main(
   @builtin(vertex_index) VertexIndex : u32

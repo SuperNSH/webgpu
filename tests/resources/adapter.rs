@@ -47,12 +47,13 @@ fn adapter_features_are_spec_names_and_all_of_them_can_be_required() {
     let adapter = adapter();
     let features = WgpuAdapter::features(adapter).unwrap();
     eprintln!("adapter features: {features:?}");
-    for name in [
-        "depth-clip-control",
-        "rg11b10ufloat-renderable",
-        "core-features-and-limits",
-    ] {
-        assert!(features.contains(&name.to_owned()), "{name}");
+    assert!(features.contains(&"core-features-and-limits".to_owned()));
+    let ios_simulator = cfg!(all(target_os = "ios", target_abi = "sim"));
+    for name in ["depth-clip-control", "rg11b10ufloat-renderable"] {
+        assert!(
+            ios_simulator || features.contains(&name.to_owned()),
+            "{name}"
+        );
     }
     let has = |name: &str| features.iter().any(|f| f == name);
     assert!(
