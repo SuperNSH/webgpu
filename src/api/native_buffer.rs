@@ -407,7 +407,8 @@ mod tests {
         };
 
         // SAFETY: an unnamed event with default security.
-        let original = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.expect("an event");
+        let original =
+            unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.expect("an event");
         let held = WgpuNativeBuffer::retain((original.0 as usize).to_string()).unwrap();
         // SAFETY: the handle is this test's own.
         unsafe { CloseHandle(original) }.expect("closed");
