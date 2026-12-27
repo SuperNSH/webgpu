@@ -98,7 +98,7 @@ let nextViewId = 1;
 
 export function NativeBufferCanvas(props: NativeBufferViewProps): JSX.Element {
   const viewId = nextViewId++;
-  const [own, rest] = split(props, ["ref", "resizeMode", "onPixelSizeChange", "onLayout"]);
+  const [own, rest] = split(props, ["ref", "resizeMode", "onPixelSizeChange", "onLayout", "android", "children"]);
   let canvas: CanvasRef | null = null;
   let context: RNCanvasContext | null = null;
   let device: GPUDevice | null = null;
