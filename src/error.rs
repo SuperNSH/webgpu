@@ -310,24 +310,19 @@ impl ErrorSink {
         drop(listener);
     }
 
-    pub(crate) fn watch(self: &Arc<Self>, lost: Arc<Mutex<Option<(String, String)>>>) {
+    pub(crate) async fn watch(self: Arc<Self>, lost: Arc<Mutex<Option<(String, String)>>>) {
         let watcher = self.watcher.fetch_add(1, Ordering::SeqCst) + 1;
         self.wake();
-        let sink = Arc::clone(self);
-        Owner::detached().run(|| {
-            spawn(async move {
-                let next = |cx: &mut Context<'_>| {
-                    if sink.watcher.load(Ordering::SeqCst) == watcher {
-                        sink.poll_events(&lost, cx)
-                    } else {
-                        Poll::Ready(None)
-                    }
-                };
-                while let Some((errors, lost_now)) = poll_fn(next).await {
-                    sink.deliver(errors, lost_now);
-                }
-            });
-        });
+        let next = |cx: &mut Context<'_>| {
+            if self.watcher.load(Ordering::SeqCst) == watcher {
+                self.poll_events(&lost, cx)
+            } else {
+                Poll::Ready(None)
+            }
+        };
+        while let Some((errors, lost_now)) = poll_fn(next).await {
+            self.deliver(errors, lost_now);
+        }
     }
 
     fn deliver(&self, errors: Vec<GpuError>, lost: Option<(String, String)>) {

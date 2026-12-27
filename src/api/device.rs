@@ -394,7 +394,6 @@ impl WgpuDevice {
         #[args(kind, message)] listener: Callback<(String, String)>,
     ) {
         ErrorSink::listen(device, listener);
-        watch(device);
     }
 
     pub fn take_uncaptured_errors(device: u32) -> Result<Vec<JsonValue>, String> {
@@ -410,7 +409,16 @@ impl WgpuDevice {
 
     pub fn on_lost(device: u32, #[args(reason, message)] listener: Callback<(String, String)>) {
         ErrorSink::listen_lost(device, listener);
-        watch(device);
+    }
+
+    // why: a native method called outside a component has no reactive runtime, so nsh's spawn panics there; the engine polls an async method itself.
+    pub async fn watch(device: u32) {
+        let Ok((errors, lost)) = DeviceEntry::get(device)
+            .map(|entry| (Arc::clone(&entry.errors), Arc::clone(&entry.lost)))
+        else {
+            return;
+        };
+        errors.watch(lost).await;
     }
 
     pub fn force_loss(device: u32) -> Result<(), String> {
@@ -549,12 +557,6 @@ fn allocator_bytes(device: &wgpu::Device) -> (u64, u64) {
         return (bytes, bytes);
     }
     (0, 0)
-}
-
-fn watch(device: Id) {
-    if let Ok(entry) = DeviceEntry::get(device) {
-        entry.errors.watch(Arc::clone(&entry.lost));
-    }
 }
 
 #[cfg(test)]

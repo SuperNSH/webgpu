@@ -110,6 +110,7 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
       const device = self.deref();
       if (device) device.#lose(reason, message);
     });
+    void WgpuDevice.watch(id);
     if (owned) deviceFinalizer?.register(this, id);
   }
 
