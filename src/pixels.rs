@@ -119,12 +119,16 @@ pub(crate) fn to_rgba8(
     match format {
         PixelFormat::Rgba8 => data.to_vec(),
         PixelFormat::Bgra8 => data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0], p[3]])
             .collect(),
         PixelFormat::Rgba16Float => data
-            .chunks_exact(2)
-            .map(|c| (half(u16::from_le_bytes([c[0], c[1]])).clamp(0.0, 1.0) * 255.0).round() as u8)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| (half(u16::from_le_bytes(*c)).clamp(0.0, 1.0) * 255.0).round() as u8)
             .collect(),
         PixelFormat::Nv12 => {
             let (w, h) = (width as usize, height as usize);
@@ -182,8 +186,7 @@ mod tests {
         let yuv = Yuv::from_json(&json!(null));
         let data = [63, 63, 63, 63, 102, 240];
         let out = to_rgba8(PixelFormat::Nv12, 2, 2, &data, yuv);
-        assert_eq!(&out[..4], [255, 0, 0, 255]);
-        let green = to_rgba8(PixelFormat::Nv12, 2, 2, &[173, 173, 173, 173, 42, 26], yuv);
+        assert_eq!(&out[..4], [255, 0, 0, 255]);\n        let green = to_rgba8(PixelFormat::Nv12, 2, 2, &[173, 173, 173, 173, 42, 26], yuv);
         assert!(
             green[0] <= 1 && green[1] >= 254 && green[2] <= 1,
             "{green:?}"

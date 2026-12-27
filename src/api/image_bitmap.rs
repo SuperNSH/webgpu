@@ -313,7 +313,12 @@ fn to_srgb(rgba: &mut [u8], icc: &[u8]) {
     let (layout, source) = match profile.color_space {
         DataColorSpace::Rgb => (Layout::Rgba, &*rgba),
         DataColorSpace::Gray => {
-            gray = rgba.chunks_exact(4).flat_map(|p| [p[0], p[3]]).collect();
+            gray = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[3]])
+                .collect();
             (Layout::GrayAlpha, gray.as_slice())
         }
         _ => return,

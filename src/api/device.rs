@@ -826,7 +826,7 @@ mod tests {
         let wait = || pollster::block_on(std::future::poll_fn(|cx| errors.poll_events(&lost, cx)));
         let failing = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            device.create_buffer(&wgpu::BufferDescriptor {
+            let _ = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: 4,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
