@@ -170,12 +170,22 @@ impl WgpuExternalTexture {
                 }
             };
             if !emulate::has_external_textures(&entry.device) {
-                let copy = in_pipeline_scopes(&entry.device, || {
-                    emulate::snapshot(&entry, &texture, (w, h), load_transform, p3)
-                })
-                .map_err(|e| {
-                    NativeError::operation(format!("importExternalTexture: {}", e.message))
-                })?;
+                let copy = emulate::copy_pipeline_of(&entry)
+                    .and_then(|pipeline| {
+                        in_pipeline_scopes(&entry.device, || {
+                            emulate::snapshot(
+                                &entry,
+                                &pipeline,
+                                &texture,
+                                (w, h),
+                                load_transform,
+                                p3,
+                            )
+                        })
+                    })
+                    .map_err(|e| {
+                        NativeError::operation(format!("importExternalTexture: {}", e.message))
+                    })?;
                 let view = copy.create_view(&wgpu::TextureViewDescriptor::default());
                 return Ok(registry::insert(ExternalTextureEntry {
                     source: ExternalSource::Copied(copy, view),

@@ -2,7 +2,10 @@ use std::ops::Range;
 
 use wgpu::util::DeviceExt as _;
 
-use crate::api::device::DeviceEntry;
+use crate::{
+    api::device::DeviceEntry,
+    error::{PipelineError, in_pipeline_scopes},
+};
 
 const EXTERNAL: &str = "texture_external";
 
@@ -199,15 +202,23 @@ fn copy_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
     })
 }
 
+pub(crate) fn copy_pipeline_of(entry: &DeviceEntry) -> Result<wgpu::RenderPipeline, PipelineError> {
+    if let Some(pipeline) = entry.external_copy.get() {
+        return Ok(pipeline.clone());
+    }
+    let made = in_pipeline_scopes(&entry.device, || copy_pipeline(&entry.device))?;
+    Ok(entry.external_copy.get_or_init(|| made).clone())
+}
+
 pub(crate) fn snapshot(
     entry: &DeviceEntry,
+    pipeline: &wgpu::RenderPipeline,
     source: &wgpu::Texture,
     (width, height): (u32, u32),
     transform: [f32; 6],
     display_p3: bool,
 ) -> wgpu::Texture {
     let device = &entry.device;
-    let pipeline = entry.external_copy.get_or_init(|| copy_pipeline(device));
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("external texture"),
         size: wgpu::Extent3d {
@@ -276,7 +287,26 @@ pub(crate) fn snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::{COPY, without_external_textures};
+    use super::{COPY, copy_pipeline_of, without_external_textures};
+    use crate::{api::device::DeviceEntry, registry};
+
+    #[test]
+    fn a_copy_pipeline_that_fails_is_not_kept() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_color_attachment_bytes_per_sample: 4,
+                ..adapter.limits()
+            },
+            ..Default::default()
+        }))
+        .expect("a device");
+        let id = DeviceEntry::register(device, queue, Some(adapter));
+        let entry = DeviceEntry::get(id).unwrap();
+        assert!(copy_pipeline_of(&entry).is_err());
+        assert!(entry.external_copy.get().is_none());
+        registry::release(id);
+    }
 
     #[test]
     fn the_copy_shader_parses_and_validates() {
