@@ -191,12 +191,24 @@ export function NativeBufferCanvas(props: NativeBufferViewProps): JSX.Element {
     },
   };
 
-  void viewDevice()
-    .then((made) => {
-      device = made;
-      schedule();
-    })
-    .catch((error) => console.error(error));
+  const attach = () => {
+    void viewDevice()
+      .then((made) => {
+        if (gone) return;
+        device = made;
+        void made.lost.then(() => {
+          if (gone) return;
+          device = null;
+          context = null;
+          pipeline = null;
+          latest = null;
+          attach();
+        });
+        schedule();
+      })
+      .catch((error) => console.error(error));
+  };
+  attach();
 
   effect(() => {
     mode = own.resizeMode ?? "stretch";
