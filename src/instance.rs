@@ -21,10 +21,7 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
         let mut probed: Option<(wgpu::Instance, Vec<wgpu::Adapter>)> = None;
         // why: ANativeWindow allows one producer API, so mixing Vulkan and GL makes GL surface creation fail with EGL_BAD_ALLOC.
         let backends = android_backends(std::env::var_os("WGPU_BACKEND").is_some(), || {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-            desc.backends = wgpu::Backends::VULKAN;
-            let vulkan = wgpu::Instance::new(desc);
-            let adapters = pollster::block_on(vulkan.enumerate_adapters(wgpu::Backends::VULKAN));
+            let (vulkan, adapters) = android_instance(Some(wgpu::Backends::VULKAN));
             if adapters.is_empty() {
                 false
             } else {
@@ -38,11 +35,7 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
             seed_adapters(adapters);
             return vulkan;
         }
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        if let Some(backends) = backends {
-            desc.backends = backends;
-        }
-        wgpu::Instance::new(desc)
+        android_instance(backends).0
     }
     #[cfg(windows)]
     {
@@ -69,6 +62,40 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
     }
 });
+
+#[cfg(target_os = "android")]
+fn android_instance(backends: Option<wgpu::Backends>) -> (wgpu::Instance, Vec<wgpu::Adapter>) {
+    let make = |check_indirect_calls: bool| {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if let Some(backends) = backends {
+            desc.backends = backends;
+        }
+        if !check_indirect_calls {
+            desc.flags = desc
+                .flags
+                .difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+                .with_env();
+        }
+        let vulkan = desc.backends & wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapters = pollster::block_on(instance.enumerate_adapters(vulkan));
+        (instance, adapters)
+    };
+    let (instance, adapters) = make(true);
+    if adapters
+        .iter()
+        .any(|adapter| indirect_call_check_hangs(&adapter.get_info()))
+    {
+        drop((instance, adapters));
+        return make(false);
+    }
+    (instance, adapters)
+}
+
+// why: Qualcomm's Vulkan driver for Adreno 5xx never returns from wgpu's indirect-call check pipelines (seen on an Adreno 540, Android 15), which hangs requestDevice.
+pub fn indirect_call_check_hangs(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan && info.vendor == 0x5143 && info.device >> 24 == 5
+}
 
 #[cfg(windows)]
 pub fn dx12_only() -> bool {
@@ -183,7 +210,7 @@ pub fn android_backends(
 mod tests {
     use wgpu::{DeviceType as T, PowerPreference as P};
 
-    use super::{RequestAdapter, android_backends, choose};
+    use super::{RequestAdapter, android_backends, choose, indirect_call_check_hangs};
 
     fn options(power_preference: P, force_fallback_adapter: bool) -> RequestAdapter {
         RequestAdapter {
@@ -222,6 +249,26 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn only_adreno_5xx_on_vulkan_goes_without_the_indirect_call_check() {
+        use wgpu::Backend::{Gl, Vulkan};
+        let hangs = |backend, vendor, device| {
+            indirect_call_check_hangs(&wgpu::AdapterInfo {
+                vendor,
+                device,
+                ..wgpu::AdapterInfo::new(T::IntegratedGpu, backend)
+            })
+        };
+        assert!(hangs(Vulkan, 0x5143, 0x0504_0001));
+        assert!(hangs(Vulkan, 0x5143, 0x0500_0000));
+        assert!(hangs(Vulkan, 0x5143, 0x05ff_ffff));
+        assert!(!hangs(Vulkan, 0x5143, 0x0403_0002));
+        assert!(!hangs(Vulkan, 0x5143, 0x0601_0001));
+        assert!(!hangs(Vulkan, 0x5143, 0x0704_0001));
+        assert!(!hangs(Vulkan, 0x13b5, 0x0504_0001));
+        assert!(!hangs(Gl, 0x5143, 0x0504_0001));
     }
 
     #[test]
