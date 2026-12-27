@@ -198,9 +198,9 @@ fn components(components: &Components) {
 }
 
 struct Canvas {
+    root: gtk::Overlay,
     picture: gtk::Picture,
     context_id: Rc<RefCell<u32>>,
-    tick: Option<gtk::TickCallbackId>,
     _context: ComponentContext,
 }
 
@@ -212,23 +212,23 @@ impl Canvas {
         picture.set_hexpand(true);
         picture.set_vexpand(true);
         let context_id = Rc::new(RefCell::new(0_u32));
+        let probe = gtk::DrawingArea::new();
+        probe.set_can_target(false);
         let id = Rc::clone(&context_id);
-        let last = RefCell::new((0_i32, 0_i32, 0_i32));
-        let tick = picture.add_tick_callback(move |widget, _clock| {
-            let key = (widget.width(), widget.height(), widget.scale_factor());
-            let id = *id.borrow();
-            if id != 0 && *last.borrow() != key {
-                *last.borrow_mut() = key;
-                let size = pixel_size(widget.upcast_ref());
-                offscreen::resize(id, size.0, size.1);
-                report(id, widget.upcast_ref());
-            }
-            glib::ControlFlow::Continue
+        probe.connect_resize(move |area, _, _| follow_size(*id.borrow(), area.upcast_ref()));
+        let id = Rc::clone(&context_id);
+        picture.connect_scale_factor_notify(move |widget| {
+            follow_size(*id.borrow(), widget.upcast_ref())
         });
+        let root = gtk::Overlay::new();
+        root.set_child(Some(&picture));
+        root.add_overlay(&probe);
+        root.set_hexpand(true);
+        root.set_vexpand(true);
         Self {
+            root,
             picture,
             context_id,
-            tick: Some(tick),
             _context: context,
         }
     }
@@ -262,7 +262,7 @@ impl Canvas {
 
 impl NativeComponent for Canvas {
     fn widget(&self) -> gtk::Widget {
-        self.picture.clone().upcast()
+        self.root.clone().upcast()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
@@ -288,14 +288,20 @@ impl NativeComponent for Canvas {
 
 impl Drop for Canvas {
     fn drop(&mut self) {
-        if let Some(tick) = self.tick.take() {
-            tick.remove();
-        }
         let id = self.context_id.replace(0);
         if id != 0 {
             Self::hide(id);
         }
     }
+}
+
+fn follow_size(id: u32, widget: &gtk::Widget) {
+    if id == 0 {
+        return;
+    }
+    let (width, height) = pixel_size(widget);
+    offscreen::resize(id, width, height);
+    report(id, widget);
 }
 
 fn report(id: u32, widget: &gtk::Widget) {
