@@ -450,15 +450,12 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_requested_device_runs_a_shader_that_reads_immediates() {
+    fn immediates_device() -> Option<(u32, wgpu::Backend, tokio::runtime::Runtime)> {
         use crate::api::device::WgpuDevice;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        if !adapter.features().contains(wgpu::Features::IMMEDIATES) {
-            eprintln!("skipped: the adapter has no immediates");
-            return;
-        }
+        let offered = adapter.features().contains(wgpu::Features::IMMEDIATES);
+        let backend = adapter.get_info().backend;
         let id = registry::insert(AdapterEntry {
             adapter,
             fallback: false,
@@ -466,11 +463,71 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a tokio runtime");
-        let device = runtime
-            .block_on(WgpuAdapter::request_device(id, json!({})))
-            .unwrap();
+        let descriptor = if offered {
+            json!({})
+        } else {
+            json!({ "requiredLimits": { "maxImmediateSize": 64 } })
+        };
+        let device = runtime.block_on(WgpuAdapter::request_device(id, descriptor));
         registry::release(id);
+        if !offered {
+            let error = device.expect_err("a limit the adapter cannot give");
+            assert!(error.contains("max_immediate_size"), "{error}");
+            return None;
+        }
+        let device = device.expect("a device with immediates");
         assert!(WgpuDevice::limits(device).unwrap()["maxImmediateSize"].as_f64() >= Some(64.0));
+        Some((device, backend, runtime))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_immediate_that_is_not_a_struct_runs_or_is_refused_with_the_reason() {
+        use crate::api::{
+            compute_pipeline::WgpuComputePipeline, device::WgpuDevice,
+            shader_module::WgpuShaderModule,
+        };
+
+        let Some((device, backend, runtime)) = immediates_device() else {
+            return;
+        };
+        let module = WgpuShaderModule::create(
+            device,
+            json!({ "code": "var<immediate> value: vec4u;
+                @group(0) @binding(0) var<storage, read_write> o: vec4u;
+                @compute @workgroup_size(1) fn main() { o = value; }" }),
+        )
+        .unwrap();
+        let descriptor =
+            json!({ "layout": "auto", "compute": { "module": module, "entryPoint": "main" } });
+        WgpuDevice::push_error_scope(device, "validation".to_owned()).unwrap();
+        let pipeline = WgpuComputePipeline::create(device, descriptor.clone()).unwrap();
+        WgpuComputePipeline::get_bind_group_layout(pipeline, 0).unwrap();
+        let sync = WgpuDevice::pop_error_scope(device).unwrap();
+        let made = runtime
+            .block_on(WgpuComputePipeline::create_async(device, descriptor))
+            .unwrap();
+        if backend == wgpu::Backend::Dx12 {
+            for message in [&sync["message"], &made["error"]["message"]] {
+                let message = message.as_str().expect("an error");
+                assert!(message.contains("needs a struct type"), "{message}");
+            }
+            assert_eq!(made["error"]["reason"], "internal");
+        } else {
+            assert!(sync.is_null(), "{sync}");
+            assert!(made["id"].is_number(), "{made}");
+        }
+        WgpuDevice::release(device).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_requested_device_runs_a_shader_that_reads_immediates() {
+        use crate::api::device::WgpuDevice;
+
+        let Some((device, _, _)) = immediates_device() else {
+            return;
+        };
         let entry = DeviceEntry::get(device).unwrap();
         let (device_, queue) = (entry.device.clone(), entry.queue.clone());
         let out = device_.create_buffer(&wgpu::BufferDescriptor {
@@ -489,9 +546,10 @@ mod tests {
             let module = device_.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
                 source: wgpu::ShaderSource::Wgsl(
-                    "var<immediate> value: vec4u;
+                    "struct Immediates { value: vec4u }
+                 var<immediate> immediates: Immediates;
                  @group(0) @binding(0) var<storage, read_write> o: vec4u;
-                 @compute @workgroup_size(1) fn main() { o = value; }"
+                 @compute @workgroup_size(1) fn main() { o = immediates.value; }"
                         .into(),
                 ),
             });
