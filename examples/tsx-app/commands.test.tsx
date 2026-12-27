@@ -295,6 +295,12 @@ describe("createImageBitmap and copyExternalImageToTexture", () => {
     expect([sub.width, sub.height]).toEqual([0, 0]);
   });
 
+  test("decodes a GIF", async () => {
+    const gif = new Uint8Array(Buffer.from("R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=", "base64"));
+    const bitmap = await createImageBitmap(gif);
+    expect([bitmap.width, bitmap.height]).toEqual([1, 1]);
+  });
+
   test("rejects look-alike sources with a TypeError and bad bytes with an InvalidStateError", async () => {
     const spoofed = { buffer: new ArrayBuffer(4), byteOffset: 0, byteLength: 1 << 24, BYTES_PER_ELEMENT: 1 };
     await expect(createImageBitmap(spoofed as unknown as ArrayBuffer)).rejects.toMatchObject({ name: "TypeError" });
