@@ -761,7 +761,8 @@ mod tests {
         assert!(during["buffers"].as_u64().unwrap() - before["buffers"].as_u64().unwrap() >= 4096);
         assert!(during["allocated"].as_u64().unwrap() >= during["used"].as_u64().unwrap());
         if backend == wgpu::Backend::Metal {
-            assert!(during["allocated"].as_u64().unwrap() > 0);
+            // why: the iOS simulator's Metal device reports a currentAllocatedSize of 0.
+            assert!(cfg!(target_abi = "sim") || during["allocated"].as_u64().unwrap() > 0);
         } else if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
             assert_eq!(during["allocated"], 0);
             assert_eq!(during["used"], 0);
