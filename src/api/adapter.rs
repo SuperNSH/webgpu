@@ -406,7 +406,12 @@ mod tests {
             adapter,
             fallback: false,
         });
-        let device = pollster::block_on(WgpuAdapter::request_device(id, json!({}))).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime");
+        let device = runtime
+            .block_on(WgpuAdapter::request_device(id, json!({})))
+            .unwrap();
         registry::release(id);
         assert!(WgpuDevice::limits(device).unwrap()["maxImmediateSize"].as_f64() >= Some(64.0));
         let entry = DeviceEntry::get(device).unwrap();
