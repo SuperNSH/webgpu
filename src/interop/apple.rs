@@ -17,6 +17,127 @@ pub(super) fn texture_ptr(texture: &wgpu::Texture) -> Option<*mut c_void> {
     Some(raw.cast_mut().cast())
 }
 
+pub(crate) fn allocated_bytes(device: &wgpu::Device) -> Option<u64> {
+    // SAFETY: the raw device is only queried, and it lives as long as `device`.
+    let hal = unsafe { device.as_hal::<Metal>() }?;
+    Some(hal.raw_device().currentAllocatedSize() as u64)
+}
+
+pub(crate) fn architecture(adapter: &wgpu::Adapter) -> Option<String> {
+    use objc2_metal::MTLGPUFamily as Family;
+
+    // SAFETY: the raw device is only queried, and it lives as long as `adapter`.
+    let hal = unsafe { adapter.as_hal::<Metal>() }?;
+    let device = hal.raw_device();
+    let apple = [
+        Family::Apple10,
+        Family::Apple9,
+        Family::Apple8,
+        Family::Apple7,
+        Family::Apple6,
+        Family::Apple5,
+        Family::Apple4,
+        Family::Apple3,
+        Family::Apple2,
+        Family::Apple1,
+    ];
+    match apple.into_iter().find(|f| device.supportsFamily(*f)) {
+        Some(family) => Some(format!("apple-{}", family.0 - 1000)),
+        None => device
+            .supportsFamily(Family::Mac2)
+            .then(|| "mac-2".to_owned()),
+    }
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFGetTypeID(object: *const c_void) -> usize;
+    fn CFRetain(object: *const c_void) -> *const c_void;
+    fn CFRelease(object: *const c_void);
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVPixelBufferGetTypeID() -> usize;
+    fn CVPixelBufferGetIOSurface(buffer: *const c_void) -> *mut c_void;
+}
+
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceGetTypeID() -> usize;
+}
+
+pub(crate) struct Surface {
+    pub(crate) surface: *mut c_void,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: wgpu::TextureFormat,
+}
+
+/// # Safety
+///
+/// `object` is a live `IOSurfaceRef` or `CVPixelBufferRef`.
+pub(crate) unsafe fn surface_of(object: *const c_void) -> Result<Surface, NativeError> {
+    // SAFETY: the caller passes a live Core Foundation object.
+    let kind = unsafe { CFGetTypeID(object) };
+    // SAFETY: the type queries take no arguments.
+    let (iosurface, pixel_buffer) = unsafe { (IOSurfaceGetTypeID(), CVPixelBufferGetTypeID()) };
+    let surface = if kind == iosurface {
+        object.cast_mut()
+    } else if kind == pixel_buffer {
+        // SAFETY: the object is a CVPixelBuffer.
+        unsafe { CVPixelBufferGetIOSurface(object) }
+    } else {
+        return Err(NativeError::type_error(
+            "the handle is not a CVPixelBufferRef or an IOSurfaceRef",
+        ));
+    };
+    if surface.is_null() {
+        return Err(NativeError::type_error(
+            "the CVPixelBuffer has no IOSurface behind it",
+        ));
+    }
+    // SAFETY: `surface` is a live IOSurface, owned by `object`.
+    let reference = unsafe { &*surface.cast::<IOSurfaceRef>() };
+    let code = reference.pixel_format().to_be_bytes();
+    let format = match &code {
+        b"BGRA" => wgpu::TextureFormat::Bgra8Unorm,
+        b"RGBA" => wgpu::TextureFormat::Rgba8Unorm,
+        b"RGhA" => wgpu::TextureFormat::Rgba16Float,
+        _ => {
+            return Err(unsupported(&format!(
+                "a surface with pixel format '{}': only single-plane BGRA, RGBA and RGhA import",
+                String::from_utf8_lossy(&code)
+            )));
+        }
+    };
+    Ok(Surface {
+        surface,
+        width: reference.width() as u32,
+        height: reference.height() as u32,
+        format,
+    })
+}
+
+/// # Safety
+///
+/// As for [`surface_of`]. Each success is paired with one [`release_object`].
+pub(crate) unsafe fn retain_surface(object: *const c_void) -> Result<Surface, NativeError> {
+    // SAFETY: forwarded from this function's contract.
+    let surface = unsafe { surface_of(object) }?;
+    // SAFETY: the object is live.
+    unsafe { CFRetain(object) };
+    Ok(surface)
+}
+
+/// # Safety
+///
+/// `object` was retained by [`retain_surface`] and not yet released.
+pub(crate) unsafe fn release_object(object: *const c_void) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { CFRelease(object) };
+}
+
 fn pixel_format(format: wgpu::TextureFormat) -> Option<MTLPixelFormat> {
     use wgpu::TextureFormat as F;
     Some(match format {

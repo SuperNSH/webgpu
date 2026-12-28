@@ -456,8 +456,7 @@ mod tests {
 
     fn device() -> (Id, wgpu::Device) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         (DeviceEntry::register(device.clone(), queue, None), device)
     }
 
@@ -540,7 +539,15 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
         let (_, b) = buffer(device, 0x80, &bytes(&m2));
         let size = 4 * 258;
         let (result_id, result) = buffer(device, 0x80 | 0x4, &vec![0; size]);
+        let indirect_supported = crate::instance::request_adapter(&Default::default())
+            .expect("an adapter")
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        let scope = wgpu_device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (indirect_id, _) = buffer(device, 0x100, &[2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0]);
+        let refused = pollster::block_on(scope.pop());
+        assert_eq!(refused.is_none(), indirect_supported, "{refused:?}");
         let module = wgpu_device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(MATMUL.into()),
@@ -577,7 +584,12 @@ fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
             device,
             valid: true,
         });
-        for indirect in [false, true] {
+        let ways: &[bool] = if indirect_supported {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &indirect in ways {
             let encoder = WgpuCommandEncoder::create(device, json!(null)).unwrap();
             WgpuCommandEncoder::clear_buffer(encoder, result_id, None, None).unwrap();
             let pass =

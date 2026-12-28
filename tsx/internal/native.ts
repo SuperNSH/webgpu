@@ -11,6 +11,7 @@ export {
   WgpuDevice,
   WgpuExternalTexture,
   WgpuImageBitmap,
+  WgpuNativeBuffer,
   WgpuOffscreenCanvas,
   WgpuPipelineLayout,
   WgpuQuerySet,

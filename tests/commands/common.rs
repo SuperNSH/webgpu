@@ -174,7 +174,7 @@ impl Canvas {
 }
 
 pub(crate) fn snapshot_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(option_env!("NSH_WEBGPU_TEST_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")))
         .join("examples/tsx-app/snapshots/commands")
         .join(name)
 }
@@ -215,6 +215,21 @@ pub(crate) fn check_image_with(rgba: &[u8], width: u32, height: u32, name: &str,
 pub(crate) fn pop_error(device: u32) -> Option<String> {
     let e = WgpuDevice::pop_error_scope(device).unwrap();
     e["message"].as_str().map(str::to_owned)
+}
+
+pub(crate) fn indirect_supported() -> bool {
+    nsh_webgpu::instance::request_adapter(&Default::default())
+        .expect("an adapter on this machine")
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
+}
+
+pub(crate) fn assert_indirect_is_refused(device: u32) {
+    WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
+    buffer_with(device, usage::INDIRECT, &u32s(&[3, 9, 0, 0]));
+    let error = pop_error(device).expect("an indirect buffer is a validation error here");
+    assert!(error.contains("INDIRECT_EXECUTION"), "{error}");
 }
 
 pub(crate) const TRIANGLE_VERT_WGSL: &str = "@vertex

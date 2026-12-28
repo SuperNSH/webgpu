@@ -27,6 +27,7 @@ import {
   type GPURenderPipeline,
 } from "./GPURenderPipeline";
 import { createSampler, type GPUSampler } from "./GPUSampler";
+import { importSharedTextureMemory } from "./GPUSharedTextureMemory";
 import { createShaderModule, type GPUShaderModule } from "./GPUShaderModule";
 import { createTexture, type GPUTexture } from "./GPUTexture";
 import type { GPUAdapterInfo } from "./GPUAdapterInfo";
@@ -43,9 +44,12 @@ import {
 
 type UncapturedErrorHandler = SpecGPUDevice["onuncapturederror"];
 
+const wrappers = new Map<number, { deref(): GPUDevice | undefined }>();
+
 const deviceFinalizer =
   typeof FinalizationRegistry === "function"
     ? new FinalizationRegistry<number>((id) => {
+        if (!wrappers.get(id)?.deref()) wrappers.delete(id);
         try {
           WgpuDevice.release(id);
         } catch {
@@ -55,6 +59,10 @@ const deviceFinalizer =
 
 const weakly = <T extends object>(target: T): { deref(): T | undefined } =>
   typeof WeakRef === "function" ? new WeakRef(target) : { deref: () => target };
+
+export function deviceFor(id: number, create: () => GPUDevice): GPUDevice {
+  return wrappers.get(id)?.deref() ?? create();
+}
 
 export class GPUDevice extends EventTarget implements SpecGPUDevice {
   declare readonly __brand: "GPUDevice";
@@ -68,13 +76,20 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   #resolveLost: ((info: GPUDeviceLostInfo) => void) | undefined;
   #handler: UncapturedErrorHandler = null;
   #handlerListener: ((event: Event) => void) | undefined;
-  #listeners = 0;
+  #listeners = new Map<EventListenerOrEventListenerObject, Map<boolean, AddEventListenerOptions>>();
   #destroyed = false;
 
-  constructor(token: unknown, id: number, adapterInfo: GPUAdapterInfo, descriptor: GPUDeviceDescriptor) {
+  constructor(
+    token: unknown,
+    id: number,
+    adapterInfo: GPUAdapterInfo,
+    descriptor: GPUDeviceDescriptor,
+    owned = true,
+  ) {
     super();
     internal(token);
     this[HANDLE] = id;
+    wrappers.set(id, weakly(this));
     this.label = descriptor.label ?? "";
     this.#adapterInfo = adapterInfo;
     this.#features = new GPUSupportedFeatures(INTERNAL, call(() => WgpuDevice.features(id)));
@@ -95,7 +110,8 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
       const device = self.deref();
       if (device) device.#lose(reason, message);
     });
-    deviceFinalizer?.register(this, id);
+    void WgpuDevice.watch(id);
+    if (owned) deviceFinalizer?.register(this, id);
   }
 
   get features(): GPUSupportedFeatures {
@@ -144,8 +160,8 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
     return importExternalTexture(this, descriptor);
   }
 
-  importSharedTextureMemory(_descriptor: GPUSharedTextureMemoryDescriptor): GPUSharedTextureMemory {
-    return unsupported("GPUDevice.importSharedTextureMemory (wgpu has no shared texture memory)");
+  importSharedTextureMemory(descriptor: GPUSharedTextureMemoryDescriptor): GPUSharedTextureMemory {
+    return importSharedTextureMemory(this, descriptor);
   }
 
   importSharedFence(_descriptor: GPUSharedFenceDescriptor): GPUSharedFence {
@@ -153,7 +169,8 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   }
 
   forceLossForTesting(): undefined {
-    return unsupported("GPUDevice.forceLossForTesting (wgpu cannot lose a device on request)");
+    call(() => WgpuDevice.forceLoss(this[HANDLE]));
+    return undefined;
   }
 
   createBindGroupLayout(descriptor: GPUBindGroupLayoutDescriptor): GPUBindGroupLayout {
@@ -238,7 +255,12 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
     listener: EventListenerOrEventListenerObject | null,
     options?: AddEventListenerOptions | boolean,
   ): void {
-    if (type === "uncapturederror" && listener) this.#listeners++;
+    if (type === "uncapturederror" && listener) {
+      const { capture = false, ...rest } = typeof options === "object" ? options : { capture: options };
+      const registered = this.#listeners.get(listener) ?? new Map<boolean, AddEventListenerOptions>();
+      if (!registered.has(capture) || registered.get(capture)?.signal?.aborted) registered.set(capture, rest);
+      this.#listeners.set(listener, registered);
+    }
     super.addEventListener(type, listener, options);
   }
 
@@ -247,8 +269,28 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
     listener: EventListenerOrEventListenerObject | null,
     options?: { capture?: boolean } | boolean,
   ): void {
-    if (type === "uncapturederror" && listener) this.#listeners = Math.max(0, this.#listeners - 1);
+    if (type === "uncapturederror" && listener) {
+      const capture = typeof options === "object" ? (options.capture ?? false) : (options ?? false);
+      this.#forget(listener, capture);
+    }
     super.removeEventListener(type, listener, options);
+  }
+
+  #forget(listener: EventListenerOrEventListenerObject, capture: boolean): void {
+    const registered = this.#listeners.get(listener);
+    registered?.delete(capture);
+    if (registered?.size === 0) this.#listeners.delete(listener);
+  }
+
+  #hearing(): boolean {
+    let hearing = this.#handler !== null;
+    for (const [listener, registered] of this.#listeners) {
+      for (const [capture, { once, signal }] of registered) {
+        if (!signal?.aborted) hearing = true;
+        if (once || signal?.aborted) this.#forget(listener, capture);
+      }
+    }
+    return hearing;
   }
 
   drainErrors(): void {
@@ -275,8 +317,9 @@ export class GPUDevice extends EventTarget implements SpecGPUDevice {
   #uncaptured(kind: string, message: string): void {
     const error = gpuError(kind, message);
     const event = new GPUUncapturedErrorEvent("uncapturederror", { error, cancelable: true });
+    const hearing = this.#hearing();
     this.dispatchEvent(event);
-    if (this.#listeners === 0 && !this.#handler) {
+    if (!hearing) {
       console.warn(`[nsh-webgpu] uncaptured ${kind} error: ${message}`);
     }
   }

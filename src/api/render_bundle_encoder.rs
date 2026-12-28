@@ -89,6 +89,7 @@ pub struct RenderBundleEncoderEntry {
     commands: Vec<DrawCommand>,
     offsets: Vec<u32>,
     error: Option<String>,
+    debug_depth: u32,
     finished: bool,
 }
 
@@ -130,6 +131,26 @@ fn rec(
     guard(|| record::<RenderBundleEncoderEntry>(encoder, what, &[], make))
 }
 
+fn debug_group(encoder: u32, what: &str, open: bool) -> Result<(), NativeError> {
+    let (device, finished) = registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| {
+        if !e.finished {
+            if open {
+                e.debug_depth += 1;
+            } else if let Some(depth) = e.debug_depth.checked_sub(1) {
+                e.debug_depth = depth;
+            } else {
+                e.error
+                    .get_or_insert_with(|| format!("{what}: no debug group is open"));
+            }
+        }
+        (e.device, e.finished)
+    })?;
+    if finished {
+        render_pass_encoder::report_ended::<RenderBundleEncoderEntry>(device, &[what])?;
+    }
+    Ok(())
+}
+
 #[module]
 pub struct WgpuRenderBundleEncoder;
 
@@ -156,6 +177,7 @@ impl WgpuRenderBundleEncoder {
                 commands: Vec::new(),
                 offsets: Vec::new(),
                 error: error.map(|_| String::new()),
+                debug_depth: 0,
                 finished: false,
             }))
         })
@@ -273,6 +295,14 @@ impl WgpuRenderBundleEncoder {
         })
     }
 
+    pub fn push_debug_group(encoder: u32) -> Result<(), String> {
+        guard(|| debug_group(encoder, "pushDebugGroup", true))
+    }
+
+    pub fn pop_debug_group(encoder: u32) -> Result<(), String> {
+        guard(|| debug_group(encoder, "popDebugGroup", false))
+    }
+
     pub fn finish(encoder: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             #[derive(Deserialize, Default)]
@@ -291,7 +321,7 @@ impl WgpuRenderBundleEncoder {
 }
 
 fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> {
-    let (device, finished, error, (commands, offsets), bundle_desc) =
+    let (device, finished, error, depth, (commands, offsets), bundle_desc) =
         registry::with_mut::<RenderBundleEncoderEntry, _>(encoder, |e| {
             let finished = e.finished;
             e.finished = true;
@@ -299,6 +329,7 @@ fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> 
                 e.device,
                 finished,
                 e.error.take(),
+                e.debug_depth,
                 (
                     std::mem::take(&mut e.commands),
                     std::mem::take(&mut e.offsets),
@@ -306,17 +337,20 @@ fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> 
                 e.descriptor.clone(),
             )
         })?;
+    let draws = commands.iter().filter(|c| c.is_draw()).count() as u64;
     let entry = DeviceEntry::get(device)?;
     let problem = if finished {
         Some("finish: the render bundle encoder is already finished".to_owned())
     } else {
-        error.map(|e| {
-            if e.is_empty() {
-                e
-            } else {
-                format!("finish: {e}")
-            }
-        })
+        error
+            .or_else(|| (depth > 0).then(|| "a debug group is still open".to_owned()))
+            .map(|e| {
+                if e.is_empty() {
+                    e
+                } else {
+                    format!("finish: {e}")
+                }
+            })
     };
     let bundle = match problem {
         Some(problem) => {
@@ -346,7 +380,11 @@ fn finish(encoder: u32, bundle_label: Option<&str>) -> Result<u32, NativeError> 
             }
         }
     };
-    Ok(registry::insert(RenderBundleEntry { bundle, device }))
+    Ok(registry::insert(RenderBundleEntry {
+        bundle,
+        device,
+        draws,
+    }))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -355,11 +393,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn unbalanced_debug_groups_fail_finish() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) = crate::instance::test_device(&adapter);
+        let dev = crate::interop::register_external_device(device, queue, None);
+        let finish = |calls: &[bool]| {
+            let encoder =
+                WgpuRenderBundleEncoder::create(dev, json!({ "colorFormats": ["rgba8unorm"] }))
+                    .unwrap();
+            for open in calls {
+                if *open {
+                    WgpuRenderBundleEncoder::push_debug_group(encoder).unwrap();
+                } else {
+                    WgpuRenderBundleEncoder::pop_debug_group(encoder).unwrap();
+                }
+            }
+            let bundle = WgpuRenderBundleEncoder::finish_plain(encoder).unwrap();
+            registry::release(bundle);
+            registry::release(encoder);
+            DeviceEntry::get(dev)
+                .unwrap()
+                .errors
+                .take_pending()
+                .into_iter()
+                .map(|e| e.message)
+                .collect::<Vec<_>>()
+        };
+        assert!(finish(&[true, false]).is_empty());
+        assert_eq!(finish(&[true]), ["finish: a debug group is still open"]);
+        assert_eq!(
+            finish(&[false, true]),
+            ["finish: popDebugGroup: no debug group is open"]
+        );
+        registry::release(dev);
+    }
+
+    #[test]
     fn finish_plain_creates_bundle_and_reports_already_finished() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let encoder =
             WgpuRenderBundleEncoder::create(dev, json!({ "colorFormats": ["rgba8unorm"] }))

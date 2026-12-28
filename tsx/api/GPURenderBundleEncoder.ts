@@ -149,10 +149,12 @@ export class GPURenderBundleEncoder extends ObjectBase implements SpecGPURenderB
 
   pushDebugGroup(groupLabel: string): undefined {
     void String(groupLabel);
+    call(() => WgpuRenderBundleEncoder.pushDebugGroup(this[HANDLE]));
     return undefined;
   }
 
   popDebugGroup(): undefined {
+    call(() => WgpuRenderBundleEncoder.popDebugGroup(this[HANDLE]));
     return undefined;
   }
 

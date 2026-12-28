@@ -1075,7 +1075,7 @@ impl Readback {
                 depth_or_array_layers: 1,
             },
         );
-        let submitted = device.queue.submit([encoder.finish()]);
+        let submitted = crate::instance::submit(&device.queue, [encoder.finish()]);
         pump::submitted(&device.device, &device.submits);
         let done = ticket.unwrap_or_default();
         let filled = Arc::clone(&done);
@@ -1313,9 +1313,7 @@ mod tests {
 
     fn device() -> (crate::registry::Id, DeviceEntry) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let id = DeviceEntry::register(device, queue, Some(adapter));
         (id, DeviceEntry::get(id).expect("the device"))
     }
@@ -1602,6 +1600,7 @@ mod tests {
         )
         .expect("configure");
         let first = super::current_texture(context).expect("first texture");
+        crate::alloc_count::park_once();
         let before = crate::alloc_count::allocations();
         let second = super::current_texture(context).expect("second texture");
         let allocated = crate::alloc_count::allocations() - before;

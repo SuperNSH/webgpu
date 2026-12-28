@@ -84,6 +84,37 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo clippy -p nsh-webgpu --all-targets --target aarch64-apple-ios --target aarch64-apple-ios-sim -- -D warnings
 
+  ios-simulator:
+    name: tests on an iOS simulator
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+      - name: Boot a simulator
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: ios-simulator
+          cache-key-prefix: kache-ios-simulator
+          max-size: 2GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Test in the simulator
+        env:
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
+        run: >-
+          cargo test -p nsh-webgpu --target aarch64-apple-ios-sim --all-features
+          --lib --test commands --test resources --test native --no-fail-fast
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 90

@@ -115,10 +115,7 @@ const DEMOS: Record<string, Expectation> = {
   Resize: { colors: [{ rgba: "#8888", min: 30 }, { rgba: "#f00f", min: 3 }] },
   GradientTiles: { colors: [{ rgba: "#888f", min: 5, tolerance: 8 }], distinct: 16 },
   StorageBufferVertices: { distinct: 20 },
-  ImportExternalTexture: {
-    distinct: 100,
-    unsupported: /ERR_WEBGPU_UNSUPPORTED: importExternalTexture on a device without wgpu's EXTERNAL_TEXTURE feature/,
-  },
+  ImportExternalTexture: { distinct: 100 },
   SixteenBitTextures: { colors: [{ rgba: "#334f", min: 20 }] },
 };
 

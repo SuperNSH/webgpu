@@ -42,19 +42,42 @@ const LIMITS: &[&str] = &[
     "maxStorageTexturesInFragmentStage",
 ];
 
+fn driver_can_render_rg11b10ufloat() -> bool {
+    let format = nsh_webgpu::instance::request_adapter(&Default::default())
+        .expect("an adapter on this machine")
+        .get_texture_format_features(wgpu::TextureFormat::Rg11b10Ufloat);
+    format
+        .allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        && format
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+}
+
 #[test]
 fn adapter_features_are_spec_names_and_all_of_them_can_be_required() {
     let adapter = adapter();
     let features = WgpuAdapter::features(adapter).unwrap();
     eprintln!("adapter features: {features:?}");
-    for name in [
-        "depth-clip-control",
-        "rg11b10ufloat-renderable",
-        "core-features-and-limits",
-    ] {
-        assert!(features.contains(&name.to_owned()), "{name}");
-    }
+    assert!(features.contains(&"core-features-and-limits".to_owned()));
+    let ios_simulator = cfg!(all(target_os = "ios", target_abi = "sim"));
     let has = |name: &str| features.iter().any(|f| f == name);
+    assert!(
+        ios_simulator || has("depth-clip-control"),
+        "depth-clip-control"
+    );
+    if cfg!(target_os = "android") {
+        assert_eq!(
+            has("rg11b10ufloat-renderable"),
+            driver_can_render_rg11b10ufloat(),
+            "rg11b10ufloat-renderable"
+        );
+    } else {
+        assert!(
+            ios_simulator || has("rg11b10ufloat-renderable"),
+            "rg11b10ufloat-renderable"
+        );
+    }
     assert!(
         has("texture-compression-bc")
             || (has("texture-compression-etc2") && has("texture-compression-astc")),

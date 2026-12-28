@@ -1,5 +1,6 @@
 import { describe, expect, test } from "nsh/test";
 import {
+  deviceFromId,
   GPUAdapter,
   GPUBindGroupLayout,
   GPUBuffer,
@@ -14,6 +15,7 @@ import {
   GPUValidationError,
 } from "nsh-webgpu";
 import { Wgpu, WgpuDevice } from "nsh-webgpu/native";
+import { Probe } from "headless/native";
 
 async function device(): Promise<GPUDevice> {
   const adapter = await navigator.gpu.requestAdapter();
@@ -96,6 +98,105 @@ describe("GPUDevice", () => {
     expect(handled).toBe(1);
   });
 
+  test("an uncaptured error warns once no listener is left to hear it", async () => {
+    const d = await device();
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (message: string) => void warned.push(message);
+    const settle = async (done: () => boolean) => {
+      for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 1));
+    };
+    try {
+      const listener = () => {};
+      d.addEventListener("uncapturederror", listener);
+      d.addEventListener("uncapturederror", listener);
+      d.removeEventListener("uncapturederror", listener);
+      d.createBuffer({ size: 4, usage: 0 });
+      await settle(() => warned.length === 1);
+      expect(warned.length).toBe(1);
+      let heard = 0;
+      d.addEventListener("uncapturederror", () => heard++, { once: true });
+      d.createBuffer({ size: 4, usage: 0 });
+      await settle(() => heard === 1);
+      expect([heard, warned.length]).toEqual([1, 1]);
+      d.createBuffer({ size: 4, usage: 0 });
+      await settle(() => warned.length === 2);
+      expect([heard, warned.length]).toEqual([1, 2]);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  test("a render bundle with unbalanced debug groups is invalid", async () => {
+    const d = await device();
+    const finish = async (record: (encoder: GPURenderBundleEncoder) => void) => {
+      d.pushErrorScope("validation");
+      const encoder = d.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] });
+      record(encoder as unknown as GPURenderBundleEncoder);
+      encoder.finish();
+      return (await d.popErrorScope())?.message ?? null;
+    };
+    expect(
+      await finish((e) => {
+        e.pushDebugGroup("frame");
+        e.insertDebugMarker("here");
+        e.popDebugGroup();
+      }),
+    ).toBe(null);
+    expect(await finish((e) => e.pushDebugGroup("frame"))).toBe("finish: a debug group is still open");
+    expect(await finish((e) => e.popDebugGroup())).toBe("finish: popDebugGroup: no debug group is open");
+  });
+
+  test("maxDrawCount counts the draws of the pass and of its bundles", async () => {
+    const d = await device();
+    const module = d.createShaderModule({
+      code: `@vertex fn vs() -> @builtin(position) vec4f { return vec4f(); }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(); }`,
+    });
+    const pipeline = d.createRenderPipeline({
+      layout: "auto",
+      vertex: { module },
+      fragment: { module, targets: [{ format: "rgba8unorm" }] },
+    });
+    const view = d
+      .createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      .createView();
+    const bundler = d.createRenderBundleEncoder({ colorFormats: ["rgba8unorm"] });
+    bundler.setPipeline(pipeline);
+    bundler.draw(3);
+    bundler.draw(3);
+    const bundle = bundler.finish();
+    const finish = async (maxDrawCount: number) => {
+      d.pushErrorScope("validation");
+      const encoder = d.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view, loadOp: "clear", storeOp: "store" }],
+        maxDrawCount,
+      });
+      pass.executeBundles([bundle]);
+      pass.setPipeline(pipeline);
+      pass.draw(3);
+      pass.end();
+      encoder.finish();
+      return (await d.popErrorScope())?.message ?? null;
+    };
+    expect(await finish(3)).toBe(null);
+    expect((await finish(2))?.includes("maxDrawCount 2")).toBe(true);
+  });
+
+  test("a swizzled texture view is refused without texture-component-swizzle", async () => {
+    const d = await device();
+    const texture = d.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING });
+    const view = (swizzle: string) => () => texture.createView({ swizzle } as GPUTextureViewDescriptor);
+    d.pushErrorScope("validation");
+    view("rgba")();
+    expect(await d.popErrorScope()).toBe(null);
+    d.pushErrorScope("validation");
+    view("bgr1")();
+    expect((await d.popErrorScope())?.message.includes("texture-component-swizzle")).toBe(true);
+    expect(view("xyzw")).toThrow(TypeError);
+  });
+
   test("createRenderPipelineAsync rejects with a GPUPipelineError", async () => {
     const d = await device();
     const module = d.createShaderModule({ code: "@vertex fn main() -> @builtin(position) vec4f { return vec4f(); }" });
@@ -154,6 +255,71 @@ describe("GPUDevice", () => {
     d.destroy();
     const info = await d.lost;
     expect(info.reason).toBe("destroyed");
+  });
+
+  test("forceLossForTesting() loses the device on another thread and lost settles", async () => {
+    const d = await device();
+    (d as unknown as { forceLossForTesting(): void }).forceLossForTesting();
+    const info = await d.lost;
+    expect(info.reason).toBe("unknown");
+    expect(info.message).toBe("forceLossForTesting");
+  });
+
+  test("an error raised on another thread reaches uncapturederror without another call", async () => {
+    const d = await device();
+    const caught = new Promise<string>((resolve) => {
+      d.onuncapturederror = (event) => {
+        event.preventDefault();
+        resolve((event as unknown as { error: { message: string } }).error.message);
+      };
+    });
+    Probe.failOffThread((d as unknown as Record<symbol, number>)[Symbol.for("nsh-webgpu.handle")]);
+    expect((await caught).length > 0).toBe(true);
+  });
+
+  test("deviceFromId() wraps a device that Rust registered", async () => {
+    const d = await device();
+    const handle = Symbol.for("nsh-webgpu.handle");
+    const id = Probe.share((d as unknown as Record<symbol, number>)[handle]);
+    const shared = deviceFromId(id) as unknown as GPUDevice;
+    expect((shared as unknown as object) instanceof GPUDevice).toBe(true);
+    expect(deviceFromId(id) as unknown).toBe(shared);
+    expect(shared.limits.maxTextureDimension2D).toBe(d.limits.maxTextureDimension2D);
+    expect(shared.adapterInfo.backend).toBe(d.adapterInfo.backend);
+    const source = shared.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+    const read = shared.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    shared.queue.writeBuffer(source, 0, new Uint32Array([7]));
+    const encoder = shared.createCommandEncoder();
+    encoder.copyBufferToBuffer(source, 0, read, 0, 4);
+    shared.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    expect(new Uint32Array(read.getMappedRange())[0]).toBe(7);
+    expect(() => deviceFromId(0)).toThrow("is not a device id");
+  });
+
+  test("a render pass takes a GPUTexture as view, resolveTarget and depth-stencil view", async () => {
+    const d = await device();
+    const target = (format: GPUTextureFormat, usage: number, sampleCount = 1) =>
+      d.createTexture({ size: [64, 1], format, usage, sampleCount });
+    const color = target("rgba8unorm", GPUTextureUsage.RENDER_ATTACHMENT, 4);
+    const resolve = target("rgba8unorm", GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC);
+    const depth = target("depth24plus", GPUTextureUsage.RENDER_ATTACHMENT, 4);
+    const read = d.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    d.pushErrorScope("validation");
+    const encoder = d.createCommandEncoder();
+    encoder
+      .beginRenderPass({
+        colorAttachments: [
+          { view: color, resolveTarget: resolve, clearValue: [1, 0, 0, 1], loadOp: "clear", storeOp: "discard" },
+        ],
+        depthStencilAttachment: { view: depth, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
+      })
+      .end();
+    encoder.copyTextureToBuffer({ texture: resolve }, { buffer: read, bytesPerRow: 256 }, [64, 1]);
+    d.queue.submit([encoder.finish()]);
+    expect(await d.popErrorScope()).toBe(null);
+    await read.mapAsync(GPUMapMode.READ);
+    expect(Array.from(new Uint8Array(read.getMappedRange()).slice(0, 4))).toEqual([255, 0, 0, 255]);
   });
 
   test("destroy() releases the native device; its objects still behave as a lost device's", async () => {

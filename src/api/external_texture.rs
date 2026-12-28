@@ -3,13 +3,20 @@ use nsh_core::{JsonValue, prelude::*};
 use crate::{
     api::{command_encoder::label, device::DeviceEntry, texture::TextureEntry},
     convert::{Dict, FromJson, invalid, read},
-    error::{NativeError, guard},
+    emulate,
+    error::{NativeError, guard, in_pipeline_scopes},
     registry::{self, Id},
 };
 
 #[derive(Clone)]
+pub enum ExternalSource {
+    Native(wgpu::ExternalTexture),
+    Copied(wgpu::Texture, wgpu::TextureView),
+}
+
+#[derive(Clone)]
 pub struct ExternalTextureEntry {
-    pub external_texture: wgpu::ExternalTexture,
+    pub source: ExternalSource,
     pub device: Id,
 }
 
@@ -108,15 +115,6 @@ impl WgpuExternalTexture {
     pub fn import(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            if !entry
-                .device
-                .features()
-                .contains(wgpu::Features::EXTERNAL_TEXTURE)
-            {
-                return Err(NativeError::unsupported(
-                    "importExternalTexture on a device without wgpu's EXTERNAL_TEXTURE feature",
-                ));
-            }
             let desc: Descriptor = read("GPUExternalTextureDescriptor", &descriptor)?;
             let texture = registry::with(desc.source, |t: &TextureEntry| t.texture.clone())?;
             let (tw, th) = (texture.width(), texture.height());
@@ -171,6 +169,29 @@ impl WgpuExternalTexture {
                     )));
                 }
             };
+            if !emulate::has_external_textures(&entry.device) {
+                let copy = emulate::copy_pipeline_of(&entry)
+                    .and_then(|pipeline| {
+                        in_pipeline_scopes(&entry.device, || {
+                            emulate::snapshot(
+                                &entry,
+                                &pipeline,
+                                &texture,
+                                (w, h),
+                                load_transform,
+                                p3,
+                            )
+                        })
+                    })
+                    .map_err(|e| {
+                        NativeError::operation(format!("importExternalTexture: {}", e.message))
+                    })?;
+                let view = copy.create_view(&wgpu::TextureViewDescriptor::default());
+                return Ok(registry::insert(ExternalTextureEntry {
+                    source: ExternalSource::Copied(copy, view),
+                    device,
+                }));
+            }
             let (gamut, src_tf, dst_tf) = if p3 {
                 (
                     [
@@ -214,7 +235,7 @@ impl WgpuExternalTexture {
                 &[&plane],
             );
             Ok(registry::insert(ExternalTextureEntry {
-                external_texture,
+                source: ExternalSource::Native(external_texture),
                 device,
             }))
         })
@@ -223,17 +244,11 @@ impl WgpuExternalTexture {
     pub fn destroy(external_texture: u32) -> Result<(), String> {
         guard(|| {
             let entry = registry::get::<ExternalTextureEntry>(external_texture)?;
-            entry.external_texture.destroy();
+            match entry.source {
+                ExternalSource::Native(external) => external.destroy(),
+                ExternalSource::Copied(texture, _) => texture.destroy(),
+            }
             Ok(())
-        })
-    }
-
-    pub fn supported(device: u32) -> Result<bool, String> {
-        guard(|| {
-            Ok(DeviceEntry::get(device)?
-                .device
-                .features()
-                .contains(wgpu::Features::EXTERNAL_TEXTURE))
         })
     }
 }
@@ -244,16 +259,19 @@ mod tests {
 
     use super::*;
 
-    fn device() -> Option<(Id, wgpu::Device, wgpu::Queue)> {
+    fn device(native: bool) -> Option<(Id, wgpu::Device, wgpu::Queue)> {
         let adapter = crate::instance::request_adapter(&Default::default())?;
-        if !adapter
-            .features()
-            .contains(wgpu::Features::EXTERNAL_TEXTURE)
-        {
+        let features = if native {
+            wgpu::Features::EXTERNAL_TEXTURE
+        } else {
+            wgpu::Features::empty()
+        };
+        if !adapter.features().contains(features) {
             return None;
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::EXTERNAL_TEXTURE,
+            required_features: features,
+            required_limits: crate::instance::default_limits(&adapter),
             ..Default::default()
         }))
         .ok()?;
@@ -271,8 +289,8 @@ mod tests {
 
     type Loaded = ((u32, u32), Vec<[u8; 4]>);
 
-    fn load(desc: serde_json::Value) -> Option<Loaded> {
-        let (id, device, queue) = device()?;
+    fn load_on(native: bool, desc: serde_json::Value) -> Option<Loaded> {
+        let (id, device, queue) = device(native)?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -308,7 +326,7 @@ mod tests {
         let external = WgpuExternalTexture::import(id, desc).unwrap();
         let external = registry::get::<ExternalTextureEntry>(external)
             .unwrap()
-            .external_texture;
+            .source;
         let out = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 4 * 16 + 16,
@@ -321,10 +339,7 @@ mod tests {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(
-                "@group(0) @binding(0) var t: texture_external;
+        let code = "@group(0) @binding(0) var t: texture_external;
                  @group(0) @binding(1) var<storage, read_write> o: array<vec4u, 5>;
                  @compute @workgroup_size(1) fn main() {
                    let d = textureDimensions(t);
@@ -334,9 +349,14 @@ mod tests {
                        o[y * d.x + x] = vec4u(round(textureLoad(t, vec2u(x, y)) * 255.0));
                      }
                    }
-                 }"
-                .into(),
-            ),
+                 }";
+        let code = match &external {
+            ExternalSource::Native(_) => code.to_owned(),
+            ExternalSource::Copied(..) => emulate::without_external_textures(code).unwrap(),
+        };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(code.into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
@@ -352,7 +372,12 @@ mod tests {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::ExternalTexture(&external),
+                    resource: match &external {
+                        ExternalSource::Native(external) => {
+                            wgpu::BindingResource::ExternalTexture(external)
+                        }
+                        ExternalSource::Copied(_, view) => wgpu::BindingResource::TextureView(view),
+                    },
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -368,7 +393,7 @@ mod tests {
             pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
-        queue.submit([encoder.finish()]);
+        crate::instance::submit(&queue, [encoder.finish()]);
         read.slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -440,8 +465,8 @@ mod tests {
         assert_eq!(desc.crop_size, None);
     }
 
-    #[test]
-    fn crop_mirror_and_rotation_reach_the_shader() {
+    fn crop_mirror_and_rotation(native: bool) {
+        let load = |desc| load_on(native, desc);
         let Some(identity) = load(json!({})) else {
             eprintln!("no EXTERNAL_TEXTURE on this adapter: skipped");
             return;
@@ -468,5 +493,15 @@ mod tests {
                 .unwrap(),
             ((1, 2), vec![BLUE, WHITE])
         );
+    }
+
+    #[test]
+    fn crop_mirror_and_rotation_reach_the_shader() {
+        crop_mirror_and_rotation(true);
+    }
+
+    #[test]
+    fn a_device_without_external_textures_reads_a_copy_with_the_same_transforms() {
+        crop_mirror_and_rotation(false);
     }
 }

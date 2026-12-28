@@ -177,9 +177,23 @@ function BufferSizeScreen() {
       <Button testID="report-300" onPress={report(300, 90)} class="p-2">
         <Text>report 300x90</Text>
       </Button>
-      <ErrorBoundary fallback={(error) => <Text>{`view: ${(error as { code?: string }).code}`}</Text>}>
-        <NativeBufferView resizeMode="contain" onPixelSizeChange={tracked.onPixelSizeChange} />
-      </ErrorBoundary>
+    </View>
+  );
+}
+
+function BufferViewScreen() {
+  const shown = signal("view: waiting");
+  return (
+    <View class="flex-1 p-4">
+      <Text>{shown()}</Text>
+      <NativeBufferView
+        resizeMode="contain"
+        class="flex-1"
+        ref={(view) => {
+          view.present(createTestVideoFrame(4, 4));
+          shown.set("view: presented");
+        }}
+      />
     </View>
   );
 }
@@ -189,6 +203,7 @@ const SCREENS: Record<string, () => JSX.Element> = {
   provider: ProviderScreen,
   offscreen: OffscreenScreen,
   buffersize: BufferSizeScreen,
+  bufferview: BufferViewScreen,
 };
 
 function App() {

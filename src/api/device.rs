@@ -1,10 +1,10 @@
 use std::{
-    cell::RefCell,
     ops::Deref,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use nsh_core::{JsonValue, prelude::*};
@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::{
     api::{features, limits},
-    error::{ErrorSink, GpuError, GpuErrorKind, guard},
+    error::{ErrorSink, GpuError, GpuErrorKind, NativeError, guard, post_lost},
     pipeline_cache::DevicePipelineCache,
     pump,
     registry::{self, Id},
@@ -193,6 +193,7 @@ pub struct DeviceInner {
     pub(crate) pipeline_cache: Option<DevicePipelineCache>,
     #[cfg(target_os = "linux")]
     pub(crate) dmabuf_fd_device: OnceLock<Option<ash::khr::external_memory_fd::Device>>,
+    pub(crate) external_copy: OnceLock<wgpu::RenderPipeline>,
 }
 
 impl Drop for DeviceInner {
@@ -221,11 +222,7 @@ fn retired() -> MutexGuard<'static, FxHashMap<Id, DeviceEntry>> {
     RETIRED.lock()
 }
 
-thread_local! {
-    #[allow(clippy::missing_const_for_thread_local)]
-    static LOST: RefCell<FxHashMap<Id, Callback<(String, String)>>> =
-        const { RefCell::new(FxHashMap::with_hasher(FxBuildHasher)) };
-}
+const FORCED_LOSS: &str = "forceLossForTesting";
 
 impl DeviceEntry {
     #[cfg(test)]
@@ -268,7 +265,7 @@ impl DeviceEntry {
             let lost: Arc<Mutex<Option<LostInfo>>> = Arc::default();
             if install_callbacks {
                 errors.install(&device);
-                Self::forward_lost(&device, id, Arc::clone(&lost));
+                Self::forward_lost(&device, Arc::clone(&errors), Arc::clone(&lost));
             }
             DeviceEntry(Arc::new(DeviceInner {
                 id,
@@ -284,23 +281,30 @@ impl DeviceEntry {
                 pipeline_cache,
                 #[cfg(target_os = "linux")]
                 dmabuf_fd_device: OnceLock::new(),
+                external_copy: OnceLock::new(),
             }))
         })
     }
 
-    fn forward_lost(device: &wgpu::Device, id: Id, lost_slot: Arc<Mutex<Option<LostInfo>>>) {
+    fn forward_lost(
+        device: &wgpu::Device,
+        errors: Arc<ErrorSink>,
+        lost_slot: Arc<Mutex<Option<LostInfo>>>,
+    ) {
         device.set_device_lost_callback(move |reason, message| {
-            let reason = match reason {
-                wgpu::DeviceLostReason::Destroyed => "destroyed",
-                _ => "unknown",
+            let info = if errors.forced_loss() {
+                ("unknown".to_owned(), FORCED_LOSS.to_owned())
+            } else {
+                let reason = match reason {
+                    wgpu::DeviceLostReason::Destroyed => "destroyed",
+                    _ => "unknown",
+                };
+                (reason.to_owned(), message)
             };
-            let info = (reason.to_owned(), message);
-            lost_slot.lock().get_or_insert(info.clone());
-            let _ = LOST.try_with(|l| {
-                if let Some(listener) = l.borrow_mut().remove(&id) {
-                    listener.post(info);
-                }
-            });
+            let info = lost_slot.lock().get_or_insert(info).clone();
+            if !post_lost(errors.device(), info) {
+                errors.wake();
+            }
         });
     }
 
@@ -343,6 +347,21 @@ pub struct WgpuDevice;
 impl WgpuDevice {
     pub fn features(device: u32) -> Result<Vec<String>, String> {
         guard(|| Ok(features::names(DeviceEntry::get(device)?.device.features())))
+    }
+
+    pub fn adapter_info(device: u32) -> Result<JsonValue, String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            let info = match &entry.adapter {
+                Some(adapter) => adapter.get_info(),
+                None => entry.device.adapter_info(),
+            };
+            Ok(crate::api::adapter::describe(
+                &info,
+                entry.adapter.as_ref(),
+                false,
+            ))
+        })
     }
 
     pub fn limits(device: u32) -> Result<JsonValue, String> {
@@ -389,7 +408,45 @@ impl WgpuDevice {
     }
 
     pub fn on_lost(device: u32, #[args(reason, message)] listener: Callback<(String, String)>) {
-        LOST.with(|l| l.borrow_mut().insert(device, listener));
+        ErrorSink::listen_lost(device, listener);
+    }
+
+    // why: a native method called outside a component has no reactive runtime, so nsh's spawn panics there; the engine polls an async method itself.
+    pub async fn watch(device: u32) {
+        let Ok((errors, lost)) = DeviceEntry::get(device)
+            .map(|entry| (Arc::clone(&entry.errors), Arc::clone(&entry.lost)))
+        else {
+            return;
+        };
+        errors.watch(lost).await;
+    }
+
+    pub fn force_loss(device: u32) -> Result<(), String> {
+        guard(|| {
+            let entry = DeviceEntry::get(device)?;
+            if entry.lost.lock().is_some() {
+                return Ok(());
+            }
+            entry.errors.force_loss();
+            entry.memory.lock().clear();
+            let lost = Arc::clone(&entry.lost);
+            let errors = Arc::clone(&entry.errors);
+            let device = entry.device.clone();
+            std::thread::Builder::new()
+                .name("nsh-webgpu loss".into())
+                .spawn(move || {
+                    device.destroy();
+                    let _ = device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(Duration::from_secs(5)),
+                    });
+                    lost.lock()
+                        .get_or_insert_with(|| ("unknown".into(), FORCED_LOSS.into()));
+                    errors.wake();
+                })
+                .map_err(|e| NativeError::operation(format!("forceLossForTesting: {e}")))?;
+            Ok(())
+        })
     }
 
     pub fn lost_info(device: u32) -> Result<JsonValue, String> {
@@ -434,11 +491,7 @@ impl WgpuDevice {
                 memory.depth_stencil_textures,
             );
             drop(memory);
-            // why: wgpu 30's generate_allocator_report returns None on Metal and GL.
-            let (allocated, used) = match entry.device.generate_allocator_report() {
-                Some(report) => (report.total_reserved_bytes, report.total_allocated_bytes),
-                None => (0, 0),
-            };
+            let (allocated, used) = allocator_bytes(&entry.device);
             Ok(json!({
                 "textures": textures,
                 "buffers": buffers,
@@ -464,7 +517,8 @@ impl WgpuDevice {
                 .lock()
                 .get_or_insert_with(|| ("destroyed".into(), String::new()));
             entry.errors.silence();
-            forget_listeners(device);
+            entry.errors.close();
+            ErrorSink::forget(device);
             crate::api::canvas_context::forget_shown(device);
             if let Some(entry) = registry::take::<DeviceEntry>(device) {
                 retired().insert(device, entry);
@@ -474,9 +528,12 @@ impl WgpuDevice {
     }
 
     pub fn release(device: u32) -> Result<(), String> {
-        forget_listeners(device);
+        ErrorSink::forget(device);
         crate::api::canvas_context::forget_shown(device);
         guard(|| {
+            if let Ok(entry) = DeviceEntry::get(device) {
+                entry.errors.close();
+            }
             let entry = retired().remove(&device);
             drop(entry);
             registry::release(device);
@@ -490,13 +547,16 @@ impl WgpuDevice {
     }
 }
 
-fn forget_listeners(device: Id) {
-    ErrorSink::forget(device);
-    let listener = LOST
-        .try_with(|l| l.borrow_mut().remove(&device))
-        .ok()
-        .flatten();
-    drop(listener);
+fn allocator_bytes(device: &wgpu::Device) -> (u64, u64) {
+    // why: wgpu 30's generate_allocator_report returns None on Metal and GL, and GL has no memory query.
+    if let Some(report) = device.generate_allocator_report() {
+        return (report.total_reserved_bytes, report.total_allocated_bytes);
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(bytes) = crate::interop::apple::allocated_bytes(device) {
+        return (bytes, bytes);
+    }
+    (0, 0)
 }
 
 #[cfg(test)]
@@ -660,8 +720,7 @@ mod tests {
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
         let backend = adapter.get_info().backend;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device = DeviceEntry::register(device, queue, Some(adapter));
 
         let read = |id| WgpuDevice::get_gpu_memory(id).unwrap();
@@ -703,7 +762,10 @@ mod tests {
         );
         assert!(during["buffers"].as_u64().unwrap() - before["buffers"].as_u64().unwrap() >= 4096);
         assert!(during["allocated"].as_u64().unwrap() >= during["used"].as_u64().unwrap());
-        if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+        if backend == wgpu::Backend::Metal {
+            // why: the iOS simulator's Metal device reports a currentAllocatedSize of 0.
+            assert!(cfg!(target_abi = "sim") || during["allocated"].as_u64().unwrap() > 0);
+        } else if !matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
             assert_eq!(during["allocated"], 0);
             assert_eq!(during["used"], 0);
         }
@@ -732,6 +794,60 @@ mod tests {
         WgpuDevice::release(device).unwrap();
     }
 
+    #[test]
+    fn a_registered_device_without_an_adapter_still_describes_it() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) = crate::instance::test_device(&adapter);
+        let with = crate::interop::register_external_device(
+            device.clone(),
+            queue.clone(),
+            Some(adapter.clone()),
+        );
+        let without = crate::interop::register_external_device(device, queue, None);
+        let described = super::WgpuDevice::adapter_info(without).unwrap();
+        assert_eq!(
+            described["backend"],
+            super::WgpuDevice::adapter_info(with).unwrap()["backend"]
+        );
+        assert!(!described["backend"].as_str().unwrap().is_empty());
+        super::WgpuDevice::release(with).unwrap();
+        super::WgpuDevice::release(without).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_error_or_loss_on_another_thread_wakes_the_listener() {
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) = crate::instance::test_device(&adapter);
+        let id = DeviceEntry::register(device.clone(), queue, None);
+        let entry = DeviceEntry::get(id).unwrap();
+        let (errors, lost) = (Arc::clone(&entry.errors), Arc::clone(&entry.lost));
+        drop(entry);
+        let wait = || pollster::block_on(std::future::poll_fn(|cx| errors.poll_events(&lost, cx)));
+        let failing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: false,
+            });
+        });
+        let (got, lost_now) = wait().expect("the device is open");
+        failing.join().unwrap();
+        assert_eq!(got[0].kind, crate::error::GpuErrorKind::Validation);
+        assert_eq!(lost_now, None);
+        super::WgpuDevice::force_loss(id).unwrap();
+        let (got, lost_now) = wait().expect("the device is open");
+        assert!(got.is_empty());
+        assert_eq!(
+            lost_now,
+            Some(("unknown".into(), "forceLossForTesting".into()))
+        );
+        super::WgpuDevice::release(id).unwrap();
+        assert_eq!(wait(), None);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn drain_returns_none_when_clean_then_reports_errors_and_lost() {
@@ -741,8 +857,7 @@ mod tests {
         use crate::error::GpuErrorKind;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let id = DeviceEntry::register(device, queue, Some(adapter));
 
         assert_eq!(WgpuDevice::drain(id).unwrap(), None);

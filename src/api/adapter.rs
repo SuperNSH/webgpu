@@ -17,6 +17,38 @@ use crate::{
     registry::{self, Id},
 };
 
+const SPEC_IMMEDIATE_SIZE: u32 = 64;
+
+fn architecture(adapter: &wgpu::Adapter) -> String {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if let Some(architecture) = crate::interop::apple::architecture(adapter) {
+        return architecture;
+    }
+    let _ = adapter;
+    String::new()
+}
+
+pub(crate) fn describe(
+    info: &wgpu::AdapterInfo,
+    adapter: Option<&wgpu::Adapter>,
+    fallback: bool,
+) -> JsonValue {
+    let (vk_driver_version, memory_heaps) = adapter.map_or_else(Default::default, vulkan_details);
+    json!({
+        "vendor": vendor_name(info),
+        "architecture": adapter.map(architecture).unwrap_or_default(),
+        "device": if info.device == 0 { String::new() } else { format!("0x{:x}", info.device) },
+        "description": info.name,
+        "subgroupMinSize": info.subgroup_min_size,
+        "subgroupMaxSize": info.subgroup_max_size,
+        "isFallbackAdapter": fallback || info.device_type == wgpu::DeviceType::Cpu,
+        "backend": backend_name(info.backend),
+        "type": type_name(info.device_type),
+        "vkDriverVersion": vk_driver_version,
+        "memoryHeaps": memory_heaps,
+    })
+}
+
 #[derive(Clone)]
 pub struct AdapterEntry {
     pub adapter: wgpu::Adapter,
@@ -178,21 +210,11 @@ impl WgpuAdapter {
     pub fn info(adapter: u32) -> Result<JsonValue, String> {
         guard(|| {
             let entry = registry::get::<AdapterEntry>(adapter)?;
-            let info = entry.adapter.get_info();
-            let (vk_driver_version, memory_heaps) = vulkan_details(&entry.adapter);
-            Ok(json!({
-                "vendor": vendor_name(&info),
-                "architecture": "",
-                "device": if info.device == 0 { String::new() } else { format!("0x{:x}", info.device) },
-                "description": info.name,
-                "subgroupMinSize": info.subgroup_min_size,
-                "subgroupMaxSize": info.subgroup_max_size,
-                "isFallbackAdapter": entry.fallback || info.device_type == wgpu::DeviceType::Cpu,
-                "backend": backend_name(info.backend),
-                "type": type_name(info.device_type),
-                "vkDriverVersion": vk_driver_version,
-                "memoryHeaps": memory_heaps,
-            }))
+            Ok(describe(
+                &entry.adapter.get_info(),
+                Some(&entry.adapter),
+                entry.fallback,
+            ))
         })
     }
 
@@ -224,8 +246,19 @@ impl WgpuAdapter {
             ))
             .into());
         }
-        let base = wgpu::Limits::default().or_worse_values_from(&entry.adapter.limits());
-        let required_limits = limits::apply(base, &desc.required_limits).map_err(String::from)?;
+        let offered = entry.adapter.limits();
+        let base = crate::instance::default_limits(&entry.adapter);
+        let mut required_limits =
+            limits::apply(base, &desc.required_limits).map_err(String::from)?;
+        if entry
+            .adapter
+            .features()
+            .contains(wgpu::Features::IMMEDIATES)
+        {
+            required_limits.max_immediate_size = required_limits
+                .max_immediate_size
+                .max(SPEC_IMMEDIATE_SIZE.min(offered.max_immediate_size));
+        }
         if !CONSUMED.lock().insert(adapter) {
             return Err(NativeError::operation(
                 "requestDevice: this adapter already gave its device (it is consumed)",
@@ -237,7 +270,9 @@ impl WgpuAdapter {
         let adapter_kept = entry.adapter.clone();
         let required_features = required_features
             | (adapter_handle.features()
-                & (wgpu::Features::EXTERNAL_TEXTURE | wgpu::Features::PIPELINE_CACHE));
+                & (wgpu::Features::EXTERNAL_TEXTURE
+                    | wgpu::Features::PIPELINE_CACHE
+                    | wgpu::Features::IMMEDIATES));
         // why: nsh_core::cache_dir() reads the engine-thread context, so resolve before blocking().
         let cache_dir = crate::pipeline_cache::cache_dir();
         let (device, queue, pipeline_cache) = blocking(move || {
@@ -355,6 +390,209 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adapter_offering(limits: wgpu::Limits) -> u32 {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    limits: Some(limits),
+                    features: Some(wgpu::Features::empty()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::NOOP))
+            .pop()
+            .expect("a noop adapter");
+        registry::insert(AdapterEntry {
+            adapter,
+            fallback: false,
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_adapter_below_a_default_limit_gives_a_device_and_refuses_more_only_when_asked() {
+        use crate::api::device::WgpuDevice;
+
+        let offered = wgpu::Limits {
+            max_inter_stage_shader_variables: 15,
+            ..wgpu::Limits::default()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime");
+        let request = |descriptor| {
+            let adapter = adapter_offering(offered.clone());
+            let device = runtime.block_on(WgpuAdapter::request_device(adapter, descriptor));
+            registry::release(adapter);
+            device
+        };
+        let device = request(json!({})).expect("a device with the adapter's own limit");
+        assert_eq!(
+            WgpuDevice::limits(device).unwrap()["maxInterStageShaderVariables"].as_f64(),
+            Some(15.0)
+        );
+        registry::release(device);
+        let error = request(json!({ "requiredLimits": { "maxInterStageShaderVariables": 16 } }))
+            .expect_err("a limit the adapter cannot give");
+        assert!(error.starts_with("OperationError"), "{error}");
+        assert!(
+            error.contains("max_inter_stage_shader_variables"),
+            "{error}"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn immediates_device() -> Option<(u32, wgpu::Backend, tokio::runtime::Runtime)> {
+        use crate::api::device::WgpuDevice;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let offered = adapter.features().contains(wgpu::Features::IMMEDIATES);
+        let backend = adapter.get_info().backend;
+        let id = registry::insert(AdapterEntry {
+            adapter,
+            fallback: false,
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime");
+        let descriptor = if offered {
+            json!({})
+        } else {
+            json!({ "requiredLimits": { "maxImmediateSize": 64 } })
+        };
+        let device = runtime.block_on(WgpuAdapter::request_device(id, descriptor));
+        registry::release(id);
+        if !offered {
+            let error = device.expect_err("a limit the adapter cannot give");
+            assert!(error.contains("max_immediate_size"), "{error}");
+            return None;
+        }
+        let device = device.expect("a device with immediates");
+        assert!(WgpuDevice::limits(device).unwrap()["maxImmediateSize"].as_f64() >= Some(64.0));
+        Some((device, backend, runtime))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_immediate_that_is_not_a_struct_runs_or_is_refused_with_the_reason() {
+        use crate::api::{
+            compute_pipeline::WgpuComputePipeline, device::WgpuDevice,
+            shader_module::WgpuShaderModule,
+        };
+
+        let Some((device, backend, runtime)) = immediates_device() else {
+            return;
+        };
+        let module = WgpuShaderModule::create(
+            device,
+            json!({ "code": "var<immediate> value: vec4u;
+                @group(0) @binding(0) var<storage, read_write> o: vec4u;
+                @compute @workgroup_size(1) fn main() { o = value; }" }),
+        )
+        .unwrap();
+        let descriptor =
+            json!({ "layout": "auto", "compute": { "module": module, "entryPoint": "main" } });
+        WgpuDevice::push_error_scope(device, "validation".to_owned()).unwrap();
+        let pipeline = WgpuComputePipeline::create(device, descriptor.clone()).unwrap();
+        WgpuComputePipeline::get_bind_group_layout(pipeline, 0).unwrap();
+        let sync = WgpuDevice::pop_error_scope(device).unwrap();
+        let made = runtime
+            .block_on(WgpuComputePipeline::create_async(device, descriptor))
+            .unwrap();
+        if backend == wgpu::Backend::Dx12 {
+            for message in [&sync["message"], &made["error"]["message"]] {
+                let message = message.as_str().expect("an error");
+                assert!(message.contains("needs a struct type"), "{message}");
+            }
+            assert_eq!(made["error"]["reason"], "internal");
+        } else {
+            assert!(sync.is_null(), "{sync}");
+            assert!(made["id"].is_number(), "{made}");
+        }
+        WgpuDevice::release(device).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_requested_device_runs_a_shader_that_reads_immediates() {
+        use crate::api::device::WgpuDevice;
+
+        let Some((device, _, _)) = immediates_device() else {
+            return;
+        };
+        let entry = DeviceEntry::get(device).unwrap();
+        let (device_, queue) = (entry.device.clone(), entry.queue.clone());
+        let out = device_.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device_.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        crate::error::in_pipeline_scopes(&device_, || {
+            let module = device_.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    "struct Immediates { value: vec4u }
+                 var<immediate> immediates: Immediates;
+                 @group(0) @binding(0) var<storage, read_write> o: vec4u;
+                 @compute @workgroup_size(1) fn main() { o = immediates.value; }"
+                        .into(),
+                ),
+            });
+            let pipeline = device_.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let group = device_.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: out.as_entire_binding(),
+                }],
+            });
+            let mut encoder = device_.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_immediates(0, bytemuck::cast_slice(&[1u32, 2, 3, 4]));
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
+            crate::instance::submit(&queue, [encoder.finish()]);
+        })
+        .expect("a dispatch with immediates");
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device_.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let words: Vec<u32> = read
+            .slice(..)
+            .get_mapped_range()
+            .expect("a read mapping")
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, [1, 2, 3, 4]);
+        WgpuDevice::release(device).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

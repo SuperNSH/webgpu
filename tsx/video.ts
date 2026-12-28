@@ -1,4 +1,5 @@
-import { unsupportedError } from "./internal/native";
+import { HeldHandle } from "./internal/frames";
+import { call, unsupportedError, WgpuNativeBuffer } from "./internal/native";
 import type {
   CreateNativeBufferFromPointerOptions,
   CreateNativeBufferOptions,
@@ -8,12 +9,45 @@ import type {
   VideoPlayer,
 } from "./types";
 
+const BUFFER_FORMATS: Partial<Record<string, NativeBufferPixelFormat>> = {
+  rgba8unorm: "rgba8",
+  bgra8unorm: "bgra8",
+  rgba16float: "rgbaf16",
+};
+
 const RED_Y = 63;
 const RED_CB = 102;
 const RED_CR = 240;
 const GREEN_Y = 173;
 const GREEN_CB = 42;
 const GREEN_CR = 26;
+
+class HeldNativeBuffer implements NativeBuffer {
+  readonly #reference: HeldHandle;
+  readonly width: number;
+  readonly height: number;
+  readonly pixelFormat: NativeBufferPixelFormat;
+  readonly acquireFenceFd: bigint | null = null;
+
+  constructor(held: bigint, width: number, height: number, pixelFormat: NativeBufferPixelFormat) {
+    this.#reference = new HeldHandle(held);
+    this.width = width;
+    this.height = height;
+    this.pixelFormat = pixelFormat;
+  }
+
+  get handle(): bigint {
+    return this.#reference.value;
+  }
+
+  release(): void {
+    this.#reference.release();
+  }
+
+  get [Symbol.toStringTag](): string {
+    return "NativeBuffer";
+  }
+}
 
 class MemoryNativeBuffer implements NativeBuffer {
   readonly handle = 0n;
@@ -96,7 +130,7 @@ function nv12TestPattern(width: number, height: number): Uint8Array[] {
 export const createTestVideoPlayer = (source: string, options?: CreateTestVideoPlayerOptions): VideoPlayer => {
   void [source, options];
   throw unsupportedError(
-    "createTestVideoPlayer is unavailable: nsh-webgpu has no platform video decoder (AVPlayer, MediaCodec) and wgpu cannot import its frames (IOSurface, AHardwareBuffer) as textures",
+    "createTestVideoPlayer is unavailable: nsh-webgpu has no platform video decoder (AVPlayer, MediaCodec, Media Foundation, GStreamer)",
   );
 };
 
@@ -104,10 +138,18 @@ export const createNativeBufferFromPointer = (
   pointer: bigint,
   options?: CreateNativeBufferFromPointerOptions,
 ): NativeBuffer => {
-  void [pointer, options];
-  throw unsupportedError(
-    "createNativeBufferFromPointer is unavailable: wgpu has no shared texture memory to import a CVPixelBufferRef or AHardwareBuffer*",
-  );
+  const made = call(() => WgpuNativeBuffer.hold(pointer.toString())) as {
+    width: number;
+    height: number;
+    pixelFormat: NativeBufferPixelFormat;
+  };
+  const buffer = new HeldNativeBuffer(pointer, made.width, made.height, made.pixelFormat);
+  const { primaries, transfer } = options?.colorSpace ?? {};
+  if (primaries === "display-p3" || primaries === "rec2020" || transfer === "hlg" || transfer === "pq") {
+    buffer.release();
+    throw unsupportedError("createNativeBufferFromPointer with a wide-gamut or HDR colorSpace: frames are read as sRGB");
+  }
+  return buffer;
 };
 
 export const createTestVideoFrame = (width: number, height: number): NativeBuffer =>
@@ -126,8 +168,12 @@ export const testVideoFrame = (
 };
 
 export const createNativeBuffer = (width: number, height: number, options?: CreateNativeBufferOptions): NativeBuffer => {
-  void [width, height, options];
-  throw unsupportedError(
-    "createNativeBuffer is unavailable: wgpu has no shared texture memory to render into an IOSurface or AHardwareBuffer",
-  );
+  checkSize("createNativeBuffer", width, height);
+  const format = options?.format ?? "bgra8unorm";
+  const pixelFormat = BUFFER_FORMATS[format];
+  if (pixelFormat === undefined) {
+    throw new TypeError(`createNativeBuffer: '${format}' is not rgba8unorm, bgra8unorm or rgba16float`);
+  }
+  const bytes = width * height * (pixelFormat === "rgbaf16" ? 8 : 4);
+  return new MemoryNativeBuffer(width, height, pixelFormat, [new Uint8Array(bytes)]);
 };

@@ -241,13 +241,15 @@ struct RenderPassDescriptor<'a> {
     depth_stencil_attachment: Option<DepthStencilAttachment>,
     occlusion_query_set: Option<Id>,
     timestamp_writes: Option<TimestampWrites>,
+    max_draw_count: Option<u64>,
 }
 
 impl<'a> FromJson<'a> for RenderPassDescriptor<'a> {
     fn from_json(value: &'a JsonValue) -> Result<Self, String> {
         let d = Dict::from_json(value)?;
-        let _: Option<f64> = d.opt("maxDrawCount")?;
+        let max_draw_count: Option<f64> = d.opt("maxDrawCount")?;
         Ok(Self {
+            max_draw_count: max_draw_count.map(|n| n as u64),
             label: d.or("label", "")?,
             color_attachments: d.req("colorAttachments")?,
             depth_stencil_attachment: d.opt("depthStencilAttachment")?,
@@ -285,8 +287,11 @@ pub(crate) struct OwnedDepthStencil {
     stencil_ops: Option<wgpu::Operations<u32>>,
 }
 
+const DEFAULT_MAX_DRAW_COUNT: u64 = 50_000_000;
+
 pub(crate) struct OwnedRenderPass {
     label: String,
+    pub(crate) max_draw_count: u64,
     colors: SmallVec<[Option<OwnedColorAttachment>; 4]>,
     depth_stencil: Option<OwnedDepthStencil>,
     pub(crate) occlusion: Option<QuerySetEntry>,
@@ -297,6 +302,7 @@ impl OwnedRenderPass {
     pub(crate) fn empty() -> Self {
         Self {
             label: String::new(),
+            max_draw_count: DEFAULT_MAX_DRAW_COUNT,
             colors: SmallVec::new(),
             depth_stencil: None,
             occlusion: None,
@@ -413,7 +419,13 @@ impl RenderPassDescriptor<'_> {
         let mut missing_view = None;
         if parsed_colors.iter().any(Option::is_some) || self.depth_stencil_attachment.is_some() {
             let views = registry::read_table::<TextureViewEntry>();
-            let lookup = |id| views.get(id).map(|v| v.view.clone());
+            let lookup = |id| {
+                views.get(id).map(|v| v.view.clone()).or_else(|| {
+                    registry::read_table::<TextureEntry>()
+                        .get(id)
+                        .map(|t| t.texture.create_view(&Default::default()))
+                })
+            };
             for attachment in parsed_colors {
                 let Some(a) = attachment else {
                     colors.push(None);
@@ -560,6 +572,7 @@ impl RenderPassDescriptor<'_> {
         Ok((
             OwnedRenderPass {
                 label: self.label.to_owned(),
+                max_draw_count: self.max_draw_count.unwrap_or(DEFAULT_MAX_DRAW_COUNT),
                 colors,
                 depth_stencil,
                 occlusion,
@@ -1026,6 +1039,7 @@ mod tests {
             depth_stencil_attachment: None,
             occlusion_query_set: None,
             timestamp_writes: None,
+            max_draw_count: None,
         }
         .resolve()
         .unwrap();
@@ -1039,11 +1053,66 @@ mod tests {
     }
 
     #[test]
+    fn a_texture_stands_for_its_default_view_in_every_attachment() {
+        use crate::api::device::WgpuDevice;
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) = crate::instance::test_device(&adapter);
+        let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
+        let make = |format, sample_count| {
+            registry::insert(TextureEntry {
+                texture: device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 4,
+                        height: 4,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                }),
+                device: device_id,
+                frame_of: None,
+                tracked: None,
+            })
+        };
+        let color = make(wgpu::TextureFormat::Rgba8Unorm, 4);
+        let resolve = make(wgpu::TextureFormat::Rgba8Unorm, 1);
+        let depth = make(wgpu::TextureFormat::Depth24Plus, 4);
+        let encoder = WgpuCommandEncoder::create(device_id, serde_json::json!({})).unwrap();
+        WgpuDevice::push_error_scope(device_id, "validation".into()).unwrap();
+        let pass = WgpuCommandEncoder::begin_render_pass(
+            encoder,
+            serde_json::json!({
+                "colorAttachments": [
+                    { "view": color, "resolveTarget": resolve, "loadOp": "clear", "storeOp": "discard" },
+                ],
+                "depthStencilAttachment": {
+                    "view": depth,
+                    "depthClearValue": 1.0,
+                    "depthLoadOp": "clear",
+                    "depthStoreOp": "store",
+                },
+            }),
+        )
+        .expect("textures are accepted as views");
+        crate::api::render_pass_encoder::WgpuRenderPassEncoder::end(pass).unwrap();
+        WgpuCommandEncoder::finish(encoder, serde_json::json!({})).unwrap();
+        assert_eq!(
+            WgpuDevice::pop_error_scope(device_id).unwrap(),
+            JsonValue::Null
+        );
+        registry::release_many(&[pass, encoder, color, resolve, depth, device_id]);
+    }
+
+    #[test]
     fn multi_attachment_begin_render_pass_takes_one_texture_view_read_lock() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device_id = DeviceEntry::register(device.clone(), queue, Some(adapter));
         let make_view = |format| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {

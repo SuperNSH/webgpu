@@ -47,6 +47,13 @@ export class ImageBitmap {
     return bitmap.#premultiplied;
   }
 
+  static straightPixelsOf(bitmap: ImageBitmap, what: string): Uint8Array {
+    const id = bitmap.#id;
+    if (id === null) throw new DOMException(`${what}: the ImageBitmap is closed`, "InvalidStateError");
+    const pixels = new Uint8Array(call(() => WgpuImageBitmap.pixels(id)));
+    return bitmap.#premultiplied ? unpremultiply(pixels) : pixels;
+  }
+
   get [Symbol.toStringTag](): string {
     return "ImageBitmap";
   }
@@ -84,10 +91,7 @@ function unpremultiply(data: Uint8Array): Uint8Array {
 async function make(image: unknown, options: ImageBitmapOptions | undefined, crop: number[] | undefined): Promise<ImageBitmap> {
   const nativeOptions = { ...(options ?? {}), ...(crop ? { crop } : {}) };
   if (image instanceof ImageBitmap) {
-    const id = ImageBitmap.handleOf(image);
-    if (id === null) throw new DOMException("createImageBitmap: the ImageBitmap is closed", "InvalidStateError");
-    let pixels: Uint8Array = new Uint8Array(call(() => WgpuImageBitmap.pixels(id)));
-    if (ImageBitmap.premultipliedOf(image)) pixels = unpremultiply(pixels);
+    const pixels = ImageBitmap.straightPixelsOf(image, "createImageBitmap");
     const made = call(() => WgpuImageBitmap.fromPixels(pixels, image.width, image.height, nativeOptions)) as Made;
     return new ImageBitmap(INTERNAL, made);
   }

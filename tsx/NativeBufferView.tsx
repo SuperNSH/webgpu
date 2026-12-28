@@ -1,5 +1,5 @@
 import { cleanup, type JSX, signal, type ViewProps } from "nsh";
-import { unsupportedError } from "./internal/native";
+import { NativeBufferCanvas } from "./surface/nativeBuffer";
 import { isWeb } from "./surface/web";
 import { WebNativeBufferView } from "./surface/webBuffer";
 import type { GPUSharedFenceState, NativeBuffer } from "./types";
@@ -23,10 +23,7 @@ export interface NativeBufferViewProps extends Omit<ViewProps, "ref"> {
 }
 
 export const NativeBufferView = (props: NativeBufferViewProps): JSX.Element => {
-  if (isWeb()) return WebNativeBufferView(props);
-  throw unsupportedError(
-    "NativeBufferView is unavailable: nsh-webgpu has no native view that displays an IOSurface or AHardwareBuffer, and no way to make one (createNativeBuffer)",
-  );
+  return isWeb() ? WebNativeBufferView(props) : NativeBufferCanvas(props);
 };
 
 export interface NativeBufferSizeState {

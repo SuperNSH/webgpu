@@ -22,6 +22,34 @@ env:
   NSH_VERSION: 0.11.1
 
 jobs:
+  ios:
+    name: ios simulator
+    runs-on: macos-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+      - name: Boot a simulator
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: python3 -m pip install --break-system-packages pillow
+      - run: python3 scripts/onscreen.py ios examples/canvas-apple out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: onscreen-ios
+          path: out
+
   desktop:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}

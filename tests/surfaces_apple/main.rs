@@ -552,23 +552,53 @@ fn a_frame_of_an_occluded_window_is_shown_when_it_is_visible() {
 }
 
 #[cfg(windows)]
-#[test]
-fn a_canvas_moves_from_one_device_to_another() {
-    let _alone = alone();
-    use nsh_webgpu::surface::views;
+fn composition_surface() -> wgpu::Surface<'static> {
     use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
 
     // SAFETY: a plain call; the handle lives as long as the process.
     let handle = unsafe { DCompositionCreateSurfaceHandle(0x3, None) }.expect("a handle");
     // SAFETY: as above.
-    let surface = unsafe {
+    unsafe {
         nsh_webgpu::instance::instance()
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::SurfaceHandle(handle.0))
     }
-    .expect("a surface for the handle");
+    .expect("a surface for the handle")
+}
+
+#[cfg(windows)]
+fn swap_chain_support() -> Result<(), String> {
+    let surface = composition_surface();
+    let adapter = nsh_webgpu::instance::request_adapter(&Default::default()).expect("an adapter");
+    let (device, _queue) = runtime()
+        .block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: nsh_webgpu::instance::default_limits(&adapter),
+            ..Default::default()
+        }))
+        .expect("a device");
+    let config = surface
+        .get_default_config(&adapter, 64, 64)
+        .ok_or("the adapter offers no format for it")?;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(&device, &config);
+    match runtime().block_on(scope.pop()) {
+        Some(error) => Err(format!("{}: {error}", adapter.get_info().name)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_canvas_moves_from_one_device_to_another() {
+    let _alone = alone();
+    use nsh_webgpu::surface::views;
+
+    if let Err(missing) = swap_chain_support() {
+        eprintln!("skipped: no swap chain on a composition surface handle: {missing}");
+        return;
+    }
     let id = WgpuCanvasContext::allocate_context_id();
     WgpuCanvasContext::make(id).unwrap();
-    views::attach(id, surface, 64, 64);
+    views::attach(id, composition_surface(), 64, 64);
 
     let (first, second) = (device(), device());
     for (device, size) in [
@@ -599,6 +629,33 @@ fn a_canvas_moves_from_one_device_to_another() {
         );
     }
     device();
+    canvas_context::view_gone(id);
+    WgpuCanvasContext::destroy_context(id);
+    WgpuCanvasContext::release(id);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_surface_that_cannot_be_configured_is_an_error_not_a_panic() {
+    let _alone = alone();
+    let device = device();
+    let id = WgpuCanvasContext::allocate_context_id();
+    WgpuCanvasContext::make(id).unwrap();
+    #[cfg(windows)]
+    nsh_webgpu::surface::views::attach(id, composition_surface(), 64, 64);
+    #[cfg(target_os = "macos")]
+    let _layer = attach_layer(id);
+
+    let huge = 1 << 20;
+    let configured = WgpuCanvasContext::configure(id, configuration(device, json!({}), huge, huge));
+    assert_eq!(error_name(configured), "OperationError");
+    let frame = WgpuCanvasContext::get_current_texture(id, huge, huge);
+    let error = frame.expect_err("no frame from an unconfigured surface");
+    assert!(
+        error.starts_with("OperationError: the canvas surface cannot be configured"),
+        "{error}"
+    );
+
     canvas_context::view_gone(id);
     WgpuCanvasContext::destroy_context(id);
     WgpuCanvasContext::release(id);

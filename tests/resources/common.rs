@@ -60,12 +60,12 @@ pub(crate) fn submit(device: u32, record: impl FnOnce(&mut wgpu::CommandEncoder)
     let (d, q) = wgpu(device);
     let mut encoder = d.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     record(&mut encoder);
-    q.submit([encoder.finish()]);
+    nsh_webgpu::instance::submit(&q, [encoder.finish()]);
     d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 
 pub(crate) fn snapshot(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(option_env!("NSH_WEBGPU_TEST_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")))
         .join("examples/tsx-app/snapshots/resources")
         .join(name)
 }

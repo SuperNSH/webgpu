@@ -1,9 +1,19 @@
-use std::{cell::RefCell, os::fd::AsRawFd, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    ffi::{CStr, c_char, c_int, c_uint, c_void},
+    os::fd::AsRawFd,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 
 use nsh_core::{JsonValue, prelude::*};
 use nsh_platform_linux::{
     ComponentContext, Components, NativeComponent,
-    gtk4::{self as gtk, gdk, glib, prelude::*},
+    gtk4::{
+        self as gtk, gdk, glib,
+        glib::translate::{Stash, ToGlibPtr, from_glib_full},
+        prelude::*,
+    },
 };
 use parking_lot::Mutex;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -12,6 +22,121 @@ use super::offscreen::{self, DmabufDelivery, DmabufLease, Frame};
 use crate::api::canvas_context;
 
 pub const COMPONENT: &str = "webgpu.canvas";
+
+type SetUint = unsafe extern "C" fn(*mut c_void, c_uint);
+type SetInt = unsafe extern "C" fn(*mut c_void, c_int);
+type SetPointer = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+// why: these arrived in GTK 4.16, and linking them would refuse to start on 4.14.
+struct ColorApi {
+    display_p3: usize,
+    builder_new: unsafe extern "C" fn() -> *mut c_void,
+    set_bytes: SetPointer,
+    set_width: SetInt,
+    set_height: SetInt,
+    set_format: SetInt,
+    set_stride: unsafe extern "C" fn(*mut c_void, usize),
+    set_color_state: SetPointer,
+    build: unsafe extern "C" fn(*mut c_void) -> *mut gdk::ffi::GdkTexture,
+    dmabuf_set_color_state: SetPointer,
+}
+
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+fn symbol(name: &CStr) -> Option<*mut c_void> {
+    // SAFETY: a null handle is RTLD_DEFAULT on Linux, and `name` is a C string.
+    let found = unsafe { dlsym(std::ptr::null_mut(), name.as_ptr()) };
+    (!found.is_null()).then_some(found)
+}
+
+macro_rules! load {
+    ($name:literal as $kind:ty) => {
+        // SAFETY: GTK declares this symbol with the signature `$kind`.
+        unsafe { std::mem::transmute::<*mut c_void, $kind>(symbol($name)?) }
+    };
+}
+
+fn load_color_api() -> Option<ColorApi> {
+    let params_new = load!(c"gdk_cicp_params_new" as unsafe extern "C" fn() -> *mut c_void);
+    let primaries = load!(c"gdk_cicp_params_set_color_primaries" as SetUint);
+    let transfer = load!(c"gdk_cicp_params_set_transfer_function" as SetUint);
+    let matrix = load!(c"gdk_cicp_params_set_matrix_coefficients" as SetUint);
+    let range = load!(c"gdk_cicp_params_set_range" as SetInt);
+    let build_state = load!(
+        c"gdk_cicp_params_build_color_state"
+            as unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *mut c_void
+    );
+    // SAFETY: the setters take the new object and plain CICP code points (P3, sRGB, RGB, full).
+    let display_p3 = unsafe {
+        let params = params_new();
+        primaries(params, 12);
+        transfer(params, 13);
+        matrix(params, 0);
+        range(params, 1);
+        let state = build_state(params, std::ptr::null_mut());
+        glib::gobject_ffi::g_object_unref(params.cast());
+        state
+    };
+    if display_p3.is_null() {
+        return None;
+    }
+    Some(ColorApi {
+        display_p3: display_p3 as usize,
+        builder_new: load!(
+            c"gdk_memory_texture_builder_new" as unsafe extern "C" fn() -> *mut c_void
+        ),
+        set_bytes: load!(c"gdk_memory_texture_builder_set_bytes" as SetPointer),
+        set_width: load!(c"gdk_memory_texture_builder_set_width" as SetInt),
+        set_height: load!(c"gdk_memory_texture_builder_set_height" as SetInt),
+        set_format: load!(c"gdk_memory_texture_builder_set_format" as SetInt),
+        set_stride: load!(
+            c"gdk_memory_texture_builder_set_stride" as unsafe extern "C" fn(*mut c_void, usize)
+        ),
+        set_color_state: load!(c"gdk_memory_texture_builder_set_color_state" as SetPointer),
+        build: load!(
+            c"gdk_memory_texture_builder_build"
+                as unsafe extern "C" fn(*mut c_void) -> *mut gdk::ffi::GdkTexture
+        ),
+        dmabuf_set_color_state: load!(c"gdk_dmabuf_texture_builder_set_color_state" as SetPointer),
+    })
+}
+
+fn color_api() -> Option<&'static ColorApi> {
+    static API: OnceLock<Option<ColorApi>> = OnceLock::new();
+    API.get_or_init(load_color_api).as_ref()
+}
+
+pub(crate) fn tags_color() -> bool {
+    color_api().is_some()
+}
+
+fn display_p3_texture(
+    api: &ColorApi,
+    (width, height): (i32, i32),
+    format: gdk::MemoryFormat,
+    bytes: &glib::Bytes,
+    stride: usize,
+) -> gdk::Texture {
+    use glib::translate::IntoGlib;
+
+    let bytes: Stash<'_, *const glib::ffi::GBytes, glib::Bytes> = bytes.to_glib_none();
+    // SAFETY: the builder gets a live GBytes holding `stride * height` bytes, checked by the caller,
+    // and the color state that is kept for the process's life.
+    unsafe {
+        let builder = (api.builder_new)();
+        (api.set_bytes)(builder, bytes.0.cast_mut().cast());
+        (api.set_width)(builder, width);
+        (api.set_height)(builder, height);
+        (api.set_format)(builder, format.into_glib());
+        (api.set_stride)(builder, stride);
+        (api.set_color_state)(builder, api.display_p3 as *mut c_void);
+        let texture = (api.build)(builder);
+        glib::gobject_ffi::g_object_unref(builder.cast());
+        from_glib_full(texture)
+    }
+}
 
 struct Coalescer<T> {
     frame: Option<T>,
@@ -73,9 +198,9 @@ fn components(components: &Components) {
 }
 
 struct Canvas {
+    root: gtk::Overlay,
     picture: gtk::Picture,
     context_id: Rc<RefCell<u32>>,
-    tick: Option<gtk::TickCallbackId>,
     _context: ComponentContext,
 }
 
@@ -87,23 +212,23 @@ impl Canvas {
         picture.set_hexpand(true);
         picture.set_vexpand(true);
         let context_id = Rc::new(RefCell::new(0_u32));
+        let probe = gtk::DrawingArea::new();
+        probe.set_can_target(false);
         let id = Rc::clone(&context_id);
-        let last = RefCell::new((0_i32, 0_i32, 0_i32));
-        let tick = picture.add_tick_callback(move |widget, _clock| {
-            let key = (widget.width(), widget.height(), widget.scale_factor());
-            let id = *id.borrow();
-            if id != 0 && *last.borrow() != key {
-                *last.borrow_mut() = key;
-                let size = pixel_size(widget.upcast_ref());
-                offscreen::resize(id, size.0, size.1);
-                report(id, widget.upcast_ref());
-            }
-            glib::ControlFlow::Continue
+        probe.connect_resize(move |area, _, _| follow_size(*id.borrow(), area.upcast_ref()));
+        let id = Rc::clone(&context_id);
+        picture.connect_scale_factor_notify(move |widget| {
+            follow_size(*id.borrow(), widget.upcast_ref())
         });
+        let root = gtk::Overlay::new();
+        root.set_child(Some(&picture));
+        root.add_overlay(&probe);
+        root.set_hexpand(true);
+        root.set_vexpand(true);
         Self {
+            root,
             picture,
             context_id,
-            tick: Some(tick),
             _context: context,
         }
     }
@@ -137,7 +262,7 @@ impl Canvas {
 
 impl NativeComponent for Canvas {
     fn widget(&self) -> gtk::Widget {
-        self.picture.clone().upcast()
+        self.root.clone().upcast()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
@@ -163,14 +288,20 @@ impl NativeComponent for Canvas {
 
 impl Drop for Canvas {
     fn drop(&mut self) {
-        if let Some(tick) = self.tick.take() {
-            tick.remove();
-        }
         let id = self.context_id.replace(0);
         if id != 0 {
             Self::hide(id);
         }
     }
+}
+
+fn follow_size(id: u32, widget: &gtk::Widget) {
+    if id == 0 {
+        return;
+    }
+    let (width, height) = pixel_size(widget);
+    offscreen::resize(id, width, height);
+    report(id, widget);
 }
 
 fn report(id: u32, widget: &gtk::Widget) {
@@ -280,13 +411,14 @@ fn post_pending(id: u32, pending: PendingTexture) {
         };
         match pending {
             PendingTexture::Memory(frame) => {
-                if let Some(tex) = texture(frame) {
+                if let Some(tex) = texture(frame, canvas_context::wants_display_p3(id)) {
                     picture.set_paintable(Some(&tex));
                 }
             }
             PendingTexture::Dmabuf(delivery) => {
                 let display = picture.display();
-                match build_dmabuf_texture(&display, delivery.lease) {
+                let p3 = canvas_context::wants_display_p3(id);
+                match build_dmabuf_texture(&display, delivery.lease, p3) {
                     Ok(tex) => picture.set_paintable(Some(&tex)),
                     Err(err) => {
                         log::warn!(
@@ -303,6 +435,7 @@ fn post_pending(id: u32, pending: PendingTexture) {
 fn build_dmabuf_texture(
     display: &gdk::Display,
     lease: DmabufLease,
+    p3: bool,
 ) -> Result<gdk::Texture, glib::Error> {
     let slot = lease.slot();
     let (width, height, fourcc, modifier, offset, stride, opaque, raw_fd) = (
@@ -326,6 +459,12 @@ fn build_dmabuf_texture(
         .set_offset(0, offset)
         .set_stride(0, stride)
         .set_premultiplied(!opaque);
+    if let Some(api) = color_api().filter(|_| p3) {
+        // SAFETY: the builder is alive and the color state is kept for the process's life.
+        unsafe {
+            (api.dmabuf_set_color_state)(builder.as_ptr().cast(), api.display_p3 as *mut c_void);
+        }
+    }
     // SAFETY: `raw_fd` belongs to `lease`, which is moved into the release closure below.
     let builder = unsafe { builder.set_fd(0, raw_fd) };
     // SAFETY: `lease` keeps `raw_fd` and the backing Vulkan allocation alive until GTK calls the release closure.
@@ -345,7 +484,7 @@ fn memory_format(format: wgpu::TextureFormat, opaque: bool) -> Option<(gdk::Memo
     })
 }
 
-fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
+fn texture(frame: Frame, p3: bool) -> Option<gdk::Texture> {
     let Some((format, bpp)) = memory_format(frame.format, frame.opaque) else {
         log::warn!(
             "webgpu.canvas: cannot show a {:?} canvas on Linux",
@@ -365,13 +504,11 @@ fn texture(frame: Frame) -> Option<gdk::MemoryTexture> {
         return None;
     }
     let bytes = glib::Bytes::from_owned(frame.data);
-    Some(gdk::MemoryTexture::new(
-        frame.width as i32,
-        frame.height as i32,
-        format,
-        &bytes,
-        frame.stride,
-    ))
+    let size = (frame.width as i32, frame.height as i32);
+    Some(match color_api().filter(|_| p3) {
+        Some(api) => display_p3_texture(api, size, format, &bytes, frame.stride),
+        None => gdk::MemoryTexture::new(size.0, size.1, format, &bytes, frame.stride).upcast(),
+    })
 }
 
 #[cfg(test)]

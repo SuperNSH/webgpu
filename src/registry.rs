@@ -213,6 +213,13 @@ impl<T> Table<T> {
 
 #[cfg(test)]
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "fires on const blocks: rust-clippy issue 13422"
+        )
+    )]
     static LOCKS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -543,6 +550,7 @@ mod tests {
         });
         let rb1 = insert(RenderBundleEntry {
             bundle: None,
+            draws: 0,
             device: 2,
         });
         let cb2 = insert(CommandBufferEntry {
@@ -557,6 +565,7 @@ mod tests {
         });
         let rb2 = insert(RenderBundleEntry {
             bundle: None,
+            draws: 0,
             device: 4,
         });
         let survivor = insert(CommandBufferEntry {
@@ -629,6 +638,7 @@ mod tests {
         });
         let wrong_tag = insert(RenderBundleEntry {
             bundle: None,
+            draws: 0,
             device: 33,
         });
         let stale = insert(CommandBufferEntry {

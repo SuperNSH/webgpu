@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run an example with `nsh run` on this desktop, look at the screen, and check the GPU drew.
 
-    python scripts/onscreen.py <target: macos|linux|windows> <app dir> <output dir>
+    python scripts/onscreen.py <target: macos|linux|windows|ios|android> <app dir> <output dir>
 
 Takes two screenshots a second apart (needs Pillow) and passes when the red
 triangle is on both, over the view its transparent canvas lies on, and the rotating cube moved between them. The log and
@@ -15,9 +15,22 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 CONNECT_SECONDS = 2700
+PHONES = ("ios", "android")
+
+
+def grab(target, path):
+    """The screen: the booted simulator's, the connected Android device's, or this desktop's."""
+    if target == "ios":
+        subprocess.run(["xcrun", "simctl", "io", "booted", "screenshot", str(path)], check=True, timeout=120)
+    elif target == "android":
+        with path.open("wb") as sink:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], check=True, stdout=sink, timeout=120)
+    else:
+        ImageGrab.grab().save(path)
+    return Image.open(path).convert("RGB")
 
 
 def red(image):
@@ -40,8 +53,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     log = out / f"{target}.log"
     with log.open("w") as sink:
+        window = [] if target in PHONES else ["--window-size", "700x560"]
         run = subprocess.Popen(
-            [os.environ.get("NSH", "nsh"), "run", "--target", target, "--window-size", "700x560"],
+            [os.environ.get("NSH", "nsh"), "run", "--target", target, *window],
             cwd=app, stdout=sink, stderr=subprocess.STDOUT,
         )
         try:
@@ -53,9 +67,7 @@ def main():
             time.sleep(15)
             shots = []
             for n in (1, 2):
-                shot = ImageGrab.grab().convert("RGB")
-                shot.save(out / f"{target}-{n}.png")
-                shots.append(shot)
+                shots.append(grab(target, out / f"{target}-{n}.png"))
                 time.sleep(1)
         finally:
             run.terminate()

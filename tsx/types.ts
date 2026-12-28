@@ -47,7 +47,7 @@ export interface CanvasRef {
   getNativeSurface: () => NativeCanvas;
 }
 
-export type NativeBufferPixelFormat = "bgra8" | "nv12";
+export type NativeBufferPixelFormat = "bgra8" | "nv12" | "rgba8" | "rgbaf16";
 
 export interface NativeBuffer {
   readonly handle: bigint;

@@ -1,5 +1,5 @@
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-mod apple;
+pub(crate) mod apple;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(windows)]
@@ -189,9 +189,7 @@ mod tests {
 
     fn external() -> (wgpu::Device, wgpu::Queue, wgpu::Adapter) {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         (device, queue, adapter)
     }
 
@@ -528,7 +526,7 @@ mod tests {
                 },
                 texture.size(),
             );
-            queue.submit([encoder.finish()]);
+            crate::instance::submit(queue, [encoder.finish()]);
             buffer.map_async(wgpu::MapMode::Read, .., |r| r.expect("mapped"));
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -589,13 +587,47 @@ mod tests {
                 })],
                 ..Default::default()
             });
-            queue.submit([encoder.finish()]);
+            crate::instance::submit(&queue, [encoder.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("polled");
             let red = [0, 0, 255, 255].repeat((WIDTH * HEIGHT) as usize);
             assert_eq!(with_pixels(&surface, |pixels| pixels.to_vec()), red);
             assert_eq!(read_back(&device, &queue, &texture), red);
+        }
+
+        #[test]
+        fn a_surface_held_by_the_library_outlives_the_outside_reference() {
+            use crate::api::native_buffer::WgpuNativeBuffer;
+
+            #[link(name = "CoreFoundation", kind = "framework")]
+            unsafe extern "C" {
+                fn CFGetRetainCount(object: *const std::ffi::c_void) -> isize;
+            }
+
+            let (device, queue, _) = external();
+            let id = register_external_device(device, queue, None);
+            let surface = surface();
+            let pattern: Vec<u8> = (0..ROW * HEIGHT).map(|i| (i % 251) as u8).collect();
+            with_pixels(&surface, |pixels| pixels.copy_from_slice(&pattern));
+            let raw: *const IOSurfaceRef = &*surface;
+            let handle = (raw as usize).to_string();
+            // SAFETY: every count is read while at least one reference is held.
+            let count = || unsafe { CFGetRetainCount(raw.cast()) };
+            let before = count();
+            let held = WgpuNativeBuffer::retain(handle.clone()).unwrap();
+            assert_eq!(held, handle);
+            assert_eq!(count(), before + 1);
+            WgpuNativeBuffer::hold(handle.clone()).unwrap();
+            assert_eq!(count(), before + 2);
+            WgpuNativeBuffer::unhold(held).unwrap();
+            assert_eq!(count(), before + 1);
+            drop(surface);
+            let made = WgpuNativeBuffer::import_handle(id, handle.clone(), serde_json::json!({}))
+                .expect("an imported texture");
+            let texture = made["id"].as_u64().unwrap() as u32;
+            assert_eq!(WgpuNativeBuffer::read(id, texture).unwrap().0, pattern);
+            WgpuNativeBuffer::unhold(handle).unwrap();
         }
 
         #[test]

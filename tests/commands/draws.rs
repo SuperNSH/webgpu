@@ -326,6 +326,9 @@ fn draw_with_a_step_mode_instance_vertex_buffer() {
 #[test]
 fn draw_indirect_with_an_instance_count() {
     let device = device();
+    if !indirect_supported() {
+        return assert_indirect_is_refused(device);
+    }
     let canvas = Canvas::new(device);
     let p = pipeline(
         device,
@@ -345,6 +348,9 @@ fn draw_indirect_with_an_instance_count() {
 #[test]
 fn draw_indexed_indirect_matches_the_direct_draw() {
     let device = device();
+    if !indirect_supported() {
+        return assert_indirect_is_refused(device);
+    }
     let canvas = Canvas::new(device);
     let p = pipeline(
         device,

@@ -79,8 +79,42 @@ describe("GPUOffscreenCanvas", () => {
     expect(canvas.getContext("2d" as "webgpu")).toBe(null);
     expect(context.canvas).toBe(canvas);
     expect(() => context.getCurrentTexture()).toThrow("Texture is not configured");
-    expect(() => context.getConfiguration()).toThrow("Method not implemented.");
+    expect(context.getConfiguration()).toBe(null);
     expect(() => canvas.getImageData()).toThrow("Device is not configured.");
+  });
+
+  test("configure takes its format, usage and view formats; getImageData sizes by them", async () => {
+    const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
+    const canvas = new GPUOffscreenCanvas(3, 2);
+    const context = canvas.getContext("webgpu")!;
+    context.configure({
+      device,
+      format: "rgba16float",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      alphaMode: "premultiplied",
+    });
+    const configuration = context.getConfiguration()!;
+    expect([configuration.format, configuration.alphaMode, configuration.colorSpace]).toEqual([
+      "rgba16float",
+      "premultiplied",
+      "srgb",
+    ]);
+    const texture = context.getCurrentTexture();
+    expect([texture.format, texture.usage]).toEqual([
+      "rgba16float",
+      GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+    ]);
+    const image = await canvas.getImageData();
+    expect([image.format, image.width, image.height, image.data.length]).toEqual(["rgba16float", 3, 2, 48]);
+    canvas.width = 5;
+    expect(context.getCurrentTexture().width).toBe(5);
+    context.configure({ device, format: "rgba8unorm", viewFormats: ["rgba8unorm-srgb"] });
+    device.pushErrorScope("validation");
+    context.getCurrentTexture().createView({ format: "rgba8unorm-srgb" });
+    expect(await device.popErrorScope()).toBe(null);
+    context.unconfigure();
+    expect(context.getConfiguration()).toBe(null);
+    expect(() => context.getCurrentTexture()).toThrow("Texture is not configured");
   });
 });
 
@@ -99,9 +133,9 @@ describe("useNativeBufferSize", () => {
     expect(app.texts()).toContain("size: 300x90");
   });
 
-  test("NativeBufferView throws ERR_WEBGPU_UNSUPPORTED", async () => {
-    const app = await scenario("buffersize");
-    expect(app.texts()).toContain("view: ERR_WEBGPU_UNSUPPORTED");
+  test("NativeBufferView gives its ref and takes a frame off the web", async () => {
+    const app = await scenario("bufferview");
+    await app.waitFor("text:view: presented", GPU_WAIT);
   });
 });
 
@@ -151,8 +185,9 @@ describe("extensions", () => {
     expect(thrown(() => importDevice(1n))).toMatchObject(unsupported);
     expect(thrown(() => adoptTexture(1n))).toMatchObject(unsupported);
     expect(thrown(() => createTestVideoPlayer("file:///v.mp4", { pixelFormat: "nv12" }))).toMatchObject(unsupported);
-    expect(thrown(() => createNativeBufferFromPointer(1n, { colorSpace: { primaries: "display-p3" } }))).toMatchObject(unsupported);
-    expect(thrown(() => createNativeBuffer(4, 4))).toMatchObject(unsupported);
+    expect(() => createNativeBufferFromPointer(0n, { colorSpace: { primaries: "display-p3" } })).toThrow(TypeError);
+    const buffer = createNativeBuffer(4, 4);
+    expect([buffer.handle, buffer.width, buffer.height, buffer.pixelFormat]).toEqual([0n, 4, 4, "bgra8"]);
     expect(() => importDevice(1n)).toThrow("importDevice is unavailable");
   });
 

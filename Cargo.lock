@@ -1878,6 +1878,8 @@ dependencies = [
  "bytemuck",
  "image",
  "log",
+ "moxcms",
+ "naga",
  "nsh-core",
  "nsh-platform-android",
  "nsh-platform-ios",

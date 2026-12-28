@@ -856,7 +856,7 @@ pub(crate) fn copy_to_dmabuf(
             dst_access: vk::AccessFlags::empty(),
         },
     )?);
-    let submitted = device.queue.submit(commands);
+    let submitted = crate::instance::submit(&device.queue, commands);
     slot.in_general = true;
     Ok(submitted)
 }
@@ -988,9 +988,7 @@ mod tests {
     #[test]
     fn export_dmabuf_succeeds_or_falls_back_cleanly_on_vulkan_device() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let id = DeviceEntry::register(device, queue, Some(adapter));
         let entry = DeviceEntry::get(id).expect("the device");
         let fourcc = dmabuf_fourcc(wgpu::TextureFormat::Rgba8Unorm, true).expect("fourcc");

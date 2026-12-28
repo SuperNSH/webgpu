@@ -11,8 +11,9 @@ use serde_json::json;
 
 use crate::{
     api::{device::DeviceEntry, texture::TextureEntry, texture_view::TextureViewEntry},
+    color::{self, Convert, Converter, Show},
     convert::{de, parse, texture_format_name},
-    error::{ErrorName, GpuErrorKind, NativeError, guard},
+    error::{ErrorName, GpuError, GpuErrorKind, NativeError, guard},
     registry::{self, Entry, Id},
     surface::{offscreen, views},
 };
@@ -80,13 +81,19 @@ struct Config {
 #[derive(Clone)]
 struct Shown {
     format: wgpu::TextureFormat,
-    blitter: Arc<wgpu::util::TextureBlitter>,
+    blitter: Arc<Show>,
 }
 
 static SHOWN: Mutex<FxHashMap<(Id, wgpu::TextureFormat), Shown>> =
     Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
+type ConvertedKey = (Id, wgpu::TextureFormat, Convert);
+
+static CONVERTED: Mutex<FxHashMap<ConvertedKey, Shown>> =
+    Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
+
 pub(crate) fn forget_shown(device_id: Id) {
+    CONVERTED.lock().retain(|key, _| key.0 != device_id);
     let mut removed = Vec::new();
     let mut cache = SHOWN.lock();
     cache.retain(|&(id, _), shown| {
@@ -122,7 +129,34 @@ impl Shown {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         Self {
             format,
-            blitter: Arc::new(wgpu::util::TextureBlitter::new(device, format)),
+            blitter: Arc::new(Show::Copy(wgpu::util::TextureBlitter::new(device, format))),
+        }
+    }
+
+    fn converting(
+        device_id: Id,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        space: wgpu::SurfaceColorSpace,
+        convert: Convert,
+    ) -> Self {
+        CONVERTED
+            .lock()
+            .entry((device_id, format, convert))
+            .or_insert_with(|| Self {
+                format,
+                blitter: Arc::new(Show::Convert(
+                    Converter::new(device, format, convert),
+                    space,
+                )),
+            })
+            .clone()
+    }
+
+    fn space(&self) -> Option<wgpu::SurfaceColorSpace> {
+        match &*self.blitter {
+            Show::Copy(_) => None,
+            Show::Convert(_, space) => Some(*space),
         }
     }
 
@@ -226,6 +260,30 @@ fn acquire_usage(
 impl Config {
     fn fit(&mut self, surface: &wgpu::Surface<'static>) -> Option<wgpu::SurfaceCapabilities> {
         let opaque = self.alpha_mode == wgpu::CompositeAlphaMode::Opaque;
+        if let Some(adapter) = self.adapter.as_ref() {
+            let caps = surface.get_capabilities(adapter);
+            let default = shown_as(self.format, self.alpha_mode).unwrap_or_else(|| {
+                if caps.formats.contains(&self.format) {
+                    self.format
+                } else {
+                    wgpu::TextureFormat::Bgra8Unorm
+                }
+            });
+            if let Some((format, space, convert)) =
+                color::converted(self.color_space, self.format, default, !opaque, |format| {
+                    caps.color_spaces(format)
+                })
+            {
+                self.shown = Some(Shown::converting(
+                    self.device_id,
+                    &self.device,
+                    format,
+                    space,
+                    convert,
+                ));
+                return Some(caps);
+            }
+        }
         let mut caps = None;
         let format = shown_as(self.format, self.alpha_mode).or_else(|| {
             let adapter = self.adapter.as_ref()?;
@@ -265,8 +323,11 @@ impl Config {
         };
         let offered = caps.map_or(&[][..], |c| c.alpha_modes.as_slice());
         let target = self.shown.as_ref().map_or(self.format, |s| s.format);
-        let color_space = caps.map_or(wgpu::SurfaceColorSpace::Auto, |c| {
-            color_space(self.color_space, c.color_spaces(target))
+        let converted = self.shown.as_ref().and_then(Shown::space);
+        let color_space = converted.unwrap_or_else(|| {
+            caps.map_or(wgpu::SurfaceColorSpace::Auto, |c| {
+                color_space(self.color_space, c.color_spaces(target))
+            })
         });
         if let Some(shown) = &self.shown {
             return wgpu::SurfaceConfiguration {
@@ -624,7 +685,7 @@ pub fn surface_attached(context_id: u32) {
         } else {
             wgpu::TextureUsages::empty()
         };
-        configure_view(context_id, &view.surface, &config, extra, caps.as_ref());
+        configure_view(context_id, &view.surface, &config, extra, caps.as_ref())?;
         if let Some((offscreen, offscreen_view)) = blit {
             let outcome = blit_and_present(
                 context_id,
@@ -667,7 +728,7 @@ pub fn offscreen_shown(context_id: u32) {
     if offscreen::deliver(
         context_id,
         &device,
-        &texture,
+        &deliverable(&config, &texture),
         config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
     )
     .is_ok_and(|delivered| delivered)
@@ -825,10 +886,11 @@ fn configure_view(
     config: &Config,
     extra: wgpu::TextureUsages,
     caps: Option<&wgpu::SurfaceCapabilities>,
-) {
-    reconfigure(context_id, surface, config, extra, caps);
+) -> Result<(), NativeError> {
+    reconfigure(context_id, surface, config, extra, caps)?;
     #[cfg(all(feature = "surfaces", windows))]
     crate::surface::windows::buffer_size(context_id, config.width, config.height);
+    Ok(())
 }
 
 fn reconfigure(
@@ -837,12 +899,35 @@ fn reconfigure(
     config: &Config,
     extra: wgpu::TextureUsages,
     caps: Option<&wgpu::SurfaceCapabilities>,
-) {
+) -> Result<(), NativeError> {
     expire_frames(context_id);
     if let Some(before) = views::configured_with(context_id, surface, &config.device) {
         release_swap_chain(surface, &before);
     }
-    surface.configure(&config.device, &config.surface(surface, extra, caps));
+    let wanted = config.surface(surface, extra, caps);
+    let scopes = [
+        wgpu::ErrorFilter::Validation,
+        wgpu::ErrorFilter::Internal,
+        wgpu::ErrorFilter::OutOfMemory,
+    ]
+    .map(|filter| config.device.push_error_scope(filter));
+    surface.configure(&config.device, &wanted);
+    let failed = scopes.into_iter().rev().fold(None, |failed, scope| {
+        pollster::block_on(scope.pop()).or(failed)
+    });
+    let Some(error) = failed else {
+        return Ok(());
+    };
+    // why: wgpu panics in get_current_texture on a surface that no configure ever succeeded on.
+    if let Some(ctx) = contexts().get_mut(&context_id)
+        && ctx.shows(surface)
+    {
+        ctx.configured = None;
+    }
+    Err(NativeError::operation(format!(
+        "the canvas surface cannot be configured: {}",
+        GpuError::from(error).message
+    )))
 }
 
 fn release_swap_chain(surface: &wgpu::Surface<'static>, device: &wgpu::Device) {
@@ -931,13 +1016,16 @@ fn show_waiting(context: u32) -> bool {
             current.shown = config.shown.clone();
             ctx.configured = Some(Arc::clone(&view.surface));
         }
-        configure_view(
+        if let Err(error) = configure_view(
             context,
             &view.surface,
             &config,
             wgpu::TextureUsages::COPY_DST,
             caps.as_ref(),
-        );
+        ) {
+            log_error(context, &String::from(error));
+            return false;
+        }
     }
     let outcome = blit_and_present(context, &view.surface, &config, &offscreen, &offscreen_view);
     if outcome.done {
@@ -1008,7 +1096,7 @@ fn blit_and_present(
             offscreen.size(),
         ),
     }
-    config.queue.submit([encoder.finish()]);
+    crate::instance::submit(&config.queue, [encoder.finish()]);
     let start = now_ms();
     config.queue.present(texture);
     let end = now_ms();
@@ -1026,9 +1114,75 @@ fn show(
     target: &wgpu::Texture,
 ) {
     let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    shown
-        .blitter
-        .copy(device, encoder, frame_view, &target_view);
+    match &*shown.blitter {
+        Show::Copy(blitter) => blitter.copy(device, encoder, frame_view, &target_view),
+        Show::Convert(converter, _) => converter.draw(device, encoder, frame_view, &target_view),
+    }
+}
+
+#[cfg(all(feature = "surfaces", target_os = "linux"))]
+fn linux_tags_color() -> bool {
+    crate::surface::linux::tags_color()
+}
+
+#[cfg(not(all(feature = "surfaces", target_os = "linux")))]
+fn linux_tags_color() -> bool {
+    false
+}
+
+fn display_p3(space: wgpu::SurfaceColorSpace) -> bool {
+    matches!(
+        space,
+        wgpu::SurfaceColorSpace::DisplayP3 | wgpu::SurfaceColorSpace::ExtendedDisplayP3
+    )
+}
+
+#[cfg(all(feature = "surfaces", target_os = "linux"))]
+pub(crate) fn wants_display_p3(context_id: u32) -> bool {
+    contexts()
+        .get(&context_id)
+        .and_then(|ctx| ctx.config.as_ref())
+        .is_some_and(|config| display_p3(config.color_space))
+}
+
+fn deliverable(config: &Config, texture: &wgpu::Texture) -> wgpu::Texture {
+    if !cfg!(target_os = "linux") || !display_p3(config.color_space) || linux_tags_color() {
+        return texture.clone();
+    }
+    let converted = config.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("canvas color"),
+        size: texture.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: texture.format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let shown = Shown::converting(
+        config.device_id,
+        &config.device,
+        texture.format(),
+        wgpu::SurfaceColorSpace::Srgb,
+        Convert {
+            p3: true,
+            linear: false,
+            clamp: true,
+            premultiplied: config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
+        },
+    );
+    let mut encoder = config.device.create_command_encoder(&Default::default());
+    show(
+        &shown,
+        &config.device,
+        &mut encoder,
+        &texture.create_view(&Default::default()),
+        &converted,
+    );
+    crate::instance::submit(&config.queue, [encoder.finish()]);
+    converted
 }
 
 fn checked_usage(entry: &DeviceEntry, usage: u32) -> wgpu::TextureUsages {
@@ -1246,7 +1400,7 @@ impl WgpuCanvasContext {
                     };
                     current.shown = config.shown.clone();
                 }
-                configure_view(
+                let configured = configure_view(
                     context,
                     &view.surface,
                     &config,
@@ -1254,6 +1408,7 @@ impl WgpuCanvasContext {
                     caps.as_ref(),
                 );
                 drop(busy);
+                configured?;
             }
             Ok(())
         })
@@ -1371,7 +1526,7 @@ impl WgpuCanvasContext {
                 if offscreen::deliver(
                     context,
                     &device,
-                    &texture,
+                    &deliverable(&config, &texture),
                     config.alpha_mode == wgpu::CompositeAlphaMode::Opaque,
                 )? {
                     shown_frame(context, &texture, None);
@@ -1475,10 +1630,10 @@ fn current_texture(context: u32, width: u32, height: u32) -> Result<u32, NativeE
                     &config,
                     wgpu::TextureUsages::empty(),
                     caps.as_ref(),
-                );
+                )?;
             }
         } else if configure_surface {
-            configure_view(context, s, &config, wgpu::TextureUsages::empty(), None);
+            configure_view(context, s, &config, wgpu::TextureUsages::empty(), None)?;
         }
     }
     if surface_gone {
@@ -1620,7 +1775,11 @@ fn acquire(
     acquire_with(
         extra,
         || surface.get_current_texture(),
-        |extra| reconfigure(context_id, surface, config, extra, None),
+        |extra| {
+            if let Err(error) = reconfigure(context_id, surface, config, extra, None) {
+                log_error(context_id, &String::from(error));
+            }
+        },
     )
 }
 
@@ -1656,9 +1815,7 @@ mod tests {
         );
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let texture = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -1723,7 +1880,7 @@ mod tests {
             },
             target.size(),
         );
-        queue.submit([encoder.finish()]);
+        crate::instance::submit(&queue, [encoder.finish()]);
         readback.slice(..).map_async(wgpu::MapMode::Read, |_| ());
         device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -1882,9 +2039,7 @@ mod tests {
         use super::{Context, contexts, now_ms, shown_frame};
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, _queue) = crate::instance::test_device(&adapter);
         let offscreen = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -1959,9 +2114,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         let empty = WgpuCanvasContext::get_canvas_stats(id);
@@ -2104,9 +2257,7 @@ mod tests {
         use wgpu::TextureFormat as F;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, _queue) = crate::instance::test_device(&adapter);
         let cache = Mutex::new(FxHashMap::with_hasher(FxBuildHasher));
 
         let first = cached_shown(&cache, 1, &device, F::Rgba8Unorm);
@@ -2130,9 +2281,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         WgpuCanvasContext::make(id).unwrap();
@@ -2185,9 +2334,7 @@ mod tests {
         use wgpu::{TextureFormat as F, TextureUsages as U};
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let make_tex = |format, width| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -2329,9 +2476,7 @@ mod tests {
         use serde_json::json;
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         WgpuCanvasContext::make(id).unwrap();
@@ -2379,9 +2524,7 @@ mod tests {
         };
 
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let dev = crate::interop::register_external_device(device, queue, None);
         let id = WgpuCanvasContext::allocate_context_id();
         WgpuCanvasContext::make(id).unwrap();

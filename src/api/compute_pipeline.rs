@@ -12,7 +12,7 @@ use crate::{
         render_pipeline::{LayoutRef, Stage},
     },
     convert::parse,
-    error::{NativeError, guard, in_pipeline_scopes},
+    error::{NativeError, explaining_internal_errors, guard, in_pipeline_scopes},
     registry::{self, Id},
 };
 
@@ -84,7 +84,11 @@ impl WgpuComputePipeline {
     pub fn create(device: u32, descriptor: JsonValue) -> Result<u32, String> {
         guard(|| {
             let entry = DeviceEntry::get(device)?;
-            let pipeline = prepare(&entry, descriptor)?.build();
+            let prepared = prepare(&entry, descriptor)?;
+            let (pipeline, error) = explaining_internal_errors(&entry.device, || prepared.build());
+            if let Some((kind, message)) = error {
+                entry.report(kind, message);
+            }
             if let Some(cache) = &entry.pipeline_cache {
                 cache.mark_dirty();
             }

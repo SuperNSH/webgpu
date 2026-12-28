@@ -4,6 +4,7 @@ use crate::registry::Id;
 pub struct RenderBundleEntry {
     pub bundle: Option<wgpu::RenderBundle>,
     pub device: Id,
+    pub draws: u64,
 }
 
 use nsh_core::prelude::*;

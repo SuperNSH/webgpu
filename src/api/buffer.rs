@@ -93,7 +93,7 @@ impl BufferEntry {
         if size > 0 {
             let mut encoder = device.device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&self.buffer, offset, &fresh, offset, size);
-            device.queue.submit([encoder.finish()]);
+            crate::instance::submit(&device.queue, [encoder.finish()]);
         }
         *copy.lock() = Some(fresh.clone());
         fresh
@@ -467,8 +467,7 @@ mod tests {
     #[test]
     fn a_buffer_read_through_copies_reads_what_it_holds() {
         let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).expect("a device");
+        let (device, queue) = crate::instance::test_device(&adapter);
         let device = DeviceEntry::register(device, queue, None);
         let plain = WgpuBuffer::create(device, json!({ "size": 16, "usage": 0x0c })).unwrap();
         let plain = registry::get::<BufferEntry>(plain).unwrap();

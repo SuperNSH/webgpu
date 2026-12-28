@@ -6,6 +6,7 @@ use serde::Deserialize;
 use crate::{
     api::{device::DeviceEntry, texture::spec_format},
     convert::{de, parse},
+    emulate,
     error::{GpuErrorKind, guard},
     registry::{self, Id},
 };
@@ -116,6 +117,7 @@ struct LayoutDescriptor {
 impl LayoutEntry {
     fn to_wgpu(
         &self,
+        external_textures: bool,
     ) -> Result<Result<wgpu::BindGroupLayoutEntry, String>, crate::error::NativeError> {
         let binding = self.binding;
         if self.visibility & !SPEC_STAGES != 0 {
@@ -179,8 +181,14 @@ impl LayoutEntry {
                 format: spec_format(t.format)?,
                 view_dimension: t.view_dimension.unwrap_or(wgpu::TextureViewDimension::D2),
             }
-        } else {
+        } else if external_textures {
             wgpu::BindingType::ExternalTexture
+        } else {
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            }
         };
         Ok(Ok(wgpu::BindGroupLayoutEntry {
             binding,
@@ -203,7 +211,7 @@ impl WgpuBindGroupLayout {
             let mut entries = Vec::with_capacity(desc.entries.len());
             let mut problem = None;
             for e in &desc.entries {
-                match e.to_wgpu()? {
+                match e.to_wgpu(emulate::has_external_textures(&entry.device))? {
                     Ok(e) => entries.push(e),
                     Err(message) => {
                         problem.get_or_insert(message);

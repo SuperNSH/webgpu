@@ -105,31 +105,26 @@ fn flip_y_false_does_not_flip() {
 }
 
 #[test]
-fn importing_a_texture_needs_the_device_feature() {
+fn importing_a_texture_checks_the_rotation_and_the_crop() {
     let device = device();
     let texture = WgpuTexture::create(
         device,
         json!({ "size": [4, 4], "format": "rgba8unorm", "usage": usage::T_TEXTURE_BINDING }),
     )
     .unwrap();
-    if WgpuExternalTexture::supported(device).unwrap() {
-        let id = WgpuExternalTexture::import(device, json!({ "source": texture, "rotation": 90 }))
-            .unwrap();
-        WgpuExternalTexture::destroy(id).unwrap();
-        WgpuExternalTexture::destroy(id).unwrap();
-        let e = WgpuExternalTexture::import(device, json!({ "source": texture, "rotation": 45 }))
-            .unwrap_err();
-        assert!(e.starts_with("TypeError:"), "{e}");
-        let e = WgpuExternalTexture::import(
-            device,
-            json!({ "source": texture, "cropOrigin": [2, 2], "cropSize": [4, 4] }),
-        )
+    let id =
+        WgpuExternalTexture::import(device, json!({ "source": texture, "rotation": 90 })).unwrap();
+    WgpuExternalTexture::destroy(id).unwrap();
+    WgpuExternalTexture::destroy(id).unwrap();
+    let e = WgpuExternalTexture::import(device, json!({ "source": texture, "rotation": 45 }))
         .unwrap_err();
-        assert!(e.starts_with("OperationError:"), "{e}");
-    } else {
-        let e = WgpuExternalTexture::import(device, json!({ "source": texture })).unwrap_err();
-        assert!(e.starts_with("ERR_WEBGPU_UNSUPPORTED:"), "{e}");
-    }
+    assert!(e.starts_with("TypeError:"), "{e}");
+    let e = WgpuExternalTexture::import(
+        device,
+        json!({ "source": texture, "cropOrigin": [2, 2], "cropSize": [4, 4] }),
+    )
+    .unwrap_err();
+    assert!(e.starts_with("OperationError:"), "{e}");
 }
 
 const LOAD_EXTERNAL: &str = "@group(0) @binding(0) var frame: texture_external;
@@ -141,11 +136,8 @@ const LOAD_EXTERNAL: &str = "@group(0) @binding(0) var frame: texture_external;
   return textureLoad(frame, vec2u(p.xy));
 }";
 
-fn render_external(rgba: &[u8], options: Value) -> Option<Vec<u8>> {
+fn render_external(rgba: &[u8], options: Value) -> Vec<u8> {
     let device = device();
-    if !WgpuExternalTexture::supported(device).unwrap() {
-        return None;
-    }
     WgpuDevice::push_error_scope(device, "validation".into()).unwrap();
     let texture = WgpuTexture::create(
         device,
@@ -193,7 +185,7 @@ fn render_external(rgba: &[u8], options: Value) -> Option<Vec<u8>> {
     let commands = WgpuCommandEncoder::finish(encoder, json!(null)).unwrap();
     WgpuQueue::submit(device, vec![commands]).unwrap();
     assert_eq!(pop_error(device), None, "a GPU error");
-    Some(canvas.rgba())
+    canvas.rgba()
 }
 
 #[test]
@@ -201,12 +193,9 @@ fn an_imported_texture_binds_and_renders() {
     let rgba: Vec<u8> = (0..16)
         .flat_map(|i: u8| [(i % 4) * 60, (i / 4) * 60, 200, 255])
         .collect();
-    let Some(plain) = render_external(&rgba, json!({})) else {
-        eprintln!("skipped: no EXTERNAL_TEXTURE on this adapter");
-        return;
-    };
+    let plain = render_external(&rgba, json!({}));
     assert_eq!(plain, rgba, "the external texture's pixels, as they are");
-    let mirrored = render_external(&rgba, json!({ "mirrored": true })).unwrap();
+    let mirrored = render_external(&rgba, json!({ "mirrored": true }));
     let flipped: Vec<u8> = rgba
         .as_chunks::<16>()
         .0
