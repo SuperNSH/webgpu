@@ -526,7 +526,7 @@ mod tests {
                 },
                 texture.size(),
             );
-            crate::instance::submit(&queue, [encoder.finish()]);
+            crate::instance::submit(queue, [encoder.finish()]);
             buffer.map_async(wgpu::MapMode::Read, .., |r| r.expect("mapped"));
             device
                 .poll(wgpu::PollType::wait_indefinitely())
