@@ -342,7 +342,7 @@ const DIAGNOSTICS: Record<
   { press?: string[]; ready?: RegExp; expect: RegExp; never?: RegExp; uncaptured?: RegExp }
 > = {
   AsyncStarvation: { expect: /Event loop remained responsive|Partial responsiveness|Event loop was blocked!.*\((\d|1[0-6]) ms\)/ },
-  DeviceLostHang: { expect: /forceLossForTesting is unavailable/ },
+  DeviceLostHang: { expect: /device\.lost resolved with reason "unknown"/ },
   ContextEdgeCases: {
     press: ["edge-unconfigured", "edge-zero", "edge-unconfigure"],
     expect: /after unconfigure\(\)|threw \(correct per spec\).*InvalidStateError/,
