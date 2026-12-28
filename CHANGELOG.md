@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.6.0] - 2026-12-28
+
+### Breaking
+
+- `GPUOffscreenCanvas` follows `configure()`: its default usage no longer has `TEXTURE_BINDING`, so an app that samples the canvas must ask for it, and the context's `getTexture()` is gone.
+- `createImageBitmap` applies EXIF orientation unless `imageOrientation` is `"none"`, and converts ICC profiles to sRGB unless `colorSpaceConversion` is `"none"`, so photos can come out with another size and orientation.
+- Canvas `configure()` and `getCurrentTexture()` throw `OperationError` when the surface cannot be configured, instead of panicking inside wgpu.
+- `maxDrawCount`, render bundle debug group balance and unsupported texture view swizzles are validated.
+- `NativeBufferPixelFormat` gains `rgba8` and `rgbaf16`, which breaks exhaustive switches.
+- Native buffer, shared texture memory and `forceLossForTesting` calls work instead of throwing `ERR_WEBGPU_UNSUPPORTED`.
+- Rust `api`: `ExternalTextureEntry.external_texture` is now `source`, `WgpuExternalTexture::supported` is removed, and `RenderBundleEntry` has a new field `draws`.
+
+### Added
+
+- `deviceFromId()` for a device that Rust registered.
+- `importSharedTextureMemory`, `createNativeBuffer`, `createNativeBufferFromPointer` (macOS, iOS), and `NativeBufferView` off the web. `createNativeBuffer` returns a memory buffer, so shared texture memory over it copies.
+- `NativeBuffer` as a source of `importExternalTexture` and `copyExternalImageToTexture`.
+- GIF and BMP decoding.
+
+### Changed
+
+- Devices enable immediates when the adapter has them.
+- `importExternalTexture` no longer requires wgpu's `EXTERNAL_TEXTURE` feature.
+- The Linux canvas follows resizes without a frame tick callback.
+
+### Fixed
+
+- WebGPU no longer freezes on Android phones whose ROM pairs an Adreno 5xx Vulkan driver with a shader compiler library of another version: it uses OpenGL ES there. If either version cannot be read, drivers 512.331 and older are treated this way.
+- Errors and device loss raised off the JavaScript thread are delivered, and the uncaptured error warning appears once no listener is left.
+- A `GPUTexture` is accepted as a render pass view.
+- Display P3 and extended canvases are converted where the surface cannot show them (Windows, Linux, Android).
+- A native buffer can be released right after it is presented or imported, and one that is collected without `release()` no longer leaks its surface. The `handle` of a released buffer throws.
+- `NativeBufferView.present` copies an `ImageBitmap` at once, and a mounted view gets a new device after a device loss.
+- `createNativeBufferFromPointer` refuses a wide-gamut or HDR `colorSpace` instead of ignoring it.
+- `importExternalTexture` throws `OperationError` when its copy cannot be made, instead of returning a blank texture, and a failed copy pipeline is not cached.
+- Metal memory use and adapter architecture are reported.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added
