@@ -39,7 +39,7 @@ jobs:
           xcrun simctl bootstatus "$udid"
       - name: Install NSH
         run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="v$NSH_VERSION" sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: python3 -m pip install --break-system-packages pillow
