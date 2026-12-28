@@ -292,7 +292,7 @@ mod tests {
             },
             target.size(),
         );
-        queue.submit([encoder.finish()]);
+        crate::instance::submit(&queue, [encoder.finish()]);
         readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());

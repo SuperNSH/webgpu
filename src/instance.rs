@@ -101,6 +101,20 @@ pub fn default_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     wgpu::Limits::default().or_worse_values_from(&adapter.limits())
 }
 
+#[cfg(windows)]
+// why: WARP (d3d10warp.dll 10.0.26100) crashes when two queues are inside ExecuteCommandLists at once (gfx-rs/wgpu#11159).
+static SUBMITS: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+
+#[doc(hidden)]
+pub fn submit(
+    queue: &wgpu::Queue,
+    commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+) -> wgpu::SubmissionIndex {
+    #[cfg(windows)]
+    let _turn = SUBMITS.lock();
+    queue.submit(commands)
+}
+
 #[cfg(test)]
 pub(crate) fn test_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -234,6 +248,78 @@ mod tests {
                 scope.spawn(|| {
                     for _ in 0..8 {
                         drop(super::request_adapter(&RequestAdapter::default()));
+                    }
+                });
+            }
+        });
+    }
+
+    const DOUBLE: &str = "
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@compute @workgroup_size(4)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) { data[id.x] = data[id.x] * 2u; }";
+
+    fn doubled(device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+        use wgpu::{BufferUsages as U, util::DeviceExt as _};
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(DOUBLE.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let data = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &[1u32, 2, 3, 4].map(u32::to_le_bytes).concat(),
+            usage: U::STORAGE | U::COPY_SRC,
+        });
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: data.size(),
+            usage: U::COPY_DST | U::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: data.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&data, 0, &out, 0, data.size());
+        super::submit(queue, [encoder.finish()]);
+        out.slice(..)
+            .map_async(wgpu::MapMode::Read, |mapped| mapped.expect("mapped"));
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("polled");
+        let mapped = out.slice(..).get_mapped_range().expect("a read mapping");
+        mapped.to_vec()
+    }
+
+    #[test]
+    fn devices_on_many_threads_can_work_at_once() {
+        let adapter = super::request_adapter(&RequestAdapter::default()).expect("an adapter");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let (device, queue) = super::test_device(&adapter);
+                    for _ in 0..10 {
+                        let want = [2u32, 4, 6, 8].map(u32::to_le_bytes).concat();
+                        assert_eq!(doubled(&device, &queue), want);
                     }
                 });
             }

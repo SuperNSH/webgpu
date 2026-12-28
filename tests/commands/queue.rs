@@ -232,8 +232,8 @@ impl Busy {
         let commands = self.commands(iterations);
         WgpuQueue::submit(self.device, vec![commands]).unwrap();
         let start = Instant::now();
-        queue.submit([]);
-        queue.submit([]);
+        nsh_webgpu::instance::submit(&queue, []);
+        nsh_webgpu::instance::submit(&queue, []);
         let waited = start.elapsed();
         wait(WgpuQueue::on_submitted_work_done(self.device).unwrap()).unwrap();
         waited > Duration::from_millis(50)

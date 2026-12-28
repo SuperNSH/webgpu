@@ -68,7 +68,7 @@ fn read_back(entry: &DeviceEntry, texture: &wgpu::Texture) -> Result<Vec<u8>, Na
         },
         size,
     );
-    let submission = entry.queue.submit([encoder.finish()]);
+    let submission = crate::instance::submit(&entry.queue, [encoder.finish()]);
     let (send, mapped) = std::sync::mpsc::channel();
     buffer
         .slice(..)

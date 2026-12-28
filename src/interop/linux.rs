@@ -856,7 +856,7 @@ pub(crate) fn copy_to_dmabuf(
             dst_access: vk::AccessFlags::empty(),
         },
     )?);
-    let submitted = device.queue.submit(commands);
+    let submitted = crate::instance::submit(&device.queue, commands);
     slot.in_general = true;
     Ok(submitted)
 }

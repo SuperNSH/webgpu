@@ -578,7 +578,7 @@ mod tests {
                 pass.dispatch_workgroups(1, 1, 1);
             }
             encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
-            queue.submit([encoder.finish()]);
+            crate::instance::submit(&queue, [encoder.finish()]);
         })
         .expect("a dispatch with immediates");
         read.slice(..)

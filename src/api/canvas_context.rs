@@ -1096,7 +1096,7 @@ fn blit_and_present(
             offscreen.size(),
         ),
     }
-    config.queue.submit([encoder.finish()]);
+    crate::instance::submit(&config.queue, [encoder.finish()]);
     let start = now_ms();
     config.queue.present(texture);
     let end = now_ms();
@@ -1181,7 +1181,7 @@ fn deliverable(config: &Config, texture: &wgpu::Texture) -> wgpu::Texture {
         &texture.create_view(&Default::default()),
         &converted,
     );
-    config.queue.submit([encoder.finish()]);
+    crate::instance::submit(&config.queue, [encoder.finish()]);
     converted
 }
 
@@ -1880,7 +1880,7 @@ mod tests {
             },
             target.size(),
         );
-        queue.submit([encoder.finish()]);
+        crate::instance::submit(&queue, [encoder.finish()]);
         readback.slice(..).map_async(wgpu::MapMode::Read, |_| ());
         device
             .poll(wgpu::PollType::wait_indefinitely())

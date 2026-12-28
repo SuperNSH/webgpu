@@ -1075,7 +1075,7 @@ impl Readback {
                 depth_or_array_layers: 1,
             },
         );
-        let submitted = device.queue.submit([encoder.finish()]);
+        let submitted = crate::instance::submit(&device.queue, [encoder.finish()]);
         pump::submitted(&device.device, &device.submits);
         let done = ticket.unwrap_or_default();
         let filled = Arc::clone(&done);

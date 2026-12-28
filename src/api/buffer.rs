@@ -93,7 +93,7 @@ impl BufferEntry {
         if size > 0 {
             let mut encoder = device.device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&self.buffer, offset, &fresh, offset, size);
-            device.queue.submit([encoder.finish()]);
+            crate::instance::submit(&device.queue, [encoder.finish()]);
         }
         *copy.lock() = Some(fresh.clone());
         fresh

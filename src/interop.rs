@@ -526,7 +526,7 @@ mod tests {
                 },
                 texture.size(),
             );
-            queue.submit([encoder.finish()]);
+            crate::instance::submit(&queue, [encoder.finish()]);
             buffer.map_async(wgpu::MapMode::Read, .., |r| r.expect("mapped"));
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -587,7 +587,7 @@ mod tests {
                 })],
                 ..Default::default()
             });
-            queue.submit([encoder.finish()]);
+            crate::instance::submit(&queue, [encoder.finish()]);
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("polled");

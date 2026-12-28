@@ -393,7 +393,7 @@ mod tests {
             pass.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&out, 0, &read, 0, None);
-        queue.submit([encoder.finish()]);
+        crate::instance::submit(&queue, [encoder.finish()]);
         read.slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();

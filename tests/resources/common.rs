@@ -60,7 +60,7 @@ pub(crate) fn submit(device: u32, record: impl FnOnce(&mut wgpu::CommandEncoder)
     let (d, q) = wgpu(device);
     let mut encoder = d.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     record(&mut encoder);
-    q.submit([encoder.finish()]);
+    nsh_webgpu::instance::submit(&q, [encoder.finish()]);
     d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
 }
 

@@ -281,7 +281,7 @@ pub(crate) fn snapshot(
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }
-    entry.queue.submit([encoder.finish()]);
+    crate::instance::submit(&entry.queue, [encoder.finish()]);
     target
 }
 

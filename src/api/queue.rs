@@ -410,7 +410,7 @@ impl WgpuQueue {
                 entry.report(GpuErrorKind::Validation, format!("submit: {message}"));
                 return Ok(());
             }
-            entry.queue.submit(buffers);
+            crate::instance::submit(&entry.queue, buffers);
             pump::submitted(&entry.device, &entry.submits);
             Ok(())
         })
