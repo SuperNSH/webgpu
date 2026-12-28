@@ -1,6 +1,8 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
+    sync::Barrier,
+    time::Duration,
 };
 
 struct Counting;
@@ -41,4 +43,19 @@ static COUNTING: Counting = Counting;
 
 pub(crate) fn allocations() -> usize {
     ALLOCATIONS.with(Cell::get)
+}
+
+// why: parking_lot allocates the first time a thread parks, which any lock held by a parallel test can cause.
+pub(crate) fn park_once() {
+    let gate = parking_lot::Mutex::new(());
+    let held = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _gate = gate.lock();
+            held.wait();
+            std::thread::sleep(Duration::from_millis(20));
+        });
+        held.wait();
+        drop(gate.lock());
+    });
 }

@@ -1253,7 +1253,7 @@ impl WgpuRenderPassEncoder {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::alloc_count::allocations;
+    use crate::alloc_count::{allocations, park_once};
 
     fn words(values: &[u32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_ne_bytes()).collect()
@@ -1348,6 +1348,7 @@ mod tests {
             ops.extend([op::SET_SCISSOR_RECT, 0, 0, 4, 4]);
         }
         let bytes = words(&ops);
+        park_once();
         let (locks, allocated) = (registry::locks_taken().1, allocations());
         encode(pass, &bytes, false).unwrap();
         assert_eq!(registry::locks_taken().1 - locks, 1);

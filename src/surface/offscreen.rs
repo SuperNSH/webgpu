@@ -1600,6 +1600,7 @@ mod tests {
         )
         .expect("configure");
         let first = super::current_texture(context).expect("first texture");
+        crate::alloc_count::park_once();
         let before = crate::alloc_count::allocations();
         let second = super::current_texture(context).expect("second texture");
         let allocated = crate::alloc_count::allocations() - before;
