@@ -213,6 +213,13 @@ impl<T> Table<T> {
 
 #[cfg(test)]
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "fires on const blocks: rust-clippy issue 13422"
+        )
+    )]
     static LOCKS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
