@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+mod adreno;
 #[cfg(test)]
 mod alloc_count;
 pub mod api;

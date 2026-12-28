@@ -70,12 +70,6 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
     }
 });
 
-// why: the Adreno 5xx Vulkan driver 512.331 loads a ROM's newer shader compiler and then never returns from creating any pipeline (seen on an Adreno 540 with LineageOS 22.2).
-#[cfg(any(target_os = "android", test))]
-fn driver_compiles_no_shader(vendor: u32, device: u32, driver: u32) -> bool {
-    vendor == 0x5143 && device >> 24 == 5 && driver <= 0x8014_b000
-}
-
 #[cfg(target_os = "android")]
 fn compiles_no_shader(adapter: &wgpu::Adapter) -> bool {
     // SAFETY: the hal adapter is only read.
@@ -85,7 +79,7 @@ fn compiles_no_shader(adapter: &wgpu::Adapter) -> bool {
     let instance = hal.shared_instance().raw_instance();
     // SAFETY: a physical device of this instance.
     let properties = unsafe { instance.get_physical_device_properties(hal.raw_physical_device()) };
-    driver_compiles_no_shader(
+    crate::adreno::compiles_no_shader(
         properties.vendor_id,
         properties.device_id,
         properties.driver_version,
@@ -205,7 +199,7 @@ pub fn android_backends(
 mod tests {
     use wgpu::{DeviceType as T, PowerPreference as P};
 
-    use super::{RequestAdapter, android_backends, choose, driver_compiles_no_shader};
+    use super::{RequestAdapter, android_backends, choose};
 
     fn options(power_preference: P, force_fallback_adapter: bool) -> RequestAdapter {
         RequestAdapter {
@@ -244,18 +238,6 @@ mod tests {
                 });
             }
         });
-    }
-
-    #[test]
-    fn only_adreno_5xx_drivers_up_to_512_331_compile_no_shader() {
-        assert!(driver_compiles_no_shader(0x5143, 0x0504_0001, 0x8014_b000));
-        assert!(driver_compiles_no_shader(0x5143, 0x0500_0000, 0x8008_0000));
-        assert!(driver_compiles_no_shader(0x5143, 0x05ff_ffff, 0x0040_1000));
-        assert!(!driver_compiles_no_shader(0x5143, 0x0504_0001, 0x8014_b001));
-        assert!(!driver_compiles_no_shader(0x5143, 0x0504_0001, 0x801f_6000));
-        assert!(!driver_compiles_no_shader(0x5143, 0x0403_0002, 0x8014_b000));
-        assert!(!driver_compiles_no_shader(0x5143, 0x0601_0001, 0x8014_b000));
-        assert!(!driver_compiles_no_shader(0x13b5, 0x0504_0001, 0x8014_b000));
     }
 
     #[test]
