@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.2] - 2026-12-30
+
+### Fixed
+
+- A live `GPUDevice` no longer leaves `Core::async_calls_pending()` true while idle: `WgpuDevice::watch` now spawns its event watcher through `ModuleCx` instead of holding an `async` call open, while still delivering off-thread `uncapturederror` and `device.lost` events.
+
 ## [0.6.1] - 2026-12-30
 
 ### Changed
