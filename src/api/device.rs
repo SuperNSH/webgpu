@@ -411,14 +411,18 @@ impl WgpuDevice {
         ErrorSink::listen_lost(device, listener);
     }
 
-    // why: a native method called outside a component has no reactive runtime, so nsh's spawn panics there; the engine polls an async method itself.
-    pub async fn watch(device: u32) {
+    // why: ModuleCx enters nsh's reactive runtime for spawn without marking async_calls_pending, unlike an async fn.
+    pub fn watch(device: u32, _cx: &mut ModuleCx) {
         let Ok((errors, lost)) = DeviceEntry::get(device)
             .map(|entry| (Arc::clone(&entry.errors), Arc::clone(&entry.lost)))
         else {
             return;
         };
-        errors.watch(lost).await;
+        Owner::detached().run(|| {
+            spawn(async move {
+                errors.watch(lost).await;
+            });
+        });
     }
 
     pub fn force_loss(device: u32) -> Result<(), String> {
@@ -882,5 +886,289 @@ mod tests {
 
         WgpuDevice::release(id).unwrap();
         assert!(WgpuDevice::drain(id).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn watch_leaves_core_idle_and_delivers_off_thread_error_and_loss() {
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            sync::{Arc, Condvar, Mutex as StdMutex},
+            time::{Duration, Instant},
+        };
+
+        use nsh_core::{
+            ApproxTextEngine, Core, JsonValue, NodeId, Op, Points, Size, StylePatch,
+            element::{
+                CallbackHandle, ClassInstance, FunctionCall, JsCall, JsHost, JsKind, JsRaw, Module,
+                PropError, RustCall, RustOp,
+            },
+        };
+
+        use super::WgpuDevice;
+
+        struct RecordingCallback {
+            calls: Rc<RefCell<Vec<(String, String)>>>,
+        }
+
+        impl CallbackHandle for RecordingCallback {
+            fn call_now(&self, _call: JsCall) {
+                unimplemented!()
+            }
+
+            fn post(&self, mut call: JsCall) {
+                let host = TestHost::empty();
+                let args = call.args(&host).expect("decode callback args");
+                assert_eq!(args.len(), 2);
+                let first = args[0].get().as_string().expect("first arg string");
+                let second = args[1].get().as_string().expect("second arg string");
+                self.calls.borrow_mut().push((first, second));
+            }
+        }
+
+        struct TestHost {
+            args: Vec<JsRaw>,
+            callbacks: Vec<Rc<dyn CallbackHandle>>,
+            strings: RefCell<Vec<String>>,
+        }
+
+        impl TestHost {
+            fn empty() -> Self {
+                Self {
+                    args: Vec::new(),
+                    callbacks: Vec::new(),
+                    strings: RefCell::new(Vec::new()),
+                }
+            }
+
+            fn with_id(id: u32) -> Self {
+                Self {
+                    args: vec![JsRaw([1, f64::from(id).to_bits()])],
+                    callbacks: Vec::new(),
+                    strings: RefCell::new(Vec::new()),
+                }
+            }
+
+            fn with_id_and_callback(id: u32, cb: Rc<dyn CallbackHandle>) -> Self {
+                Self {
+                    args: vec![JsRaw([1, f64::from(id).to_bits()]), JsRaw([2, 0])],
+                    callbacks: vec![cb],
+                    strings: RefCell::new(Vec::new()),
+                }
+            }
+        }
+
+        impl JsHost for TestHost {
+            fn kind(&self, v: JsRaw) -> JsKind {
+                match v.0[0] {
+                    1 => JsKind::Number,
+                    2 => JsKind::Function,
+                    3 => JsKind::String,
+                    _ => JsKind::Undefined,
+                }
+            }
+            fn bool(&self, _: JsRaw) -> Option<bool> {
+                None
+            }
+            fn number(&self, v: JsRaw) -> Option<f64> {
+                (v.0[0] == 1).then(|| f64::from_bits(v.0[1]))
+            }
+            fn string(&self, v: JsRaw) -> Option<String> {
+                (v.0[0] == 3).then(|| self.strings.borrow()[v.0[1] as usize].clone())
+            }
+            fn bytes(&self, _: JsRaw) -> Option<Vec<u8>> {
+                None
+            }
+            fn len(&self, _: JsRaw) -> Result<Option<usize>, PropError> {
+                Ok(None)
+            }
+            fn index(&self, _: JsRaw, _: usize) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn field(&self, _: JsRaw, _: &str) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn keys(&self, _: JsRaw) -> Result<Vec<String>, PropError> {
+                Ok(Vec::new())
+            }
+            fn date(&self, _: JsRaw) -> Option<f64> {
+                None
+            }
+            fn to_json(&self, _: JsRaw) -> Result<JsonValue, PropError> {
+                unimplemented!()
+            }
+            fn describe(&self, v: JsRaw) -> String {
+                format!("{:?}", self.kind(v))
+            }
+            fn style(&self, _: JsRaw) -> Result<StylePatch, PropError> {
+                unimplemented!()
+            }
+            fn node(&self, _: JsRaw) -> Option<NodeId> {
+                None
+            }
+            fn node_value(&self, _: NodeId) -> JsRaw {
+                JsRaw([0, 0])
+            }
+            fn instance(&self, _: JsRaw) -> Option<Rc<dyn ClassInstance>> {
+                None
+            }
+            fn callback(&self, v: JsRaw) -> Option<Rc<dyn CallbackHandle>> {
+                (v.0[0] == 2).then(|| self.callbacks[v.0[1] as usize].clone())
+            }
+            fn free(&self, _: JsRaw) {}
+            fn undefined(&self) -> JsRaw {
+                JsRaw([0, 0])
+            }
+            fn null(&self) -> JsRaw {
+                JsRaw([0, 0])
+            }
+            fn new_bool(&self, _: bool) -> JsRaw {
+                unimplemented!()
+            }
+            fn new_number(&self, n: f64) -> JsRaw {
+                JsRaw([1, n.to_bits()])
+            }
+            fn new_string(&self, s: &str) -> Result<JsRaw, PropError> {
+                let mut strings = self.strings.borrow_mut();
+                let index = strings.len() as u64;
+                strings.push(s.to_owned());
+                Ok(JsRaw([3, index]))
+            }
+            fn new_bytes(&self, _: &[u8]) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn new_date(&self, _: f64) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn new_array(&self, _: Vec<JsRaw>) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn new_object(&self) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn set_field(&self, _: JsRaw, _: &str, _: JsRaw) -> Result<(), PropError> {
+                unimplemented!()
+            }
+            fn json(&self, _: &JsonValue) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn wrap(&self, _: Rc<dyn ClassInstance>) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+            fn arg(&self, i: usize) -> JsRaw {
+                self.args.get(i).copied().unwrap_or(JsRaw([0, 0]))
+            }
+            fn this(&self) -> JsRaw {
+                JsRaw([0, 0])
+            }
+            fn construct(&self, _: Rc<dyn ClassInstance>) -> Result<JsRaw, PropError> {
+                unimplemented!()
+            }
+        }
+
+        let adapter = crate::instance::request_adapter(&Default::default()).expect("an adapter");
+        let (device, queue) = crate::instance::test_device(&adapter);
+        let id = DeviceEntry::register(device.clone(), queue, None);
+
+        let uncaptured = Rc::new(RefCell::new(Vec::new()));
+        let lost = Rc::new(RefCell::new(Vec::new()));
+
+        let register_listener = |name: &str, calls: &Rc<RefCell<Vec<(String, String)>>>| {
+            let func = <WgpuDevice as Module>::FUNCTIONS
+                .iter()
+                .find(|f| f.name == name)
+                .expect(name);
+            let FunctionCall::Sync(call) = func.call else {
+                panic!("expected sync listener registration for {name}");
+            };
+            let host = TestHost::with_id_and_callback(
+                id,
+                Rc::new(RecordingCallback {
+                    calls: Rc::clone(calls),
+                }),
+            );
+            call(&host).expect("register listener");
+        };
+        register_listener("onUncapturedError", &uncaptured);
+        register_listener("onLost", &lost);
+
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(100.0), Points(100.0)));
+        let wake = Arc::new((StdMutex::new(false), Condvar::new()));
+        let wake_notify = Arc::clone(&wake);
+        core.set_task_notify(Arc::new(move || {
+            let (lock, cvar) = &*wake_notify;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }));
+
+        let watch = <WgpuDevice as Module>::FUNCTIONS
+            .iter()
+            .find(|f| f.name == "watch")
+            .expect("WgpuDevice::watch");
+        let watch_host = TestHost::with_id(id);
+        let op = match watch.call {
+            FunctionCall::Op(make) => Op::Rust(RustOp {
+                call: 0,
+                run: RustCall::Op(make(&watch_host).expect("watch op")),
+            }),
+            FunctionCall::Async(start) => Op::Rust(RustOp {
+                call: 1,
+                run: RustCall::Task(start(&watch_host).expect("watch task")),
+            }),
+            other => panic!("unexpected watch call kind: {other:?}"),
+        };
+        core.apply(op).unwrap();
+        core.run_component_tasks();
+        assert!(
+            !core.async_calls_pending(),
+            "watch must not keep async_calls_pending true while the device is alive"
+        );
+
+        let wait_until = |core: &mut Core<ApproxTextEngine>, check: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !check() {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (lock, cvar) = &*wake;
+                let mut woken = lock.lock().unwrap();
+                if !*woken {
+                    let (guard, _) = cvar.wait_timeout(woken, remaining).unwrap();
+                    woken = guard;
+                }
+                *woken = false;
+                drop(woken);
+                core.run_component_tasks();
+            }
+        };
+
+        let failing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: false,
+            });
+        });
+        wait_until(&mut core, &|| !uncaptured.borrow().is_empty());
+        failing.join().unwrap();
+        assert_eq!(uncaptured.borrow().len(), 1);
+        assert_eq!(uncaptured.borrow()[0].0, "validation");
+        assert!(!uncaptured.borrow()[0].1.is_empty());
+        assert!(!core.async_calls_pending());
+
+        WgpuDevice::force_loss(id).unwrap();
+        wait_until(&mut core, &|| !lost.borrow().is_empty());
+        assert_eq!(
+            *lost.borrow(),
+            vec![("unknown".to_owned(), "forceLossForTesting".to_owned())]
+        );
+        assert!(!core.async_calls_pending());
+
+        WgpuDevice::release(id).unwrap();
+        core.run_component_tasks();
+        assert!(!core.async_calls_pending());
     }
 }
